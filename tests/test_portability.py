@@ -59,7 +59,7 @@ print(json.dumps([str(p) for p in [CONFIG_PATH, cache_root(), library_db_path(),
 import json
 from unittest.mock import patch
 from open_law_lens.diagnostics import report
-with patch('open_law_lens.pi_runtime.available_pi_runtime_catalog', side_effect=AssertionError('must not run')):
+with patch('open_law_lens.pi_runtime.available_pi_runtime_catalog', side_effect=AssertionError('must not run')), patch('open_law_lens.computer_use_mcp.ComputerUseMCPClient.start', side_effect=AssertionError('must not start desktop probes')):
     print(json.dumps(report()))
 """, COURTLISTENER_TOKEN="synthetic-secret-never-report")
             self.assertNotIn("synthetic-secret", result.stdout)
@@ -67,6 +67,7 @@ with patch('open_law_lens.pi_runtime.available_pi_runtime_catalog', side_effect=
             self.assertEqual(value["capabilities"]["courtlistener"]["checks"][0]["status"], "ready")
             self.assertEqual(value["capabilities"]["agent_workflows"]["status"], "missing")
             self.assertEqual(value["capabilities"]["core_gui"]["status"], "ready")
+            self.assertIn('setup-browser-recovery --check', result.stdout)
             self.assertEqual(list(root.iterdir()), [])
 
     def test_unconfigured_current_case_is_optional_and_manual_fact_pattern_survives(self):

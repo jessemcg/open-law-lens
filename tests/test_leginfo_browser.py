@@ -5,7 +5,6 @@ import unittest
 import tempfile
 from pathlib import Path
 from contextlib import ExitStack
-from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 from urllib.error import HTTPError, URLError
 
@@ -89,14 +88,18 @@ class RecoveryTests(unittest.TestCase):
         self.stack=ExitStack();self.addCleanup(self.stack.close)
         self.client=MagicMock(max_nodes=1000,max_depth=14)
         self.client.press_key.return_value={'ok':True}
+        self.client.activate_window.return_value={'ok':True}
         self.stack.enter_context(patch.object(browser,'ComputerUseMCPClient',return_value=self.client))
         self.lock=MagicMock();self.lock.acquire.return_value=True
         self.stack.enter_context(patch.object(browser,'RecoveryLock',return_value=self.lock))
         self.launch=self.stack.enter_context(patch.object(browser,'launch_default_https_url',return_value=('Browser','test.browser.desktop')))
         self.clipboard=self.stack.enter_context(patch.object(browser,'read_regular_clipboard',return_value=TEXT))
-        self.stack.enter_context(patch.object(browser,'doctor_readiness',return_value=SimpleNamespace(
-            blockers=[],can_register_mcp_tools=True,can_build_accessibility_tree=True,
-            can_query_windows=True,can_send_development_input=True)))
+        self.stack.enter_context(patch('open_law_lens.browser_readiness.local_prerequisites', return_value=()))
+        self.client.doctor.return_value = {
+            'readiness': {name: True for name in ('can_register_mcp_tools', 'can_query_windows',
+                'can_focus_windows', 'can_build_accessibility_tree', 'can_send_development_input')},
+            'windowing': {'computer_use_linux_gnome_shell_extension': {'ok': True}},
+        }
         self.client.focused_window.return_value={'focused_window':{'window_id':1}}
         self.client.list_windows.return_value={'windows':[{'window_id':7,'title':TITLE,'app_id':'test.browser.desktop'}]}
         self.client.get_app_state.return_value=page()
@@ -158,10 +161,10 @@ class RecoveryTests(unittest.TestCase):
             self.clipboard.assert_not_called()
 
     def test_readiness_failure_does_not_launch(self):
-        with patch.object(browser,'doctor_readiness',return_value=SimpleNamespace(blockers=['no display'])):
-            with self.assertRaisesRegex(LegInfoError,'ready local'):
-                browser.recover_leginfo_text(CITATION)
-        self.launch.assert_not_called()
+        self.client.doctor.return_value['readiness']['can_focus_windows'] = False
+        with self.assertRaisesRegex(LegInfoError,'window'):
+            browser.recover_leginfo_text(CITATION)
+        self.launch.assert_not_called(); self.clipboard.assert_not_called()
 
     def test_return_focus_only_if_browser_still_focused(self):
         self.client.focused_window.side_effect=[{'focused_window':{'window_id':1}},
@@ -172,7 +175,8 @@ class RecoveryTests(unittest.TestCase):
 
     def test_backend_error_cleanup(self):
         self.client.start.side_effect=browser.ComputerUseMCPError('Unavailable')
-        with self.assertRaisesRegex(LegInfoError,'Unavailable'):browser.recover_leginfo_text(CITATION)
+        with patch.object(browser, 'computer_use_source', return_value='pi'), self.assertRaisesRegex(LegInfoError, 'Pi Linux Computer Use package'):
+            browser.recover_leginfo_text(CITATION)
         self.launch.assert_not_called();self.lock.release.assert_called_once()
 
 

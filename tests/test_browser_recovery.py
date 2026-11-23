@@ -586,6 +586,13 @@ class _FakeLock:
         pass
 
 
+def setUpModule() -> None:
+    # State-machine tests never depend on the host browser or clipboard utilities.
+    patcher = mock.patch('open_law_lens.browser_readiness.local_prerequisites', return_value=())
+    patcher.start()
+    unittest.addModuleCleanup(patcher.stop)
+
+
 class _FakeClient:
     """A scripted in-memory Computer Use client for the state machine.
 
@@ -608,10 +615,12 @@ class _FakeClient:
 
     def doctor(self) -> dict[str, Any]:
         return {
+            "windowing": {"computer_use_linux_gnome_shell_extension": {"ok": True}},
             "readiness": {
                 "can_register_mcp_tools": True,
                 "can_build_accessibility_tree": True,
                 "can_query_windows": True,
+                "can_focus_windows": True,
                 "can_send_development_input": True,
                 "blockers": [],
             }

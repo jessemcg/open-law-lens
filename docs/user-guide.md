@@ -88,8 +88,7 @@ for native dependencies and private storage. Public installation completes befor
 optional Pi is offered. No model/account is required
 for core reading. Run `/login` in Pi separately and select available models in
 Open Law Lens Settings; public installations do not use checkout model defaults.
-Browser recovery uses the standalone native Computer Use executable, independently
-of Pi or Node. See [browser setup and diagnostics](source-install.md#standalone-computer-use).
+Browser recovery uses the native executable from Pi’s general Linux Computer Use package directly, without starting a model. See [browser setup and diagnostics](source-install.md#standalone-computer-use).
 
 ## Run the App
 
@@ -932,7 +931,7 @@ open-law-lens extract-case "11 Cal.5th 614" --recover-official --find "beneficia
 open-law-lens extract-case --cluster-id 6240402 --recover-official
 ```
 
-A focused diagnostics command uses the same service:
+For a focused recovery attempt (including import), use the same service directly:
 
 ```bash
 open-law-lens recover-scholar "11 Cal.5th 614" \
@@ -948,12 +947,13 @@ with `source_provider: google_scholar` and `retrieval_mode: browser_clipboard`.
 
 The deterministic sequence scopes the exact target frame and selected tab,
 classifies the selected document contextually, matches exactly one corroborated
-result, and performs only targeted `Ctrl+A`/`Ctrl+C` key presses on an exact
-numeric `window_id`. The bounded MCP
-client exposes only `doctor`, `list_windows`, `get_app_state`, `perform_action`,
-and `press_key`; screenshots, pointer coordinates, clicks, typing, scrolling,
-dragging, setup operations, and every key other than `Ctrl+A`/`Ctrl+C` are
-denied.
+result, opens it with an exact semantic action, and uses targeted `Ctrl+A`/`Ctrl+C` on
+the exact numeric `window_id`. The bounded MCP client can check readiness, list
+windows, inspect the exact window and return focus to the originating window.
+It reads all continuation pages of the same snapshot within fixed limits before
+choosing a result. It does not follow spill-file paths; a stale, truncated or
+incomplete tree fails as an inspection problem. Screenshots, pointer clicks,
+typing, scrolling, dragging, setup operations, and other keys are denied.
 
 ### Contextual barrier classification
 
@@ -989,8 +989,12 @@ candidate was copied but failed validation), **Scholar Recovery Failed**
 (load, inspection, copy, storage, or unexpected failure), **No Matching
 Scholar Copy Found** (the bounded search genuinely found no qualifying
 match — not a claim of global nonexistence), and concise cancellation/busy
-status without a false not-found warning. The baseline reader remains offered
-whenever it is available.
+status without a false not-found warning. **Scholar Browser Recovery Unavailable**
+identifies desktop prerequisites (such as GNOME exact-window focus, accessibility,
+keyboard, browser, clipboard reader or runtime); it does not suggest reinstalling
+an extension for later page, validation or storage failures. If the desktop check
+fails, recovery opens no browser, sends no keys, and imports nothing. The baseline
+reader remains offered whenever it is available.
 
 Recovery queries carry an explicit identity. When the official citation is
 known, the Scholar search and the opened-opinion corroboration use that exact
@@ -1032,10 +1036,13 @@ existing import validator remains the final gate; missing identity,
 ambiguity, mismatch, or failed validation performs no Library or Research
 Cache write.
 
-Use the standalone Computer Use `doctor` command described in
-[browser setup and diagnostics](source-install.md#standalone-computer-use). Binary presence
-alone does not establish accessibility/exact-window readiness. Permission setup
-is separate and manual; the installer does not grant it.
+Use `open-law-lens setup-browser-recovery --check` for read-only local readiness;
+add `--json` for a shareable redacted report. On GNOME Wayland, run
+`open-law-lens setup-browser-recovery` in the desktop session and consent if
+needed. On GNOME Wayland the **Linux Computer Use Window Control** Shell extension
+must be active; signing out and back in may be needed after installation. A later
+copy may still need separate portal consent. See the
+[browser recovery checklist](source-install.md#standalone-computer-use).
 
 Recovery opens a **visible** default-browser window and leaves the browser open
 on the imported opinion for transparency. If a CAPTCHA or robot check appears,

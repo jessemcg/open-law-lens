@@ -93,7 +93,7 @@ def pi_cli_cache_isolation_path(
     ``$XDG_RUNTIME_DIR/open-law-lens/pi-cache/<session>`` with a PID fallback.
     Non-Pi use returns ``None`` so the project ``cache/`` default is retained.
     """
-    if command in _GUI_COMMANDS or command == "doctor":
+    if command in _GUI_COMMANDS or command in {"doctor", "setup-browser-recovery"}:
         return None
     if environ.get("OPEN_LAW_LENS_CACHE_DIR", "").strip():
         return None
@@ -1101,6 +1101,20 @@ def _print_missing_citation_audit(audit: MissingCitationAudit) -> None:
         _print_prune_candidate(candidate)
 
 
+def _cmd_setup_browser_recovery(args: argparse.Namespace) -> int:
+    from .browser_recovery_setup import check, print_report, setup
+
+    if args.json and not args.check:
+        print("--json requires --check.", file=sys.stderr)
+        return 2
+    report = check() if args.check else setup()
+    if args.json:
+        _print_json(report)
+    else:
+        print_report(report)
+    return 0 if report["status"] == "ready" else 1
+
+
 def _cmd_doctor(args: argparse.Namespace) -> int:
     from .diagnostics import report, format_report
     value = report(agent_check=args.agent_check, connectivity=args.connectivity)
@@ -1126,6 +1140,10 @@ def build_parser() -> argparse.ArgumentParser:
     doctor.add_argument("--agent-check", action="store_true", help="explicit offline Pi authorization check; no model calls")
     doctor.add_argument("--connectivity", action="store_true", help="explicit CourtListener connectivity request")
     doctor.set_defaults(func=_cmd_doctor)
+    browser_setup = subparsers.add_parser("setup-browser-recovery", help="check or explicitly set up local Scholar browser recovery")
+    browser_setup.add_argument("--check", action="store_true", help="report local prerequisites without making changes")
+    browser_setup.add_argument("--json", action="store_true", help="with --check, print only a redacted JSON report")
+    browser_setup.set_defaults(func=_cmd_setup_browser_recovery)
 
     app_parser = subparsers.add_parser("app", help="launch the GTK app")
     app_parser.add_argument(
@@ -1469,6 +1487,8 @@ def main(argv: list[str] | None = None) -> int:
     if not hasattr(args, "func"):
         parser.print_help()
         return 2
+    if args.command == "setup-browser-recovery":
+        return _cmd_setup_browser_recovery(args)
     observation = observe.begin(args.command)
     if observation is None:
         return _dispatch_cli(args)
@@ -1492,7 +1512,7 @@ def _dispatch_cli(args: argparse.Namespace) -> int:
             _print_json({"ok": False, "export_status": "failed", "error": str(exc)})
             return 1
     previous_cache_dir = os.environ.get("OPEN_LAW_LENS_CACHE_DIR")
-    isolated = None if args.command == "doctor" else pi_cli_cache_isolation_path(getattr(args, "command", ""), os.environ)
+    isolated = pi_cli_cache_isolation_path(getattr(args, "command", ""), os.environ)
     if isolated:
         try:
             if standalone():

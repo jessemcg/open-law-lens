@@ -52,8 +52,7 @@ resume afterward. No GPU is required.
 ## Terminal flow
 
 Eight append-only stages: platform/destinations; change/path approval; native
-packages; editable Git source; uv/managed Python; locked editable dependencies
-and standalone Computer Use; desktop/icons/commands; final runtime/launcher checks. The progress bar counts
+packages; editable Git source; uv/managed Python; locked editable dependencies; desktop/icons/commands; final runtime/launcher checks. The progress bar counts
 completed stages, not elapsed time. Redirected output, `NO_COLOR`, and `TERM=dumb`
 are plain; other terminals use Unicode or ASCII fallback. Native package output
 and errors remain visible. Prompts read the controlling `/dev/tty`, not the script
@@ -66,7 +65,13 @@ source viewer, authentication wizard, extra execution prompt or new-terminal han
 
 After all application checks, the engine atomically records `phase=complete`,
 fills the bar, and prints **Open Law Lens is installed. Open it from your
-applications menu.** Only then does optional Pi setup begin.
+applications menu.** Only then does it offer Pi. With Pi available, in an interactive terminal
+it asks **Set up Google Scholar browser recovery?** Type `yes` to consent or
+press Enter to skip. This can enable desktop accessibility and lets local
+software target windows. Only missing recovery packages are previewed separately
+and require their own approval before sudo. Accepting installs or reuses the user-wide
+Pi package; GNOME setup runs only on a local GNOME Wayland desktop. Skip, cancellation, denial or a pending sign-out never makes
+Lens incomplete. The installer never signs you out.
 
 ## Destinations and ownership
 
@@ -76,7 +81,7 @@ applications menu.** Only then does optional Pi setup begin.
 | Environment | `~/.local/share/uv/project-envs/OpenLawLens` |
 | Private managed Python | `~/.local/share/uv/project-python/OpenLawLens` |
 | Private uv fallback | `~/.local/share/open-law-lens/tools` |
-| Standalone Computer Use + native helpers | `~/.local/share/open-law-lens/tools/computer-use/` |
+| Optional Linux Computer Use | General Pi package under `${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}/npm` (Pi-owned) |
 | App settings/token | `$XDG_CONFIG_HOME/open-law-lens/config.json` |
 | Explicit app Pi preferences | `$XDG_CONFIG_HOME/open-law-lens/pi/settings.json` |
 | Durable library/research/prior-brief indexes | Existing `$XDG_DATA_HOME/open-law-lens/` paths |
@@ -152,10 +157,9 @@ defaults to `~/.pi/agent`. Node discovery supports official
 version stores. Official shell launchers run directly; only JavaScript entrypoints
 use bundled Node argv. Explicit executable overrides and PATH installations remain.
 
-There are no supporting agent-package offers or package operations. Skip, EOF,
+The only supporting package offer is the general Pi Linux Computer Use package for automated browser recovery. Skip, EOF,
 Ctrl+C or discovery/network failure never changes application completion or its
-success exit status. Ctrl+C ends optional setup. Existing shared packages/settings
-are not inspected, reconciled, updated or removed.
+success exit status. Ctrl+C ends optional setup. Lens never updates or removes an existing Pi package.
 
 Run `/login` in Pi separately, then select available models in Open Law Lens
 Settings. No login, model prompt or paid test runs automatically. All five
@@ -164,54 +168,64 @@ bridge and optional passive metrics observer explicitly loaded. No general
 web-search tool or model-facing desktop control is exposed. Unresolved source or
 identity gaps are reported, not filled through general web search.
 
-## Standalone Computer Use
+<a id="standalone-computer-use"></a>
 
-The installer downloads **Computer Use 0.7.18** directly from the upstream
-[GitHub release](https://github.com/agent-sh/computer-use-linux/releases/tag/v0.7.18),
-independently of Pi, npm and Node. It installs the native server,
-`computer-use-linux-cosmic` targeting helper and `computer-use-linux-indicator`
-activity overlay together under the private tools directory. x86_64 and aarch64
-assets have architecture-specific, source-pinned SHA256 checksums. Complete
-HTTPS downloads are verified as native ELF files before any is published or run;
-partial/corrupt downloads stop the dependency stage and can be resumed. A read-only
-`--help` smoke check must pass before application completion.
+## Pi-managed Linux Computer Use
 
-The ownership receipt records all three hashes and the pinned version. Repair
-reuses matching files without redownloading, rejects modified/unowned files, and
-can explicitly provision the version pinned by the current source. No automatic
-update or launch-time installation occurs. Normal uninstall removes this
-app-owned runtime, never a separately installed executable or shared agent package.
-Changing the pin requires reviewing upstream assets, checksums and recovery
-compatibility. This independently downloaded upstream runtime retains its own license.
+### Browser recovery checklist
 
-Resolution order is `OPEN_LAW_LENS_COMPUTER_USE_BIN` (explicit executable), the
-app-owned path, then standalone `computer-use-linux` on PATH. Node launchers are
-rejected. There is no agent package-directory discovery. For a manually
-provisioned/maintained installation, install an upstream standalone binary with
-its helpers separately and set the override or PATH; the maintained Python helper
-does not provision this native runtime. An existing agent package is not adopted
-or uninstalled, and this change does not deploy binaries into maintained runtimes.
+1. In a terminal **inside your local desktop session**, as your normal user,
+   check readiness. No CourtListener token is required. If `~/.local/bin` is not
+   on PATH yet, use the absolute commands:
 
-The existing bounded Python stdio MCP client and deterministic Scholar/LegInfo
-state machines remain in place: no Pi/model process is needed for recovery.
-Installing the binary is **not** desktop/browser readiness. In your normal
-local desktop session, inspect readiness manually:
+   ```bash
+   open-law-lens setup-browser-recovery --check
+   "$HOME/.local/bin/open-law-lens" setup-browser-recovery --check --json
+   ```
 
-```bash
-"$HOME/.local/share/open-law-lens/tools/computer-use/computer-use-linux" doctor
-```
+   `--check` is read-only and checks the selected native runtime, the default
+   HTTPS handler, a regular clipboard reader, AT-SPI, window listing, exact-window
+   focus, and keyboard input. It exits zero only when those prerequisites pass.
+   It does not open a browser, take screenshots, or require a GPU or input daemon. The
+   JSON contains only redacted readiness and next steps; ordinary `open-law-lens
+   doctor` points to it without probing the desktop.
+2. On GNOME Wayland, run `open-law-lens setup-browser-recovery` (or
+   `"$HOME/.local/bin/open-law-lens" setup-browser-recovery`) and consent if needed.
+   On GNOME Wayland the **Linux Computer Use Window Control** Shell extension
+   (`computer-use-linux@avifenesh.dev`) must be enabled and active for Lens to
+   focus the exact browser window. Window listing alone is not enough. The
+   native server embeds the extension files; you do not need the graphical Extensions
+   app, a browser add-on or a second Computer Use installation. Setup
+   checks readback; it does not replace customized/shared copies or override GNOME
+   policy. From X11, another desktop, SSH, or a headless shell, use the guidance
+   in `--check` and the [upstream setup guide](https://github.com/agent-sh/computer-use-linux)
+   for the actual desktop session; Lens does not run GNOME setup there.
+3. If asked, **sign out of GNOME and sign back in**, then repeat `--check`.
+   Restart an already-open browser if its contents are inaccessible. With the
+   GNOME Remote Desktop portal, a later recovery may ask permission to control
+   the keyboard; review and grant it only if you want to use that recovery. Lens
+   does not store portal grants or change browser security. Ready prerequisites
+   do not guarantee browser page accessibility, portal consent, or a qualifying
+   Scholar opinion. CAPTCHA and other human challenges are left untouched.
+4. If packages are missing, the installer can preview just those additions (with
+   separate sudo approval), or the focused command prints the relevant apt/dnf
+   command. On Ubuntu the possible packages are `at-spi2-core`, `libglib2.0-bin`,
+   `xdg-desktop-portal`, `xdg-desktop-portal-gnome`, and `wl-clipboard`; on Fedora
+   use `glib2` in place of `libglib2.0-bin`. The `gnome-extensions` CLI is part of
+   `gnome-shell`. Only install missing packages on a GNOME desktop; installing a
+   package will not override a denied portal grant or locked extension policy.
+5. If setup cannot be completed, the current CourtListener/slip copy remains
+   available. You can still [open Scholar and import a manually copied opinion](user-guide.md#default-browser-google-scholar-recovery)
+   without automatic desktop control.
 
-Follow the upstream [setup guide](https://github.com/agent-sh/computer-use-linux)
-for supported browser accessibility, exact-window targeting and keyboard input.
-GNOME Wayland may require its companion **GNOME Shell** extension (not an agent
-extension) and a manual logout/login; that is not a universal Linux requirement.
-The installer never grants desktop permissions, changes GNOME extensions, opens
-a browser or bypasses a human verification challenge. Setup commands have desktop
-effects; review them before running. For explicit technical troubleshooting,
-`open-law-lens doctor` provides redacted local checks without starting browser
-recovery or network/model probes by default. The app opens directly into its main
-window and gives task-specific guidance only when needed; no GUI setup report is
-shown. Missing readiness fails recovery closed, not baseline reading.
+#### Package ownership and updates
+
+Lens executes the native server in the general Pi installation of
+`npm:@agent-sh/computer-use-linux` directly. Use Pi's package manager to install
+or update it. No private Lens copy, PATH fallback, executable override or
+launch-time download is supported. To change an installer opt-out, run
+`bash ./install.sh --repair` in the receipt-bound checkout and accept recovery.
+Lens uninstall does not remove the shared Pi package or GNOME extension.
 
 ## Development helper
 

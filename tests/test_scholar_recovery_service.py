@@ -152,6 +152,22 @@ class ServiceTests(unittest.TestCase):
         self.assertEqual(result.outcome, OUTCOME_NOT_FOUND)
         run_recovery.assert_not_called()
 
+    def test_missing_or_incompatible_runtime_is_a_redacted_desktop_failure(self) -> None:
+        from open_law_lens.computer_use_mcp import ComputerUseMCPError
+
+        for source, code in [('missing', 'runtime_missing'), ('override', 'runtime_incompatible')]:
+            with self.subTest(source=source), mock.patch('open_law_lens.browser_recovery.computer_use_source', return_value=source), \
+                 mock.patch('open_law_lens.browser_recovery.ComputerUseMCPClient', side_effect=ComputerUseMCPError('PRIVATE_RAW_LOCATION')), \
+                 mock.patch('open_law_lens.browser_recovery.launch_scholar_url') as launch, \
+                 mock.patch('open_law_lens.scholar_recovery_service.read_regular_clipboard') as clipboard, \
+                 mock.patch('open_law_lens.scholar_recovery_service.import_scholar_text') as importer:
+                progress = mock.Mock()
+                result = recover_official_copy(self._client(), query='11 Cal.5th 614', citation='11 Cal.5th 614', progress=progress)
+                self.assertEqual((result.stage, result.reason_code), ('desktop', code))
+                self.assertEqual(progress.call_args_list[0].args[0], 'Checking desktop')
+                self.assertNotIn('PRIVATE_RAW_LOCATION', repr(result.to_json()))
+                launch.assert_not_called(); clipboard.assert_not_called(); importer.assert_not_called()
+
     def test_validation_rejection_preserves_baseline(self) -> None:
         client = self._client()
         with mock.patch(

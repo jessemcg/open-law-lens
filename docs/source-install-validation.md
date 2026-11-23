@@ -1,4 +1,59 @@
-# Public source installer validation — 2026-10-17
+# Public source installer validation
+
+## General Pi package ownership — 2026-11-22
+
+On the Home GNOME Wayland desktop, normal Lens discovery and the passive
+`setup-browser-recovery --check --json` reported `ready`, source `pi`, version
+`0.7.60`, without a binary override. The existing Lens-owned copy was left alone.
+272 focused tests passed in an isolated checkout/environment, including synthetic
+installer consent/decline, package install/reuse, no private provisioning,
+opt-out even with a package present, and the shared Scholar/LegInfo client.
+No real package installation, GNOME settings changes, or live opinion import
+were performed. The private-bundle validation below is historical.
+
+## Earlier standalone-bundle revision — 2026-11-22
+
+Tested on the current Work desktop (x86_64, GNOME Wayland) from a Git-tracked
+source archive plus the revision's intentionally new source, with a paired
+machine-local Python 3.13 environment. No production environment was synced.
+
+- **306 focused tests passed.** Temporary HOME/XDG fixtures covered apt/dnf and
+  both architecture manifests, real PTY affirmative consent/Enter/EOF/Ctrl+C,
+  separate preview/sudo approval and package-delta recording, readback and
+  locked/disabled/custom extension states, pending logout despite a zero exit,
+  no-network healthy repair, schema-1 migration, asset rejection, an interrupted
+  Linux exchange, rollback and ownership protections. No real sudo or GNOME
+  setting change was issued.
+- The actual latest endpoint selected **v0.7.60**. All three x86_64 GNU/Linux
+  assets downloaded into temporary installer storage and passed GitHub SHA-256,
+  ELF, bounded help and offline MCP checks. A second healthy repair of that
+  bundle passed with downloads disabled. `--check --json` against the installed
+  client with a staged native override returned `ready` in the local session
+  without a token or creating app files.
+- The real 0.7.18 server delivered **482** nodes inline for a disposable GTK
+  window. 0.7.60 delivered **65** inline and Lens validated **nine continuation
+  pages**, reaching the same 482 nodes and the final control. No spill file was
+  read by Lens. Native AT-SPI and a window-scoped screenshot confirmed the real
+  notice text, selectable command, default focus on **OK**, and baseline offer.
+- A synthetic stdio Scholar run found a result after the first page, copied a
+  fixture opinion through the simulated clipboard, and persisted/re-extracted it
+  in a disposable Library. A later-page conflicting match sent no desktop input.
+  Denied preflight and failed action/copy fixtures did not read the clipboard or
+  import. No live Scholar request, portal keyboard grant, or real import was run.
+
+Jesse separately reported that recovery stopped when he disabled the extension
+on this machine. The GNOME Wayland check now requires the native server's
+extension probe as well as its general listing/focus flags; a synthetic case
+with green general flags and the extension disabled stops before browser launch.
+No agent-driven extension toggle was performed.
+
+**Not certified:** Fresh graphical setups on Fedora or Ubuntu (including the two
+reported Boxes guests), real first-use extension/portal consent on a clean login,
+aarch64 execution, and live Scholar recovery. Neither Boxes guest was accessed.
+The local source changes are not evidence that the public one-liner has been
+updated or that the reported guests are fixed.
+
+## Initial installer baseline — 2026-10-17
 
 **Initial published installer baseline.** The subsequent standalone native recovery
 runtime, removal of general web search and authorized Home native provisioning

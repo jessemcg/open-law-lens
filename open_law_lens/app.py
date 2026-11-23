@@ -7528,6 +7528,13 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
         case_name: str,
     ) -> None:
         existing_cluster = self._reader_display_cluster or self._selected_cluster or None
+        last_step = "Preparing recovery"
+
+        def progress(stage: str, elapsed: float | None) -> None:
+            nonlocal last_step
+            last_step = stage
+            self._browser_recovery_progress(stage, elapsed)
+
         try:
             service = recover_official_copy(
                 self.client,
@@ -7536,11 +7543,21 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
                 cluster_id=cluster_id,
                 case_name=case_name,
                 existing_cluster=existing_cluster,
-                progress=self._browser_recovery_progress,
+                progress=progress,
                 cancelled=self._browser_recovery_cancelled,
             )
         except Exception as exc:  # noqa: BLE001 - never leak into the worker thread
-            GLib.idle_add(self._finish_browser_recovery_unexpected_error, str(exc))
+            # Report the code location, not exception payloads (which may contain
+            # clipboard text, query parameters, or private filesystem paths).
+            tb = exc.__traceback__
+            location = ""
+            while tb is not None:
+                code = tb.tb_frame.f_code
+                if str(tb.tb_frame.f_globals.get("__name__", "")).startswith("open_law_lens."):
+                    location = f" at {Path(code.co_filename).name}:{tb.tb_lineno} ({code.co_name})"
+                tb = tb.tb_next
+            detail = f"{last_step}: {type(exc).__name__}{location}\nCode: unexpected_error"
+            GLib.idle_add(self._finish_browser_recovery_unexpected_error, detail)
             return
         GLib.idle_add(self._finish_browser_recovery, service)
 
@@ -7594,7 +7611,8 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
         outcome = str(getattr(service, "outcome", "failed") or "failed")
         if transient_notice and outcome not in (OUTCOME_BUSY, OUTCOME_CANCELLED):
             title, message = recovery_presentation(
-                outcome, str(getattr(service, "reason_code", "") or "")
+                outcome, str(getattr(service, "reason_code", "") or ""),
+                reason=getattr(service, "reason", ""), stage=getattr(service, "stage", ""),
             )
             self._show_recovery_notice(
                 title,
@@ -7611,8 +7629,7 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
         self._set_status(f"Scholar recovery failed: {message}")
         self._show_recovery_notice(
             "Scholar Recovery Failed",
-            "Default-browser Scholar recovery stopped unexpectedly. The "
-            "current baseline is retained.",
+            message,
             can_view_current=getattr(self, "_browser_recovery_can_view_current", True),
         )
         return False
@@ -7706,6 +7723,7 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
 
         label = Gtk.Label(label=message, xalign=0)
         label.set_wrap(True)
+        label.set_selectable(True)
         box.append(label)
 
         ok_button = Gtk.Button(label="OK")
@@ -7714,6 +7732,8 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
         box.append(ok_button)
 
         window.set_child(box)
+        # A selectable label must not take focus and select text on open.
+        window.set_focus(ok_button)
         window.present()
 
     def _default_import_case_name(self) -> str:

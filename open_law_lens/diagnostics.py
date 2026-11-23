@@ -151,9 +151,9 @@ def report(*, agent_check: bool = False, connectivity: bool = False) -> dict:
     except (ImportError, ValueError):
         pass
     capability("browser_recovery", [
-        ("Computer Use", "ready" if computer_use_available else "missing", "The source installer downloads the standalone executable; no Node launcher is required."),
+        ("Computer Use", "ready" if computer_use_available else "missing", "Uses only the general Pi Linux Computer Use package. Run setup-browser-recovery --check --json for its source, version and readiness."),
         ("Default HTTPS browser", "ready" if browser_available else "missing", "Configure a default browser with accessible document content; no browser was opened."),
-        ("Desktop readiness and exact targeting", "not_checked", "Run the standalone computer-use-linux doctor command (see docs/source-install.md). A supported browser, accessibility, exact window targeting and keyboard input are required; GNOME Wayland may need the companion GNOME Shell extension. No permissions or browser actions were attempted."),
+        ("Desktop readiness and exact targeting", "not_checked", "Run open-law-lens setup-browser-recovery --check for redacted local readiness. No desktop probes, permission changes or browser actions were attempted."),
         ("Regular clipboard", "ready" if any(shutil.which(tool) for tool in ("wl-paste", "xclip", "xsel")) else "missing", "Requires a clipboard reader supported by this desktop."),
     ])
     capability("selection_lookup", [

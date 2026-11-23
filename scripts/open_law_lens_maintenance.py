@@ -25,16 +25,15 @@ import time
 import uuid
 from pathlib import Path
 
-SCHEMA = 1
+SCHEMA = 2
+MARKER_SCHEMA = 1  # Ownership markers predate the bundle journal and remain valid.
 INSTALL_STAGES = 8
 INSTALL_SUCCESS = "Open Law Lens is installed. Open it from your applications menu."
 REPOSITORY = "https://github.com/jessemcg/open-law-lens"
 UV_VERSION = "0.11.8"
-# Upstream v0.7.18 release SHA256 assets, verified when this pin was selected.
-# No mutable latest URL or launch-time download. Helpers are native executables,
-# not agent extensions (COSMIC targeting and the visible activity indicator).
-COMPUTER_USE_VERSION = "0.7.18"
-COMPUTER_USE_HASHES = {
+# Only for schema-1 repair/migration; fresh installs never select this pin.
+LEGACY_COMPUTER_USE_VERSION = "0.7.18"
+LEGACY_COMPUTER_USE_HASHES = {
     "x86_64": (
         "1c0706e668ed9f1b2115e457be18f18af8d95f5094a5d405b7f158e91756229c",
         "7d001c5256872abe3034253cfa20b950468268d50933260c1ecb83e17ae2578d",
@@ -47,6 +46,7 @@ COMPUTER_USE_HASHES = {
 COMPUTER_USE_FILES = {"computer_use": "computer-use-linux",
                       "computer_use_cosmic": "computer-use-linux-cosmic",
                       "computer_use_indicator": "computer-use-linux-indicator"}
+MAX_NATIVE_BYTES = 64 * 1024 * 1024
 APP_ID = "com.mcglaw.OpenLawLens"
 MARKER = ".open-law-lens-install.json"
 PACKAGES = {
@@ -107,7 +107,7 @@ def say(kind: str, message: str) -> None:
 def welcome() -> None:
     if styled_terminal(sys.stdout):
         print("\n\033[1;36mOpen Law Lens\033[0m  \033[1mLet's get you set up.\033[0m\n"
-              "We'll install Open Law Lens first. Optional Pi setup comes afterward.\n",
+              "We'll install Open Law Lens first. Optional browser recovery and Pi setup come afterward.\n",
               flush=True)
 
 
@@ -175,8 +175,17 @@ def atomic_json(path: Path, data: dict) -> None:
         with os.fdopen(fd, "w") as out:
             json.dump(data, out, indent=2, sort_keys=True); out.write("\n"); out.flush(); os.fsync(out.fileno())
         os.replace(temporary, path)
+        sync_directory(path.parent)
     finally:
         temporary.unlink(missing_ok=True)
+
+
+def sync_directory(path: Path) -> None:
+    fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
 
 
 def private_json(path: Path) -> dict:
@@ -351,7 +360,7 @@ def python_environment(paths: dict[str, Path]) -> dict[str, str]:
 
 
 def marker(path: Path, installation: str, source: Path) -> None:
-    atomic_json(path / MARKER, {"schema": SCHEMA, "installation_id": installation, "source": str(source)})
+    atomic_json(path / MARKER, {"schema": MARKER_SCHEMA, "installation_id": installation, "source": str(source)})
 
 
 def bound(path: Path, installation: str, source: Path) -> None:
@@ -359,12 +368,12 @@ def bound(path: Path, installation: str, source: Path) -> None:
     if not path.is_dir() or path.stat().st_mode & 0o077:
         raise MaintenanceError(f"Nonprivate owned directory: {path}")
     value = private_json(path / MARKER)
-    if value != {"schema": SCHEMA, "installation_id": installation, "source": str(source)}:
+    if value != {"schema": MARKER_SCHEMA, "installation_id": installation, "source": str(source)}:
         raise MaintenanceError(f"Resource belongs to another checkout/installation: {path}")
 
 
 @contextlib.contextmanager
-def lock(state: Path):
+def lock(state: Path, *, shared: bool = False):
     safe_path(state); state.mkdir(mode=0o700, parents=True, exist_ok=True)
     if state.stat().st_mode & 0o077:
         raise MaintenanceError("Maintenance state directory must be private (0700)")
@@ -377,7 +386,7 @@ def lock(state: Path):
                 or info.st_size != 0):
             raise MaintenanceError("Unsafe lock file")
         try:
-            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            fcntl.flock(fd, (fcntl.LOCK_SH if shared else fcntl.LOCK_EX) | fcntl.LOCK_NB)
         except BlockingIOError as exc:
             raise MaintenanceError("Another Open Law Lens maintenance operation is running") from exc
         yield
@@ -386,7 +395,7 @@ def lock(state: Path):
 
 
 def validate_receipt(data: dict, paths: dict[str, Path]) -> None:
-    if data.get("schema") != SCHEMA or not re.fullmatch(r"[0-9a-f]{32}", str(data.get("installation_id", ""))):
+    if data.get("schema") not in {1, SCHEMA} or not re.fullmatch(r"[0-9a-f]{32}", str(data.get("installation_id", ""))):
         raise MaintenanceError("Unknown/malformed receipt version or identity")
     if data.get("phase") not in {"preflight", "native", "source", "environment", "desktop", "complete", "uninstalled"}:
         raise MaintenanceError("Unknown installation phase")
@@ -418,6 +427,7 @@ def validate_receipt(data: dict, paths: dict[str, Path]) -> None:
     agent = data.get("pi_agent_dir", str(Path.home() / ".pi/agent"))
     if not isinstance(agent, str) or not Path(agent).is_absolute():
         raise MaintenanceError("Malformed Pi directory")
+    validate_bundle_receipt(data)
     packages = data.get("introduced_packages", [])
     if not isinstance(packages, list) or any(not isinstance(p, str) or not re.fullmatch(r"[a-zA-Z0-9+_.-]+", p) for p in packages):
         raise MaintenanceError("Malformed package delta")
@@ -549,13 +559,107 @@ def owned_file(key: str, target: Path, content: bytes, data: dict, save, mode: i
         Path(temporary).unlink(missing_ok=True)
 
 
-def computer_use_assets(arch: str | None = None) -> dict[str, tuple[str, str]]:
-    arch = arch or platform.machine()
-    if arch not in COMPUTER_USE_HASHES:
+def asset_names(arch: str) -> dict[str, str]:
+    if arch not in LEGACY_COMPUTER_USE_HASHES:
         raise MaintenanceError("No standalone Computer Use release for this architecture")
-    base = f"https://github.com/agent-sh/computer-use-linux/releases/download/v{COMPUTER_USE_VERSION}"
-    return {key: (f"{base}/{name}-{arch}-unknown-linux-gnu", sha)
-            for (key, name), sha in zip(COMPUTER_USE_FILES.items(), COMPUTER_USE_HASHES[arch], strict=True)}
+    return {key: f"{name}-{arch}-unknown-linux-gnu" for key, name in COMPUTER_USE_FILES.items()}
+
+
+def legacy_computer_use_release(arch: str) -> dict:
+    names = asset_names(arch)
+    return {"tag": f"v{LEGACY_COMPUTER_USE_VERSION}", "arch": arch, "assets": {
+        key: {"name": name, "sha256": sha}
+        for (key, name), sha in zip(names.items(), LEGACY_COMPUTER_USE_HASHES[arch], strict=True)}}
+
+
+def stable_tag(value) -> bool:
+    return isinstance(value, str) and bool(re.fullmatch(r"v(?:0|[1-9][0-9]{0,5})(?:\.(?:0|[1-9][0-9]{0,5})){2}", value))
+
+
+def sha256_value(value) -> bool:
+    return isinstance(value, str) and bool(re.fullmatch(r"[0-9a-f]{64}", value))
+
+
+def validate_release(release: dict) -> None:
+    if not isinstance(release, dict) or set(release) != {"tag", "arch", "assets"} or not stable_tag(release["tag"]):
+        raise MaintenanceError("Malformed Computer Use release manifest")
+    if release["arch"] != platform.machine():
+        raise MaintenanceError("Computer Use release belongs to a different architecture")
+    names = asset_names(release["arch"])
+    assets = release["assets"]
+    if not isinstance(assets, dict) or set(assets) != set(names):
+        raise MaintenanceError("Incomplete Computer Use release manifest")
+    for key, name in names.items():
+        asset = assets[key]
+        if (not isinstance(asset, dict) or set(asset) != {"name", "sha256", "size"} and
+                not (release["tag"] == f"v{LEGACY_COMPUTER_USE_VERSION}" and set(asset) == {"name", "sha256"})
+                or asset["name"] != name or not sha256_value(asset["sha256"])
+                or ("size" in asset and (type(asset["size"]) is not int or not 20 <= asset["size"] <= MAX_NATIVE_BYTES))):
+            raise MaintenanceError("Invalid Computer Use release asset")
+
+
+def release_hashes(release: dict) -> dict:
+    return {key: asset["sha256"] for key, asset in release["assets"].items()}
+
+
+def valid_slot(name) -> bool:
+    return isinstance(name, str) and bool(re.fullmatch(r"computer-use\.slot-[0-9a-f]{32}", name))
+
+
+def validate_bundle_receipt(data: dict) -> None:
+    keys = {"computer_use_release", "computer_use_selected", "computer_use_predecessor", "computer_use_journal",
+            "computer_use_history", "computer_use_legacy_owned"}
+    if data["schema"] == 1:
+        if keys.intersection(data):
+            raise MaintenanceError("Unexpected bundle metadata in legacy receipt")
+        return
+    history = data.get("computer_use_history", {})
+    if not isinstance(history, dict) or any(
+        not stable_tag(tag) or not isinstance(hashes, dict) or set(hashes) != set(COMPUTER_USE_FILES)
+        or not all(sha256_value(sha) for sha in hashes.values()) for tag, hashes in history.items()
+    ):
+        raise MaintenanceError("Malformed Computer Use release history")
+
+    def known(release):
+        validate_release(release)
+        if history.get(release["tag"]) != release_hashes(release):
+            raise MaintenanceError("Computer Use manifest disagrees with recorded release bytes")
+
+    for key in ("computer_use_release", "computer_use_selected"):
+        if key in data:
+            known(data[key])
+    active = data.get("computer_use_release")
+    tracked = {k: v for k, v in data["files"].items() if k in COMPUTER_USE_FILES}
+    if tracked != (release_hashes(active) if active else {}):
+        raise MaintenanceError("Computer Use release disagrees with receipt-owned files")
+    if "computer_use_legacy_owned" in data:
+        owned = data["computer_use_legacy_owned"]
+        legacy = release_hashes(legacy_computer_use_release(platform.machine()))
+        if active or not isinstance(owned, dict) or any(legacy.get(k) != v or k not in legacy for k, v in owned.items()):
+            raise MaintenanceError("Malformed partial legacy Computer Use ownership")
+    previous = data.get("computer_use_predecessor")
+    if previous is not None:
+        if (not active or not isinstance(previous, dict) or set(previous) != {"slot", "release"}
+                or not valid_slot(previous["slot"])):
+            raise MaintenanceError("Malformed Computer Use predecessor")
+        known(previous["release"])
+    journal = data.get("computer_use_journal")
+    if journal is not None:
+        if (not isinstance(journal, dict) or set(journal) != {"slot", "release", "before", "kind"}
+                or not valid_slot(journal["slot"]) or journal["kind"] not in {"install", "update", "rollback"}):
+            raise MaintenanceError("Malformed Computer Use switch journal")
+        known(journal["release"])
+        before = journal["before"]
+        wanted = release_hashes(active) if active else data.get("computer_use_legacy_owned", {})
+        if before is not None and (not isinstance(before, dict) or any(k not in wanted or wanted[k] != v for k, v in before.items())):
+            raise MaintenanceError("Malformed Computer Use switch baseline")
+        if journal["kind"] == "rollback":
+            if not previous or previous["slot"] != journal["slot"] or previous["release"] != journal["release"] or before != wanted:
+                raise MaintenanceError("Rollback journal does not name the verified predecessor")
+        elif previous and previous["slot"] == journal["slot"]:
+            raise MaintenanceError("Computer Use switch overlaps its predecessor")
+        elif journal["kind"] == "update" and active and before != wanted:
+            raise MaintenanceError("Computer Use update has no complete baseline")
 
 
 def owned_target(key: str, paths: dict[str, Path]) -> Path:
@@ -564,51 +668,102 @@ def owned_target(key: str, paths: dict[str, Path]) -> Path:
     return paths["maintenance"] / "open_law_lens_maintenance.py" if key == "engine" else paths[key]
 
 
-def verify_native_asset(path: Path, expected: str) -> None:
-    safe_path(path)
-    if digest(path) != expected:
-        raise MaintenanceError(f"Computer Use SHA256 mismatch: {path.name}")
+def asset_hash(path: Path) -> str:
+    info = safe_path(path).stat()
+    if not stat.S_ISREG(info.st_mode) or info.st_size > MAX_NATIVE_BYTES:
+        raise MaintenanceError(f"Unsafe Computer Use file: {path.name}")
     with path.open("rb") as stream:
-        if stream.read(4) != b"\x7fELF":
-            raise MaintenanceError(f"Computer Use release is not a native ELF executable: {path.name}")
+        return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
-def provision_computer_use(paths: dict[str, Path], data: dict, save) -> None:
-    """Explicit install/repair only. Fully verify downloads before publication."""
+def active_bundle(paths: dict) -> Path:
+    return paths["tools"] / "computer-use"
+
+
+def bundle_contents(directory: Path) -> dict | None:
+    safe_path(directory)
+    if not directory.exists():
+        return None
+    if not directory.is_dir() or directory.stat().st_mode & 0o077:
+        raise MaintenanceError(f"Computer Use bundle is not a private directory: {directory}")
+    names = {name: key for key, name in COMPUTER_USE_FILES.items()}
+    hashes = {}
+    for file in directory.iterdir():
+        if file.name not in names:
+            raise MaintenanceError(f"Unowned content in Computer Use bundle: {file}")
+        hashes[names[file.name]] = asset_hash(file)
+    return hashes
+
+
+def assert_bundle_contents(directory: Path, expected: dict, *, allow_missing: bool = False,
+                           allow_mode_repair: bool = False) -> dict | None:
+    actual = bundle_contents(directory)
+    if actual is None and allow_missing:
+        return None
+    if actual is None or any(expected.get(key) != sha for key, sha in actual.items()) or (not allow_missing and actual != expected):
+        raise MaintenanceError(f"Collision or modified/missing owned Computer Use bundle: {directory}")
+    if not allow_mode_repair and any(not os.access(directory / COMPUTER_USE_FILES[key], os.X_OK) for key in actual):
+        raise MaintenanceError(f"Computer Use bundle is not executable; repair it first: {directory}")
+    return actual
+
+
+def remove_bundle(directory: Path, expected: dict) -> None:
+    contents = assert_bundle_contents(directory, expected, allow_missing=True, allow_mode_repair=True)
+    if contents is not None:
+        for key in contents:
+            (directory / COMPUTER_USE_FILES[key]).unlink()
+        directory.rmdir()
+        sync_directory(directory.parent)
+
+
+def reconcile_bundle(paths: dict, data: dict, save, *, dry_run: bool = False) -> None:
+    journal = data.get("computer_use_journal")
+    if not journal:
+        return
     bound(paths["tools"], data["installation_id"], paths["source"])
-    assets = computer_use_assets()
-    pending = []
-    for key, (url, sha) in assets.items():
-        target = owned_target(key, paths)
-        safe_path(target)
-        if target.exists():
-            actual = digest(target)
-            if actual not in {data["files"].get(key), data.get("previous_files", {}).get(key)}:
-                raise MaintenanceError(f"Collision/modified owned file: {target}")
-            if actual == sha and os.access(target, os.X_OK):
-                verify_native_asset(target, sha)
-                if data["files"].get(key) != sha:
-                    data["files"][key] = sha; save()
-                continue
-        pending.append((key, url, sha))
-    say("CHECK", f"Standalone Computer Use {COMPUTER_USE_VERSION} (SHA256-verified native runtime)")
-    with tempfile.TemporaryDirectory(prefix="open-law-lens-computer-use-") as directory:
-        downloads = {}
-        for key, url, sha in pending:
-            target = Path(directory) / COMPUTER_USE_FILES[key]
-            execute(["curl", "--fail", "--location", "--proto", "=https", "--proto-redir", "=https",
-                     "--tlsv1.2", "--max-time", "180", "--max-filesize", "67108864", url, "--output", str(target)])
-            verify_native_asset(target, sha)
-            downloads[key] = target
-        # No downloaded program is executed until every pending asset is verified.
-        for key, target in downloads.items():
-            owned_file(key, owned_target(key, paths), target.read_bytes(), data, save, 0o755)
-    for key, (_, sha) in assets.items():
-        verify_native_asset(owned_target(key, paths), sha)
-    data["tool_versions"]["computer_use_linux"] = COMPUTER_USE_VERSION
-    data["computer_use_arch"] = platform.machine(); save()
-    execute([str(owned_target("computer_use", paths)), "--help"], capture=True)
-    say("OK", "Scholar recovery runtime installed. Browser accessibility and GNOME window targeting require separate setup; no desktop permissions were changed.")
+    active = active_bundle(paths)
+    slot = paths["tools"] / journal["slot"]
+    before, release = journal["before"], journal["release"]
+    after = release_hashes(release)
+    found, staged = bundle_contents(active), bundle_contents(slot)
+    previous = data.get("computer_use_predecessor")
+    if found == before and (staged == after or (journal["kind"] != "rollback" and
+            (staged is None or all(after.get(key) == sha for key, sha in staged.items())))):
+        if dry_run:
+            raise MaintenanceError("Pending Computer Use switch; run maintenance without --dry-run to reconcile")
+        if journal["kind"] != "rollback":
+            remove_bundle(slot, after)
+        data.pop("computer_use_journal")
+        save()
+        return
+    if found != after:
+        raise MaintenanceError("Computer Use switch does not match the recorded old or new hashes; nothing changed")
+    assert_bundle_contents(active, after)
+    retained = journal["kind"] in {"update", "rollback"} and "computer_use_release" in data
+    if retained:
+        assert_bundle_contents(slot, before)
+    elif before is None:
+        if staged is not None:
+            raise MaintenanceError("Unexpected files in Computer Use switch slot; nothing changed")
+    else:
+        assert_bundle_contents(slot, before, allow_missing=True, allow_mode_repair=True)
+    if dry_run:
+        raise MaintenanceError("Pending Computer Use switch; run maintenance without --dry-run to reconcile")
+    if journal["kind"] == "update" and previous:
+        remove_bundle(paths["tools"] / previous["slot"], release_hashes(previous["release"]))
+        data.pop("computer_use_predecessor", None)
+    if retained:
+        data["computer_use_predecessor"] = {"slot": slot.name, "release": data["computer_use_release"]}
+    elif staged is not None:
+        remove_bundle(slot, before)
+    data["computer_use_release"] = release
+    data["files"].update(after)
+    data["tool_versions"]["computer_use_linux"] = release["tag"][1:]
+    data["computer_use_arch"] = release["arch"]
+    data.pop("computer_use_selected", None)
+    data.pop("computer_use_legacy_owned", None)
+    data.pop("computer_use_journal")
+    save()
 
 
 def desktop_environment(paths: dict[str, Path], data: dict) -> dict[str, str]:
@@ -657,7 +812,8 @@ def active_processes(paths: dict[str, Path]) -> list[int]:
                 continue
             cmd = (directory / "cmdline").read_bytes().replace(b"\0", b" ").decode(errors="replace")
             env = (directory / "environ").read_bytes().split(b"\0")
-            is_app = (str(paths["environment"]) in cmd and "open-law-lens" in cmd) or any(
+            is_app = ((str(paths["environment"]) in cmd and "open-law-lens" in cmd)
+                      or os.fsencode(owned_target("computer_use", paths)) == (directory / "cmdline").read_bytes().split(b"\0", 1)[0]) or any(
                 entry in {f"OPEN_LAW_LENS_ENVIRONMENT={paths['environment']}".encode(),
                           f"OPEN_LAW_LENS_CLI_BIN={paths['environment'] / 'bin/open-law-lens'}".encode()}
                 for entry in env)
@@ -712,7 +868,8 @@ def uninstall(args) -> int:
     if not (state / "receipt.json").exists():
         raise MaintenanceError("No Open Law Lens receipt; nothing removed")
     with lock(state):
-        data = private_json(state / "receipt.json"); paths = receipt_paths(data)
+        receipt = state / "receipt.json"
+        data = private_json(receipt); paths = receipt_paths(data)
         running = active_processes(paths)
         if running:
             raise MaintenanceError(f"Close Open Law Lens and embedded sessions first (PIDs {running}); no process killed")
@@ -720,7 +877,23 @@ def uninstall(args) -> int:
         for name in trees:
             if paths[name].exists():
                 bound(paths[name], data["installation_id"], paths["source"])
-        files = {key: owned_target(key, paths) for key in data["files"]}
+        reconcile_bundle(paths, data, lambda: atomic_json(receipt, data), dry_run=args.dry_run)
+        bundle_owned = {key: data["files"][key] for key in COMPUTER_USE_FILES if key in data["files"]}
+        if data["schema"] == 1:
+            legacy = release_hashes(legacy_computer_use_release(platform.machine()))
+            bundle_owned = {key: sha for key, sha in legacy.items() if sha in {
+                bundle_owned.get(key), data.get("previous_files", {}).get(key)}}
+        bundle_owned.update(data.get("computer_use_legacy_owned", {}))
+        assert_bundle_contents(active_bundle(paths), bundle_owned, allow_missing=True, allow_mode_repair=True)
+        previous = data.get("computer_use_predecessor")
+        if previous:
+            assert_bundle_contents(paths["tools"] / previous["slot"], release_hashes(previous["release"]),
+                                   allow_missing=True, allow_mode_repair=True)
+        if paths["tools"].exists():
+            slots = {p.name for p in paths["tools"].glob("computer-use.slot-*")}
+            if slots - ({previous["slot"]} if previous else set()):
+                raise MaintenanceError("Unowned Computer Use slot found; inspect it before uninstalling")
+        files = {key: owned_target(key, paths) for key in data["files"] if key not in COMPUTER_USE_FILES}
         for key, path in files.items():
             safe_path(path)
             if path.exists() and digest(path) not in {data["files"][key], data.get("previous_files", {}).get(key)}:
@@ -784,6 +957,77 @@ def uninstall(args) -> int:
     return 0
 
 
+def browser_setup_offer() -> bool:
+    with open("/dev/tty", "r") as reader, open("/dev/tty", "w") as writer:
+        writer.write("Set up Google Scholar browser recovery? Type yes to continue, or press Enter to skip: ")
+        writer.flush()
+        return reader.readline().strip() == "yes"
+
+
+def browser_setup_helper(paths: dict, env: dict, code: str, *, capture: bool = True) -> subprocess.CompletedProcess:
+    return execute([str(paths["environment"] / "bin/python"), "-I", "-B", "-c", code],
+                   env=env, capture=capture, announce=False, check=False)
+
+
+def offer_browser_recovery(paths: dict, data: dict, save, env: dict) -> None:
+    assert data["phase"] == "complete"
+    command = shlex.join([str(paths["command"]), "setup-browser-recovery"])
+    say("INFO", f"Check browser recovery later: {command} --check. To change your opt-in, rerun install.sh --repair.")
+    # An installer fed by a pipe can still have a controlling tty.
+    try:
+        with open("/dev/tty", "r") as tty:
+            if not tty.isatty():
+                return
+    except OSError:
+        return
+    module = "from open_law_lens.browser_recovery_setup import "
+    probe = browser_setup_helper(paths, env, module + "local_gnome_wayland; raise SystemExit(not local_gnome_wayland())")
+    say("INFO", "Enable Google Scholar recovery using the general Pi package @agent-sh/computer-use-linux. "
+                "If missing, it will be installed globally for your Pi user, not privately for Lens. "
+                "Skipping disables automated recovery. Setup enables desktop accessibility and lets local software target windows. "
+                "GNOME Wayland recovery requires Linux Computer Use Window Control to be active. "
+                "A sign-out may be needed; Lens will not sign you out.")
+    outcomes = data.setdefault("optional_setup", {})
+    if not browser_setup_offer():
+        outcomes["browser_recovery"] = "skipped"; save()
+        return
+    pi = discover_pi(paths, env)
+    if not pi:
+        raise MaintenanceError("Install Pi before enabling Google Scholar recovery.")
+    outcomes["browser_recovery"] = "requested"; save()
+    present = browser_setup_helper(paths, env, "import os; from open_law_lens.computer_use_mcp import pi_computer_use_path; "
+                                   "raise SystemExit(not pi_computer_use_path(os.environ).is_file())")
+    if present.returncode:
+        execute([*pi, "install", "npm:@agent-sh/computer-use-linux"], env=env, cwd=paths["state"])
+    if probe.returncode:
+        say("INFO", f"Pi package selected. Check recovery in your local desktop session: {command} --check")
+        return
+    result = browser_setup_helper(paths, env, "import json; " + module + "check; print(json.dumps(check()))")
+    if result.returncode:
+        raise MaintenanceError("Browser recovery check could not run")
+    report = json.loads(result.stdout)
+    family = data["package_family"]
+    allowed = {"at-spi2-core", "xdg-desktop-portal", "xdg-desktop-portal-gnome", "wl-clipboard", "gnome-shell",
+               "libglib2.0-bin" if family == "apt" else "glib2"}
+    needed = report.get("missing_packages")
+    if needed:
+        if report["package_family"] != family or not isinstance(needed, list) or not set(needed) <= allowed:
+            raise MaintenanceError("Unrecognized browser recovery package list")
+        packages = Packages(family)
+        before = packages.snapshot()
+        names = sorted(set(needed) - before)
+        if names:
+            packages.preview(names)
+            approve("Install only the previewed missing browser recovery packages? sudo may ask separately.")
+            try:
+                execute(["sudo", "apt-get" if family == "apt" else "dnf", "install", *names])
+            finally:
+                data["introduced_packages"] = sorted(set(data.get("introduced_packages", [])) | (packages.snapshot() - before)); save()
+    setup = browser_setup_helper(paths, env, module + "setup, print_report; "
+                                 "r=setup(confirmed=True); print_report(r); raise SystemExit(r['status']!='ready')", capture=False)
+    outcomes["browser_recovery"] = "ready" if setup.returncode == 0 else "not_ready"; save()
+
+
 def continue_pi_install(label: str = "Pi") -> bool:
     """EOF/interrupt ends optional work; skip declines just this offer."""
     with open("/dev/tty", "r") as reader, open("/dev/tty", "w") as writer:
@@ -844,8 +1088,7 @@ def offer_pi_install(paths: dict[str, Path], data: dict, save, env: dict[str, st
         outcomes["stopped"] = True; save()
         raise
     finally:
-        print("Next: use /login in Pi, then choose an available model in Open Law Lens Settings.\n"
-              "Scholar browser permissions need separate setup; see docs/source-install.md.", flush=True)
+        print("Next: use /login in Pi, then choose an available model in Open Law Lens Settings.", flush=True)
 
 
 def fresh_destinations(paths: dict[str, Path]) -> None:
@@ -876,8 +1119,7 @@ def install(args) -> int:
     say("CHECK", "2/8 Proposed changes (no Open Law Lens binary package, no sibling projects)")
     for name, path in paths.items():
         print(f"  {name}: {path}")
-    print(f"  Standalone Computer Use {COMPUTER_USE_VERSION}: {paths['tools'] / 'computer-use'}")
-    print("  Native server + COSMIC/indicator helpers from agent-sh/computer-use-linux GitHub releases; pinned SHA256 checks. No browser/desktop permission setup.")
+    print("  Optional Scholar recovery uses the general Pi Linux Computer Use package; no Lens binary is installed.")
     if args.dry_run:
         if receipt.exists():
             data = private_json(receipt); validate_receipt(data, paths)
@@ -918,6 +1160,10 @@ def install(args) -> int:
                 if info.st_mode & 0o077 or info.st_nlink != 1:
                     raise MaintenanceError("Unsafe maintenance log")
                 stream.write(f"{int(time.time())} phase={name}\n")
+        if data.get("computer_use_journal"):
+            if active_processes(paths):
+                raise MaintenanceError("Close Open Law Lens and embedded sessions before reconciling Computer Use")
+            reconcile_bundle(paths, data, save)
         save()
         try:
             # Durable maintenance precedes packages/source so early failures are removable.
@@ -977,8 +1223,14 @@ def install(args) -> int:
             values = {"ENGINE": shell_value(paths["maintenance"] / "open_law_lens_maintenance.py")}
             owned_file("uninstall_command", paths["uninstall_command"], render(
                 (paths["source"] / "scripts/desktop/open-law-lens-uninstall.sh.in").read_text(), values), data, save, 0o755)
-            stage("environment"); synchronize(paths, data, save)
-            provision_computer_use(paths, data, save)
+            stage("environment")
+            try:
+                verify_environment(paths, data["installation_id"])
+            except (MaintenanceError, OSError, ValueError, subprocess.SubprocessError):
+                synchronize(paths, data, save)
+            else:
+                say("CHECK", "5/8 uv and managed Python (existing)")
+                say("CHECK", "6/8 Locked editable Python dependencies (current)")
             env = desktop_environment(paths, data)
             python = str(paths["environment"] / "bin/python")
             execute([python, "-B", str(paths["source"] / "scripts/standalone-runtime.py"), "--check"], env=env)
@@ -989,6 +1241,7 @@ def install(args) -> int:
             say("CHECK", "8/8 Final Open Law Lens checks (no Pi or AI account required)")
             verify_environment(paths, data["installation_id"])
             execute([str(paths["command"]), "--help"], env=env, capture=True)
+            data.setdefault("optional_setup", {}).setdefault("browser_recovery", "skipped")
             stage("complete")
             say("OK", INSTALL_SUCCESS)
         except (Exception, KeyboardInterrupt):
@@ -1001,8 +1254,10 @@ def install(args) -> int:
         # that result or require resuming the Open Law Lens install.
         try:
             offer_pi_install(paths, data, save, env)
+            if data.get("optional_setup", {}).get("pi") in {"installed", "existing"}:
+                offer_browser_recovery(paths, data, save, env)
         except (Exception, KeyboardInterrupt) as exc:
-            say("WARN", f"Pi setup stopped: {exc}. Open Law Lens remains installed.")
+            say("WARN", f"Optional Pi/browser recovery setup stopped: {exc}. Open Law Lens remains installed.")
     return 0
 
 
@@ -1020,12 +1275,35 @@ def run_environment(args) -> int:
         raise MaintenanceError("Installation is incomplete or removed; use install --resume first")
     if args.operation == "sync":
         with lock(state):
-            synchronize(paths, data, lambda: atomic_json(state / "receipt.json", data), dev=args.dev)
+            receipt = state / "receipt.json"
+            data = private_json(receipt); paths = receipt_paths(data)
+            if data["phase"] not in {"desktop", "complete"} or (args.project and safe_path(Path(args.project)) != paths["source"]):
+                raise MaintenanceError("Installation changed; no environment synchronization performed")
+            save = lambda: atomic_json(receipt, data)
+            if data.get("computer_use_journal") and active_processes(paths):
+                raise MaintenanceError("Close Open Law Lens before reconciling the Computer Use bundle")
+            reconcile_bundle(paths, data, save)
+            synchronize(paths, data, save, dev=args.dev)
         return 0
-    verify_environment(paths, data["installation_id"])
     if args.operation == "check":
+        verify_environment(paths, data["installation_id"])
         say("OK", "Environment bound, dependency contract current; no provisioning")
         return 0
+    # The installer itself validates the public launcher with --help during
+    # the desktop stage. Normal launch cannot race an exclusive switch.
+    if data["phase"] == "desktop" and args.arguments == ["open-law-lens", "--help"]:
+        return exec_environment(args, paths, data)
+    with lock(state, shared=True):
+        data = private_json(state / "receipt.json"); paths = receipt_paths(data)
+        if data["phase"] != "complete" or data.get("computer_use_journal"):
+            raise MaintenanceError("Finish pending installation or Computer Use maintenance before launching")
+        if args.project and safe_path(Path(args.project)) != paths["source"]:
+            raise MaintenanceError("Helper checkout differs from receipt-bound source")
+        return exec_environment(args, paths, data)
+
+
+def exec_environment(args, paths, data) -> int:
+    verify_environment(paths, data["installation_id"])
     command = list(args.arguments)
     if command and command[0] == "--":
         command.pop(0)

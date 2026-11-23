@@ -47,6 +47,16 @@ FAKE_SERVER = textwrap.dedent(
         {"name": "scroll", "description": "forbidden scroll"},
     ]
 
+    PROPS = {
+        'get_app_state': {'window_id': 'integer', 'max_nodes': 'integer', 'max_depth': 'integer', 'include_screenshot': 'boolean'},
+        'perform_action': {'element_index': 'integer'},
+        'press_key': {'key': 'string', 'window_id': 'integer'},
+        'activate_window': {'window_id': 'integer'},
+    }
+    for tool in TOOLS:
+        tool['inputSchema'] = {'type': 'object', 'properties': {
+            key: {'type': kind} for key, kind in PROPS.get(tool['name'], {}).items()}}
+
     def respond(message_id, result):
         out = {"jsonrpc": "2.0", "id": message_id, "result": result}
         sys.stdout.write(json.dumps(out) + "\\n")
@@ -85,6 +95,7 @@ FAKE_SERVER = textwrap.dedent(
                                 "can_register_mcp_tools": True,
                                 "can_build_accessibility_tree": True,
                                 "can_query_windows": True,
+                                "can_focus_windows": True,
                                 "can_send_development_input": True,
                                 "blockers": [],
                             }
@@ -235,8 +246,11 @@ class ComputerUseMCPClientTests(unittest.TestCase):
         client = self.make_client()
         client.start()
         try:
-            acted = client.perform_action(element_index=3)
-            self.assertEqual(acted["element_index"], 3)
+            with self.assertRaises(ComputerUsePolicyError):
+                client.perform_action(element_index=0)
+            client.get_app_state(window_id=7)
+            acted = client.perform_action(element_index=0)
+            self.assertEqual(acted["element_index"], 0)
             pressed = client.press_key(key="Ctrl+A", window_id=7)
             self.assertEqual(pressed["key"], "Ctrl+A")
             self.assertEqual(pressed["window_id"], 7)
@@ -340,83 +354,28 @@ class ComputerUseMCPClientTests(unittest.TestCase):
 
 
 class ComputerUseResolutionTests(unittest.TestCase):
-    def test_override_must_be_a_file(self) -> None:
-        env = {"OPEN_LAW_LENS_COMPUTER_USE_BIN": "/nonexistent/computer-use-linux"}
-        with self.assertRaises(ComputerUseMCPError):
-            resolve_computer_use_command(env)
-
-    def test_override_valid_file(self) -> None:
+    def test_only_general_pi_native_binary_is_selected(self):
         import tempfile
-
-        with tempfile.NamedTemporaryFile(suffix="", delete=False) as handle:
-            path = handle.name
-            os.chmod(path, 0o755)
-        try:
-            env = {"OPEN_LAW_LENS_COMPUTER_USE_BIN": path}
-            self.assertEqual(resolve_computer_use_command(env), [path])
-        finally:
-            os.unlink(path)
-
-    def test_path_resolution_prefers_path(self) -> None:
-        env: dict[str, str] = {}
-        # PATH wins when a computer-use-linux binary is present; manufacture one.
-        import tempfile
-
-        bindir = tempfile.mkdtemp(prefix="cu-path-")
-        fake_bin = Path(bindir) / "computer-use-linux"
-        fake_bin.write_text("#!/bin/sh\n", encoding="utf-8")
-        fake_bin.chmod(0o755)
-        env["PATH"] = bindir
-        env["HOME"] = bindir
-        try:
-            resolved = resolve_computer_use_command(env)
-            self.assertEqual(resolved, [str(fake_bin)])
-        finally:
-            import shutil
-
-            shutil.rmtree(bindir, ignore_errors=True)
-
-    def test_missing_without_override_native_or_path(self) -> None:
-        env = {
-            "PATH": "/nonexistent",
-            "PI_CODING_AGENT_DIR": "/nonexistent/agent",
-            "HOME": "/nonexistent/home",
-        }
-        with self.assertRaises(ComputerUseMCPError):
-            resolve_computer_use_command(env)
-
-    def test_app_native_runtime_preferred_without_pi_node_or_path(self) -> None:
-        import tempfile
-        from open_law_lens.computer_use_mcp import standalone_computer_use_path
-        with tempfile.TemporaryDirectory(prefix="cu-resolve-") as directory:
-            env = {"HOME": directory, "PATH": "/nonexistent"}
-            native = standalone_computer_use_path(env)
-            native.parent.mkdir(parents=True)
-            native.write_bytes(b"\x7fELF synthetic native"); native.chmod(0o700)
-            self.assertEqual(resolve_computer_use_command(env), [str(native)])
-            env["OPEN_LAW_LENS_COMPUTER_USE_BIN"] = "/missing/explicit"
-            with self.assertRaises(ComputerUseMCPError): resolve_computer_use_command(env)
-
-    def test_agent_package_install_is_not_discovered(self) -> None:
-        import tempfile
-        with tempfile.TemporaryDirectory(prefix="cu-resolve-") as directory:
+        from open_law_lens.computer_use_mcp import pi_computer_use_path, computer_use_source
+        with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            # An old agent-owned installation must never become our fallback.
-            wrapper = root / ".pi/agent/npm/node_modules/@agent-sh/computer-use-linux/npm/bin/computer-use-linux.js"
-            wrapper.parent.mkdir(parents=True)
-            wrapper.write_text("#!/usr/bin/env node\n"); wrapper.chmod(0o700)
-            with self.assertRaises(ComputerUseMCPError):
-                resolve_computer_use_command({"HOME": directory, "PATH": "/nonexistent", "PI_CODING_AGENT_DIR": str(root / '.pi/agent')})
-
-    def test_node_launchers_rejected_on_path_or_as_override(self) -> None:
-        import tempfile
-        with tempfile.TemporaryDirectory(prefix="cu-resolve-") as directory:
-            native = Path(directory) / "computer-use-linux"
-            native.write_text("#!/usr/bin/env node\nthrow new Error('not standalone');\n")
-            native.chmod(0o700)
-            for selection in ({"PATH": directory}, {"OPEN_LAW_LENS_COMPUTER_USE_BIN": str(native)}):
-                with self.subTest(selection=selection), self.assertRaisesRegex(ComputerUseMCPError, 'standalone'):
-                    resolve_computer_use_command({"HOME": directory, **selection})
+            env = {"HOME": directory, "PATH": directory, "PI_CODING_AGENT_DIR": str(root / "custom"),
+                   "OPEN_LAW_LENS_COMPUTER_USE_BIN": str(root / "computer-use-linux")}
+            for path in (root / "computer-use-linux", root / ".local/share/open-law-lens/tools/computer-use/computer-use-linux"):
+                path.parent.mkdir(exist_ok=True, parents=True); path.touch(mode=0o700)
+            with self.assertRaises(ComputerUseMCPError): resolve_computer_use_command(env)
+            native = pi_computer_use_path(env)
+            self.assertTrue(native.is_relative_to(root / "custom/npm/node_modules/@agent-sh/computer-use-linux/npm/bin"))
+            native.parent.mkdir(parents=True); native.write_bytes(b"#!/bin/sh"); native.chmod(0o700)
+            with self.assertRaises(ComputerUseMCPError): resolve_computer_use_command(env)
+            native.write_bytes(b"\x7fELF fixture")
+            self.assertEqual(resolve_computer_use_command(env), [str(native)])
+            self.assertEqual(computer_use_source(env), "pi")
+            env.update(OPEN_LAW_LENS_STORAGE="standalone", XDG_STATE_HOME=directory)
+            receipt = root / "open-law-lens/installer/receipt.json"; receipt.parent.mkdir(parents=True)
+            receipt.write_text('{"optional_setup":{"browser_recovery":"skipped"}}')
+            self.assertEqual(computer_use_source(env), "disabled")
+            with self.assertRaises(ComputerUseMCPError): resolve_computer_use_command(env)
 
 
 class ScholarIdentityDiagnosticTests(unittest.TestCase):
@@ -444,8 +403,10 @@ class DoctorReadinessTests(unittest.TestCase):
                     "can_register_mcp_tools": True,
                     "can_build_accessibility_tree": True,
                     "can_query_windows": True,
+                    "can_focus_windows": True,
                     "can_send_development_input": True,
-                    "blockers": [],
+                    "can_capture_screenshots": False,
+                    "blockers": ["raw upstream detail: irrelevant screenshot warning"],
                 }
             }
         )
@@ -462,7 +423,7 @@ class DoctorReadinessTests(unittest.TestCase):
             }
         )
         self.assertFalse(caps.ready)
-        self.assertEqual(caps.blockers, ("missing accessibility",))
+        self.assertEqual(caps.blockers, ("accessibility_unavailable", "window_targeting_unavailable", "keyboard_unavailable"))
 
 
 class AllowedSurfaceTests(unittest.TestCase):

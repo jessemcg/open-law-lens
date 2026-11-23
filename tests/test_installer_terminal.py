@@ -20,6 +20,9 @@ from test_source_installer import ROOT, InstallerSandbox, m
 def terminal_process(command, env, replies=(), timeout=10):
     pid, master = pty.fork()
     if pid == 0:
+        # A test runner launched as a shell background job can inherit SIG_IGN.
+        # The interactive fixture must receive the PTY's real Ctrl+C regardless.
+        signal.signal(signal.SIGINT, signal.SIG_DFL)
         os.execve('/bin/bash', ['/bin/bash', '-c', command], env)
     output = b''; pending = list(replies); deadline = time.monotonic() + timeout
     status = None
@@ -80,20 +83,37 @@ class TerminalTests(InstallerSandbox):
                 self.assertIn(status, (expected, 130) if response == b'\x03' else (expected,))
                 self.assertIn('Press Enter', output)
 
-    def test_full_synthetic_terminal_lifecycle_native_runtime_then_only_pi_offer(self):
+    def test_skip_pi_skips_recovery_offer(self):
         command = shlex.join([sys.executable, '-B', str(ROOT / 'tests/preview_source_install.py')])
         replies = [('Press Enter to continue', b'\n'), ('Install the previewed native', b'\n'),
-                   ('Press Enter to install Pi,', b'\n'),
+                   ('Press Enter to install Pi,', b'skip\n'),
                    ('Synthetic preview finished.', b'\n')]
         status, text = terminal_process(command, dict(os.environ, TERM='xterm-256color'), replies)
         self.assertEqual(status, 0, text)
         self.assertIn('SYNTHETIC ACCEPTANCE: application phase=complete', text)
         success = text.index(m.INSTALL_SUCCESS)
-        self.assertLess(text.index('Scholar recovery runtime installed.'), success)
+        self.assertNotIn('Set up Google Scholar browser recovery?', text)
         self.assertLess(success, text.index('Press Enter to install Pi,'))
         self.assertNotIn('pi install', text)
         self.assertIn('8/8 stages passed', text)
         self.assertEqual(text.count('Press Enter to install'), 1)
+
+    def test_gnome_consent_skip_eof_or_cancel_are_after_pi(self):
+        command = shlex.join([sys.executable, '-B', str(ROOT / 'tests/preview_source_install.py'), '--fixture-gnome'])
+        for response in (b'yes\n', b'\n', b'\x04', b'\x03'):
+            with self.subTest(response=response):
+                replies = [('Press Enter to continue', b'\n'), ('Install the previewed native', b'\n'),
+                           ('Press Enter to install Pi,', b'\n'), ('Set up Google Scholar browser recovery?', response),
+                           ('Synthetic preview finished.', b'\n')]
+                status, text = terminal_process(command, dict(os.environ, TERM='xterm-256color'), replies)
+                self.assertEqual(status, 0, text)
+                success = text.index(m.INSTALL_SUCCESS)
+                consent = text.index('Set up Google Scholar browser recovery?')
+                self.assertLess(success, consent)
+                self.assertLess(text.index('Press Enter to install Pi,'), consent)
+                self.assertIn('/.local/bin/open-law-lens', text)
+                self.assertEqual('SYNTHETIC browser setup: sign out' in text, response == b'yes\n')
+                self.assertIn('application phase=complete', text)
 
     def test_short_command_template_and_readme_agree(self):
         command = subprocess.check_output([sys.executable, str(ROOT / 'scripts/print-install-command.py')], text=True).strip()
@@ -159,6 +179,30 @@ sys.exit({22 if failure else 0})
             self.assertEqual(status, 22 if failure else 17, text)
             self.assertEqual(marker.exists(), not failure)
             if marker.exists(): self.assertEqual(marker.read_text().splitlines(), ['--source-dir', 'synthetic source'])
+
+
+class OptionalBrowserPackagesTests(InstallerSandbox):
+    def test_browser_missing_only_separate_sudo_approval_and_package_delta(self):
+        commands = []
+        report = {'package_family': 'apt', 'missing_packages': ['at-spi2-core', 'xdg-desktop-portal-gnome']}
+        fake_tty = unittest.mock.MagicMock()
+        fake_tty.__enter__.return_value.isatty.return_value = True
+        helper = [subprocess.CompletedProcess([], 0), subprocess.CompletedProcess([], 0), subprocess.CompletedProcess([], 0, json.dumps(report)),
+                  subprocess.CompletedProcess([], 1)]  # setup still needs logout
+        def execute(command):
+            commands.append(command)
+        with patch.object(m, 'open', return_value=fake_tty, create=True), \
+             patch.object(m, 'browser_setup_offer', return_value=True), patch.object(m, 'discover_pi', return_value=['/fake/pi']), \
+             patch.object(m, 'browser_setup_helper', side_effect=helper), \
+             patch.object(m.Packages, 'snapshot', side_effect=[{'at-spi2-core'}, {'at-spi2-core', 'xdg-desktop-portal-gnome', 'libportal1'}]), \
+             patch.object(m.Packages, 'preview') as preview, patch.object(m, 'approve') as approval, \
+             patch.object(m, 'execute', side_effect=execute), contextlib.redirect_stdout(io.StringIO()):
+            m.offer_browser_recovery(self.paths, self.data, lambda: self.assertEqual(self.data['phase'], 'complete'), {})
+        preview.assert_called_once_with(['xdg-desktop-portal-gnome'])
+        approval.assert_called_once()
+        self.assertEqual(commands, [['sudo', 'apt-get', 'install', 'xdg-desktop-portal-gnome']])
+        self.assertEqual(self.data['introduced_packages'], ['libportal1', 'xdg-desktop-portal-gnome'])
+        self.assertEqual(self.data['optional_setup']['browser_recovery'], 'not_ready')
 
 
 class OptionalPiTests(InstallerSandbox):

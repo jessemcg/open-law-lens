@@ -43,14 +43,18 @@ from pathlib import Path
 from typing import Any, Callable, Mapping, Sequence
 from urllib.parse import parse_qs, urlparse
 
+from .browser_readiness import STEPS, recovery_prerequisites
 from .computer_use_mcp import (
     ComputerUseMCPClient,
+    ComputerUseInspectionError,
     ComputerUseMCPError,
-    doctor_readiness,
+    computer_use_source,
+    is_gnome_wayland,
 )
 from .external_import import normalize_official_citation
 from .scholar_browser import (
     SCHOLAR_NETLOC,
+    ScholarBrowserError,
     build_scholar_case_search_url,
     launch_scholar_url,
     validate_scholar_source_url,
@@ -498,6 +502,13 @@ def _descendant_set(
                 break
             current = pidx
     return result
+
+
+def _frame_nodes(tree: Sequence[Mapping[str, Any]], frame_index: int | None) -> list[Mapping[str, Any]]:
+    if frame_index is None:
+        return []
+    indexes = _descendant_set(tree, frame_index)
+    return [node for node in tree if int(node["index"]) in indexes]
 
 
 def scope_frame_index(
@@ -1273,22 +1284,9 @@ class ScholarRecoveryJob:
     # -- state 2: check desktop --------------------------------------------
 
     def _check_desktop(self) -> None:
-        self._report("Checking desktop")
-        payload = self.client.doctor()
-        capabilities = doctor_readiness(payload)
-        if capabilities.blockers:
-            raise BrowserRecoveryError(
-                "Computer Use is not ready: " + "; ".join(capabilities.blockers)
-            )
-        if not (
-            capabilities.can_register_mcp_tools
-            and capabilities.can_build_accessibility_tree
-            and capabilities.can_query_windows
-            and capabilities.can_send_development_input
-        ):
-            raise BrowserRecoveryError(
-                "Computer Use is missing a required desktop capability."
-            )
+        reasons = recovery_prerequisites(self.client)
+        if reasons:
+            raise RecoveryOutcomeError(STEPS[reasons[0]], reasons[0])
 
     # -- state 3: snapshot windows -----------------------------------------
 
@@ -1307,16 +1305,20 @@ class ScholarRecoveryJob:
     def _snapshot_windows(self) -> set[int]:
         payload = self.client.list_windows()
         windows = payload.get("windows")
-        if not isinstance(windows, list):
-            return set()
-        return {int(w.get("window_id")) for w in windows if isinstance(w.get("window_id"), int)}
+        if payload.get("error") or not isinstance(windows, list):
+            reason = "gnome_targeting_unavailable" if is_gnome_wayland(os.environ) else "window_targeting_unavailable"
+            raise RecoveryOutcomeError(STEPS[reason], reason)
+        return {w["window_id"] for w in windows if isinstance(w, dict) and type(w.get("window_id")) is int}
 
     # -- state 4: open Scholar ---------------------------------------------
 
     def _open_scholar(self) -> str:
         self._report("Opening Scholar")
         url = build_scholar_case_search_url(self.request.query)
-        self._handler_name, self._handler_desktop_id = launch_scholar_url(url)
+        try:
+            self._handler_name, self._handler_desktop_id = launch_scholar_url(url)
+        except ScholarBrowserError as exc:
+            raise RecoveryOutcomeError(STEPS["browser_unavailable"], "browser_unavailable") from exc
         return url
 
     # -- state 5: find target window --------------------------------------
@@ -1331,16 +1333,16 @@ class ScholarRecoveryJob:
         identify a stale page or the wrong Scholar window.
         """
         deadline = time.monotonic() + self.page_deadline()
+        incomplete = ""
+        saw_window = False
+        saw_address = False
         while time.monotonic() < deadline:
             if self._is_cancelled():
                 raise RecoveryOutcomeError(
                     "Scholar recovery was cancelled.", REASON_CANCELLED
                 )
             if self._deadline_exceeded():
-                raise RecoveryOutcomeError(
-                    "The Scholar search page did not appear.",
-                    REASON_PAGE_LOAD_TIMEOUT,
-                )
+                break
             payload = self.client.list_windows()
             windows = payload.get("windows")
             if not isinstance(windows, list):
@@ -1358,16 +1360,25 @@ class ScholarRecoveryJob:
                 is_new_handler_window = window_id not in prior and self._matches_handler(window)
                 if not (looks_like_scholar or is_new_handler_window):
                     continue
+                saw_window = True
                 try:
                     _tree, observed_title, observed_url = self._observe(window_id)
-                except ComputerUseMCPError:
+                except ComputerUseInspectionError as exc:
+                    incomplete = str(exc)
                     continue
+                except ComputerUseMCPError:
+                    incomplete = "Linux Computer Use could not inspect the candidate browser window."
+                    continue
+                saw_address |= bool(observed_url)
                 if scholar_search_url_matches(observed_url, expected_search_url):
                     return window_id, observed_title or title
             time.sleep(0.5)
-        raise RecoveryOutcomeError(
-            "The Scholar search page did not appear.", REASON_PAGE_LOAD_TIMEOUT
-        )
+        if incomplete:
+            raise RecoveryOutcomeError(incomplete, REASON_INSPECTION_INCOMPLETE)
+        detail = ("No candidate browser window appeared after launching Scholar." if not saw_window else
+                  "The browser window appeared, but Lens could not read a Scholar address from its address bar." if not saw_address else
+                  "The browser showed a Scholar address, but it did not match the requested search URL.")
+        raise RecoveryOutcomeError(detail, REASON_PAGE_LOAD_TIMEOUT)
 
     def _matches_handler(self, window: Mapping[str, Any]) -> bool:
         identity = (
@@ -1383,6 +1394,14 @@ class ScholarRecoveryJob:
         token = re.sub(r"[^a-z0-9]+", "", handler)
         haystack = re.sub(r"[^a-z0-9]+", "", identity)
         return bool(token) and (token in haystack or haystack in token)
+
+    def _copy_key(self, window_id: int, key: str) -> None:
+        try:
+            result = self.client.press_key(key=key, window_id=window_id)
+        except ComputerUseMCPError as exc:
+            raise RecoveryOutcomeError(f"Linux Computer Use could not send {key} to the verified opinion window ({type(exc).__name__}).", REASON_COPY_FAILED) from exc
+        if result.get("ok") is not True:
+            raise RecoveryOutcomeError(f"Linux Computer Use did not confirm {key} in the verified opinion window.", REASON_COPY_FAILED)
 
     # -- state 6: observe results ------------------------------------------
 
@@ -1400,15 +1419,7 @@ class ScholarRecoveryJob:
         if isinstance(context, dict):
             title = str(context.get("title") or "")
         frame_index = scope_frame_index(tree, title)
-        scoped = (
-            [
-                node
-                for node in tree
-                if int(node.get("index")) in _descendant_set(tree, frame_index)
-            ]
-            if frame_index is not None
-            else []
-        )
+        scoped = _frame_nodes(tree, frame_index)
         url = find_scholar_url(tree, scoped)
         return list(tree), title, (url or "")
 
@@ -1444,8 +1455,11 @@ class ScholarRecoveryJob:
                     reason_code=REASON_BUSY,
                 )
         try:
+            self._report("Checking desktop")
+            if self._is_cancelled():
+                return self._outcome("failed", "Scholar recovery was cancelled.", reason_code=REASON_CANCELLED)
             if self.client is None:
-                self.client = ComputerUseMCPClient(job_deadline=self.timeout)
+                self.client = ComputerUseMCPClient(job_deadline=self.timeout, cancelled=self._is_cancelled)
                 self.client.start()
             else:
                 # An externally supplied client must already be started.
@@ -1488,11 +1502,7 @@ class ScholarRecoveryJob:
                     time.sleep(0.5)
                     continue
                 saw_search_page = True
-                scoped_frame = [
-                    node
-                    for node in tree
-                    if int(node.get("index")) in _descendant_set(tree, frame_index)
-                ]
+                scoped_frame = _frame_nodes(tree, frame_index)
                 scoped = scope_selected_document(tree, scoped_frame)
                 classification = self._classify_page(tree, scoped, context="search")
                 if classification.classification == "challenge":
@@ -1541,6 +1551,7 @@ class ScholarRecoveryJob:
                         reason_code=REASON_INSPECTION_INCOMPLETE,
                     )
                 if multiple_qualifying:
+                    self._target_window_id = None  # No desktop action on ambiguity, including focus return.
                     return self._outcome(
                         "not_found",
                         "Multiple qualifying Scholar results matched; recovery stopped "
@@ -1561,13 +1572,13 @@ class ScholarRecoveryJob:
 
             self._report("Opening opinion")
             try:
-                self.client.perform_action(element_index=int(match.link.get("index")))
+                opened = self.client.perform_action(element_index=int(match.link.get("index")))
             except ComputerUseMCPError as exc:
-                return self._outcome(
-                    "failed",
-                    "Opening the Scholar result failed: " + str(exc),
-                    reason_code=REASON_INSPECTION_INCOMPLETE,
-                )
+                raise RecoveryOutcomeError("Lens found one verified result, but Linux Computer Use could not complete perform_action on its title link.",
+                                           REASON_INSPECTION_INCOMPLETE) from exc
+            if opened.get("ok") is not True:
+                raise RecoveryOutcomeError("Lens found one verified result, but Linux Computer Use did not confirm activation of its title link.",
+                                           REASON_INSPECTION_INCOMPLETE)
 
             # Revalidate the opinion page on the same numeric window/frame.
             deadline = time.monotonic() + self.page_deadline()
@@ -1597,11 +1608,7 @@ class ScholarRecoveryJob:
                 if frame_index is None:
                     time.sleep(0.5)
                     continue
-                scoped_frame = [
-                    node
-                    for node in tree
-                    if int(node.get("index")) in _descendant_set(tree, frame_index)
-                ]
+                scoped_frame = _frame_nodes(tree, frame_index)
                 scoped = scope_selected_document(tree, scoped_frame)
                 classification = self._classify_page(tree, scoped, context="opinion")
                 if classification.classification == "challenge":
@@ -1648,7 +1655,7 @@ class ScholarRecoveryJob:
                     )
                 return self._outcome(
                     "failed",
-                    "The Scholar opinion page did not load.",
+                    "The result link was activated, but the selected browser window never showed a Scholar opinion URL.",
                     reason_code=REASON_PAGE_LOAD_TIMEOUT,
                 )
 
@@ -1666,7 +1673,7 @@ class ScholarRecoveryJob:
                     "The Scholar opinion changed before the copy.",
                     REASON_COPY_FAILED,
                 )
-            self.client.press_key(key="Ctrl+A", window_id=window_id)
+            self._copy_key(window_id, "Ctrl+A")
             time.sleep(0.5)
             after_tree, _after_select_title, after_select_url = self._observe(window_id)
             if not scholar_case_url_matches(after_select_url, opinion_url):
@@ -1680,11 +1687,7 @@ class ScholarRecoveryJob:
             if frame_index is None or not document_copy_target_confirmed(
                 scope_selected_document(
                     after_tree,
-                    [
-                        node
-                        for node in after_tree
-                        if int(node.get("index")) in _descendant_set(after_tree, frame_index)
-                    ],
+                    _frame_nodes(after_tree, frame_index),
                 )
             ):
                 raise RecoveryOutcomeError(
@@ -1692,7 +1695,10 @@ class ScholarRecoveryJob:
                     REASON_COPY_FAILED,
                 )
 
-            self.client.press_key(key="Ctrl+C", window_id=window_id)
+            self._copy_key(window_id, "Ctrl+C")
+            _tree, _title, copied_url = self._observe(window_id)
+            if not scholar_case_url_matches(copied_url, opinion_url):
+                raise RecoveryOutcomeError("The Scholar opinion changed while copying.", REASON_COPY_FAILED)
 
             return self._outcome(
                 "copied",
@@ -1706,10 +1712,18 @@ class ScholarRecoveryJob:
                 "Another Scholar recovery is already running.",
                 reason_code=REASON_BUSY,
             )
-        except (BrowserRecoveryError, ComputerUseMCPError, OSError) as exc:
-            return self._outcome(
-                "failed", str(exc), reason_code=getattr(exc, "reason_code", "")
-            )
+        except BrowserRecoveryError as exc:
+            return self._outcome("failed", str(exc), reason_code=getattr(exc, "reason_code", ""))
+        except (ComputerUseMCPError, OSError) as exc:
+            if self._is_cancelled():
+                return self._outcome("failed", "Scholar recovery was cancelled.", reason_code=REASON_CANCELLED)
+            if self._stage == STAGE_DESKTOP:
+                source = computer_use_source(os.environ)
+                reason = f"runtime_{source}" if source in {"disabled", "missing"} else "runtime_incompatible"
+                return self._outcome("failed", STEPS[reason], reason_code=reason)
+            detail = str(exc) if isinstance(exc, ComputerUseInspectionError) else f"The browser operation failed ({type(exc).__name__})."
+            return self._outcome("failed", detail,
+                                 reason_code=REASON_INSPECTION_INCOMPLETE)
         finally:
             self._return_focus_if_appropriate()
             if external_lock is None:

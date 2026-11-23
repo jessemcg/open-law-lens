@@ -4692,6 +4692,17 @@ class AppReaderPayloadTests(unittest.TestCase):
         title, _message, _can_view = window.recovery_notices[0]
         self.assertEqual(title, "Scholar Access Blocked")
 
+    def test_failure_dialog_preserves_failed_operation_stage_and_reason_code(self) -> None:
+        from dataclasses import replace
+        window = self._browser_recovery_dummy_window()()
+        reason = "The result link was activated, but the selected browser window never showed a Scholar opinion URL."
+        service = replace(self._service_result("failed", message=reason),
+                          stage="opinion", reason_code="page_load_timeout")
+        OpenLawLensWindow._finish_browser_recovery(window, service)
+        title, body, _ = window.recovery_notices[0]
+        self.assertEqual(title, "Scholar Recovery Failed")
+        self.assertEqual(body, reason + "\n\nStage: opinion\nCode: page_load_timeout")
+
     def test_browser_recovery_busy_and_cancelled_show_status_without_modal(self) -> None:
         window = self._browser_recovery_dummy_window()()  # type: ignore[call-arg]
         busy = self._service_result("busy", message="Another Scholar recovery is already running.")
@@ -4711,8 +4722,9 @@ class AppReaderPayloadTests(unittest.TestCase):
         )
         self.assertEqual(window.statuses[-1], "Scholar recovery failed: boom")
         self.assertEqual(len(window.recovery_notices), 1)
-        title, _message, _can_view = window.recovery_notices[0]
+        title, message, _can_view = window.recovery_notices[0]
         self.assertEqual(title, "Scholar Recovery Failed")
+        self.assertEqual(message, "boom")
 
     def test_browser_recovery_imported_refreshes_reader(self) -> None:
         window = self._browser_recovery_dummy_window()()  # type: ignore[call-arg]

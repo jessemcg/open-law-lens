@@ -7,6 +7,7 @@ case/statute recoveries from operating on each other's tabs or clipboard.
 from __future__ import annotations
 
 import html
+import os
 import re
 import time
 from typing import Any
@@ -16,7 +17,8 @@ from .browser_recovery import (
     RecoveryLock, _descendant_set, classify_page, document_copy_target_confirmed,
     node_name, node_role, node_text, scope_selected_document,
 )
-from .computer_use_mcp import ComputerUseMCPClient, ComputerUseMCPError, doctor_readiness
+from .browser_readiness import STEPS, recovery_prerequisites
+from .computer_use_mcp import ComputerUseInspectionError, ComputerUseMCPClient, ComputerUseMCPError, computer_use_source
 from .scholar_browser import (
     ScholarBrowserError, launch_default_https_url, read_regular_clipboard,
 )
@@ -126,6 +128,7 @@ def recover_leginfo_text(citation: StatuteCitation, *, timeout: float = BROWSER_
     client = None
     origin = target = None
     blocked = False
+    checking_desktop = True
     deadline = time.monotonic() + timeout
 
     def remaining() -> None:
@@ -168,12 +171,10 @@ def recover_leginfo_text(citation: StatuteCitation, *, timeout: float = BROWSER_
     try:
         client = ComputerUseMCPClient(job_deadline=timeout)
         client.start()
-        readiness = doctor_readiness(client.doctor())
-        if readiness.blockers or not all((readiness.can_register_mcp_tools,
-                                         readiness.can_build_accessibility_tree,
-                                         readiness.can_query_windows,
-                                         readiness.can_send_development_input)):
-            raise LegInfoError('LegInfo browser recovery requires a ready local Computer Use desktop.')
+        reasons = recovery_prerequisites(client)
+        if reasons:
+            raise LegInfoError('LegInfo browser recovery is unavailable: ' + STEPS[reasons[0]])
+        checking_desktop = False
         origin = (client.focused_window().get('focused_window') or {}).get('window_id')
         remaining()
         handler_name, handler_id = launch_default_https_url(statute_url(citation.law_code, citation.section))
@@ -203,7 +204,8 @@ def recover_leginfo_text(citation: StatuteCitation, *, timeout: float = BROWSER_
         # numeric window, never an app-wide browser match.
         if not any(w.get('window_id') == target for w in client.list_windows().get('windows', [])):
             raise LegInfoError('LegInfo browser window disappeared before copying.')
-        client.activate_window(window_id=target)
+        if client.activate_window(window_id=target).get('ok') is not True:
+            raise LegInfoError('LegInfo browser window could not be focused; no text was copied.')
         scoped = observe(target)
         if not scoped:
             raise LegInfoError('LegInfo browser section changed before copying.')
@@ -225,7 +227,15 @@ def recover_leginfo_text(citation: StatuteCitation, *, timeout: float = BROWSER_
             raise LegInfoError('LegInfo browser section changed while reading the copy.')
         return validated_clipboard_text(copied, citation)
     except (ComputerUseMCPError, ScholarBrowserError, OSError) as exc:
-        raise LegInfoError('LegInfo default-browser recovery failed: ' + str(exc)) from exc
+        if checking_desktop:
+            source = computer_use_source(os.environ)
+            reason = f'runtime_{source}' if source in {'disabled', 'missing'} else 'runtime_incompatible'
+            message = STEPS[reason]
+        elif isinstance(exc, ComputerUseInspectionError):
+            message = 'The browser accessibility snapshot could not be inspected completely.'
+        else:
+            message = 'The selected browser or clipboard became unavailable.'
+        raise LegInfoError('LegInfo default-browser recovery failed: ' + message) from exc
     finally:
         if client is not None:
             try:

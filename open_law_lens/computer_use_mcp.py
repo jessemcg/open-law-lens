@@ -5,7 +5,7 @@ recovery. It speaks the MCP 2024-11-05 stdio protocol directly to the
 `computer-use-linux` MCP server and intentionally does **not** import
 `pi-mcp-adapter` or anything else that requires a model/provider request.
 
-The client is deliberately narrow. It exposes exactly five tools and rejects
+The client is deliberately narrow. It exposes seven tools and rejects
 everything else, and it refuses every dangerous input shape so the recovery
 state machine above it cannot accidentally screenshoot, click by coordinate,
 type, scroll, drag, activate by broad app identity, run setup operations, or
@@ -25,15 +25,16 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import select
-import shutil
+import platform
 import signal
 import subprocess
 import threading
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Mapping
+from typing import Any, Callable, Mapping
 
 MCP_PROTOCOL_VERSION = "2024-11-05"
 
@@ -96,7 +97,9 @@ DEFAULT_JOB_DEADLINE_SECONDS = 300.0
 # server honors the requested budget; 2000 leaves headroom beyond the ~1100
 # nodes observed with six tabs while staying far under the response cap.
 DEFAULT_MAX_ACCESSIBILITY_NODES = 2000
-DEFAULT_MAX_TREE_DEPTH = 14
+# Firefox's active Scholar page can reach at least depth 18. Even when its
+# link is shallower, a truncated snapshot cannot establish a unique match.
+DEFAULT_MAX_TREE_DEPTH = 32
 
 _JSONRPC_VERSION = "2.0"
 
@@ -107,6 +110,43 @@ class ComputerUseMCPError(RuntimeError):
 
 class ComputerUsePolicyError(ComputerUseMCPError):
     """A request was denied by the client's deterministic policy."""
+
+
+class ComputerUseInspectionError(ComputerUseMCPError):
+    """An exact-window snapshot could not be verified as complete."""
+
+
+class _SnapshotOwnerMismatch(ComputerUseMCPError):
+    """Native pre-action rejection; the semantic action has not run."""
+
+    def __init__(self, owner: int, target: int) -> None:
+        super().__init__("Computer Use rejected the action because the snapshot and window have different process owners.")
+        self.owner, self.target = owner, target
+
+
+def _same_flatpak_proxy(owner: int, target: int, proc: Path = Path('/proc')) -> bool:
+    """Require this user's D-Bus proxy and window process in one Flatpak instance."""
+    if owner == target or min(owner, target) <= 0:
+        return False
+    proxy, window = proc / str(owner), proc / str(target)
+    try:
+        if any(p.stat().st_uid != os.getuid() for p in (proxy, window)):
+            return False
+        group = (proxy / 'cgroup').read_bytes().strip()
+        return ((proxy / 'comm').read_bytes().strip() == b'xdg-dbus-proxy'
+                and re.fullmatch(rb'0::/[^\n]*/app-flatpak-[\w.\\-]+-[0-9]+\.scope', group) is not None
+                and group == (window / 'cgroup').read_bytes().strip())
+    except OSError:
+        return False
+
+
+@dataclass(frozen=True)
+class _ActionSnapshot:
+    identifier: str | None
+    window: int
+    indices: set[int]
+    window_pid: int | None
+    jump_links: set[int]
 
 
 class ComputerUseTimeout(ComputerUseMCPError):
@@ -123,6 +163,14 @@ class ComputerUseCapabilities:
     can_build_accessibility_tree: bool = False
     can_query_windows: bool = False
     can_send_development_input: bool = False
+    can_focus_windows: bool = False
+
+
+def is_gnome_wayland(environment: Mapping[str, Any]) -> bool:
+    desktop = str(environment.get("XDG_CURRENT_DESKTOP") or environment.get("XDG_SESSION_DESKTOP") or "")
+    return bool(any("gnome" in name.casefold().split("-") for name in desktop.split(":"))
+                and (environment.get("XDG_SESSION_TYPE") == "wayland"
+                     or (not environment.get("XDG_SESSION_TYPE") and environment.get("WAYLAND_DISPLAY"))))
 
 
 def _home_path(environment: Mapping[str, str]) -> Path:
@@ -132,15 +180,26 @@ def _home_path(environment: Mapping[str, str]) -> Path:
     return Path.home()
 
 
-def _which(name: str, environment: Mapping[str, str]) -> str | None:
-    path = str(environment.get("PATH") or os.environ.get("PATH") or "")
-    return shutil.which(name, path=path or None)
+def pi_computer_use_path(env: Mapping[str, str]) -> Path:
+    """Resolve only the general Pi npm package's native Linux executable."""
+    agent = Path(env.get("PI_CODING_AGENT_DIR") or _home_path(env) / ".pi/agent").expanduser()
+    arch = {"x86_64": "x64", "aarch64": "arm64"}.get(platform.machine())
+    if not agent.is_absolute() or not arch:
+        raise ComputerUseMCPError("Unsupported Pi agent directory or Linux architecture.")
+    return agent / "npm/node_modules/@agent-sh/computer-use-linux/npm/bin" / f"computer-use-linux-linux-{arch}"
 
 
-def standalone_computer_use_path(environment: Mapping[str, str] | None = None) -> Path:
-    """Machine-local native runtime; independent of agent packages and source storage."""
-    env = os.environ if environment is None else environment
-    return _home_path(env) / ".local/share/open-law-lens/tools/computer-use/computer-use-linux"
+def _recovery_declined(env: Mapping[str, str]) -> bool:
+    if env.get("OPEN_LAW_LENS_STORAGE") != "standalone":
+        return False
+    state = Path(env.get("XDG_STATE_HOME") or _home_path(env) / ".local/state")
+    try:
+        receipt = json.loads((state / "open-law-lens/installer/receipt.json").read_bytes())
+        return receipt.get("optional_setup", {}).get("browser_recovery") == "skipped"
+    except FileNotFoundError:
+        return False
+    except (OSError, ValueError, AttributeError):
+        return True
 
 
 def _validate_executable(candidate: Path) -> None:
@@ -150,34 +209,27 @@ def _validate_executable(candidate: Path) -> None:
         raise ComputerUseMCPError(f"Computer Use is not executable: {candidate}")
     with candidate.open("rb") as stream:
         header = stream.read(512)
-    node_shebang = header.startswith(b"#!") and b"node" in header.split(b"\n", 1)[0]
-    if candidate.suffix in {".js", ".mjs", ".cjs"} or node_shebang:
-        raise ComputerUseMCPError(
-            "Computer Use requires a standalone executable, not a Node launcher."
-        )
+    if not header.startswith(b"\x7fELF"):
+        raise ComputerUseMCPError("Pi's Linux Computer Use package must provide a native ELF executable.")
+
+
+def computer_use_source(environment: Mapping[str, str]) -> str:
+    if _recovery_declined(environment):
+        return "disabled"
+    try:
+        return "pi" if pi_computer_use_path(environment).is_file() else "missing"
+    except ComputerUseMCPError:
+        return "missing"
 
 
 def resolve_computer_use_command(
     environment: Mapping[str, str] | None = None,
 ) -> list[str]:
-    """Select an explicit executable, the app-owned native runtime, then PATH.
-
-    Never downloads or installs anything. No agent package discovery or Node
-    dependency: Scholar recovery talks directly to the standalone MCP server.
-    An invalid explicit override is an error, not a silent fallback.
-    """
+    """Never launch a private copy, PATH binary, wrapper or executable override."""
     env = os.environ if environment is None else environment
-    override = str(env.get("OPEN_LAW_LENS_COMPUTER_USE_BIN") or "").strip()
-    candidate = Path(override).expanduser() if override else standalone_computer_use_path(env)
-    if not override and not candidate.exists():
-        discovered = _which("computer-use-linux", env)
-        if not discovered:
-            raise ComputerUseMCPError(
-                "Standalone Linux Computer Use was not found. Set "
-                "OPEN_LAW_LENS_COMPUTER_USE_BIN to a standalone executable or put it on PATH. "
-                "For an installer-owned installation, run install.sh --repair."
-            )
-        candidate = Path(discovered)
+    if _recovery_declined(env):
+        raise ComputerUseMCPError("Recovery was declined. Run install.sh --repair to enable it.")
+    candidate = pi_computer_use_path(env)
     _validate_executable(candidate)
     return [str(candidate)]
 
@@ -199,6 +251,7 @@ class ComputerUseMCPClient:
         job_deadline: float = DEFAULT_JOB_DEADLINE_SECONDS,
         max_nodes: int = DEFAULT_MAX_ACCESSIBILITY_NODES,
         max_depth: int = DEFAULT_MAX_TREE_DEPTH,
+        cancelled: Callable[[], bool] | None = None,
     ) -> None:
         self.command = list(command) if command is not None else resolve_computer_use_command(environment)
         self.environment = os.environ if environment is None else environment
@@ -218,6 +271,10 @@ class ComputerUseMCPClient:
         self._next_id = 0
         self._lock = threading.Lock()
         self._cancelled = False
+        self._cancelled_callback = cancelled
+        self._read_buffer = bytearray()
+        self._snapshot: _ActionSnapshot | None = None
+        self.server_version = ""
         self._closed = False
         self._stderr_reader: threading.Thread | None = None
         self._job_started_at = time.monotonic()
@@ -230,9 +287,10 @@ class ComputerUseMCPClient:
         """Launch the server, initialize, and verify the required tools exist."""
         if self.process is not None:
             raise ComputerUseMCPError("Computer Use MCP client already started.")
+        self._check_cancelled()
         env = dict(self.environment)
-        # COSMIC helper resolution is handled by the wrapper; nothing else to
-        # inject here beyond the inherited environment.
+        # Never ask the portal to persist a recovery grant.
+        env.pop("COMPUTER_USE_LINUX_PERSIST_REMOTE_DESKTOP", None)
         try:
             self.process = subprocess.Popen(
                 self.command + ["mcp"],
@@ -257,7 +315,8 @@ class ComputerUseMCPClient:
         try:
             self._handshake()
             self._verify_tools()
-        except Exception:
+            self.verify_tool_schema()
+        except (Exception, KeyboardInterrupt):
             self.terminate()
             raise
 
@@ -276,8 +335,14 @@ class ComputerUseMCPClient:
         }
         self._write(initialize)
         result = self._read_response(initialize["id"], timeout=self.initialize_timeout)
-        if result is None:
-            raise ComputerUseMCPError("Computer Use did not respond to initialize.")
+        if not isinstance(result, dict) or result.get("protocolVersion") not in {
+            MCP_PROTOCOL_VERSION, "2025-03-26", "2025-06-18", "2025-11-25",
+        }:
+            raise ComputerUseMCPError("Computer Use returned an unsupported MCP protocol.")
+        info = result.get("serverInfo")
+        version = info.get("version") if isinstance(info, dict) else None
+        if isinstance(version, str) and re.fullmatch(r"\d{1,6}(?:\.\d{1,6}){1,2}", version):
+            self.server_version = version
         self._initialized = True
         self._write(
             {
@@ -289,13 +354,55 @@ class ComputerUseMCPClient:
 
     def _verify_tools(self) -> None:
         tools = self._list_tools()
-        names = {str(tool.get("name") or "") for tool in tools}
+        if any(not isinstance(tool, dict) for tool in tools):
+            raise ComputerUseMCPError("Invalid Computer Use tool catalog.")
+        names = {tool["name"] for tool in tools if isinstance(tool.get("name"), str)}
+        if len(names) != len(tools):
+            raise ComputerUseMCPError("Invalid Computer Use tool names.")
         missing = [name for name in REQUIRED_TOOL_NAMES if name not in names]
         if missing:
             raise ComputerUseMCPError(
                 "Computer Use is missing required tools: " + ", ".join(missing)
             )
         self._tools = {str(tool["name"]): tool for tool in tools if "name" in tool}
+
+    def _tool_properties(self, name: str) -> dict:
+        schema = self._tools.get(name, {}).get("inputSchema")
+        props = schema.get("properties") if isinstance(schema, dict) else None
+        return props if isinstance(props, dict) else {}
+
+    def verify_tool_schema(self) -> None:
+        """Offline acceptance for a staged or newly selected native runtime."""
+        expected = {
+            "doctor": {}, "list_windows": {}, "focused_window": {},
+            "get_app_state": {"window_id": "integer", "max_nodes": "integer",
+                              "max_depth": "integer", "include_screenshot": "boolean"},
+            "perform_action": {"element_index": "integer"},
+            "press_key": {"window_id": "integer", "key": "string"},
+            "activate_window": {"window_id": "integer"},
+        }
+        if "get_tree_page" in self._tools:
+            expected["get_tree_page"] = {"snapshot_id": "string", "offset": "integer"}
+            expected["perform_action"]["snapshot_id"] = "string"
+            annotations = self._tools["get_tree_page"].get("annotations")
+            if not isinstance(annotations, dict) or annotations.get("readOnlyHint") is not True:
+                raise ComputerUseMCPError("Computer Use tree paging is not advertised as read-only.")
+        if "window_id" in self._tool_properties("perform_action"):
+            expected["perform_action"]["window_id"] = "integer"
+        for name, args in expected.items():
+            schema = self._tools.get(name, {}).get("inputSchema")
+            if not isinstance(schema, dict) or schema.get("type") != "object":
+                raise ComputerUseMCPError("Computer Use tool has no compatible input schema.")
+            required = schema.get("required", [])
+            props = self._tool_properties(name)
+            if not isinstance(required, list) or any(not isinstance(key, str) or key not in args for key in required):
+                raise ComputerUseMCPError("Computer Use tool requires unsupported input.")
+            for key, kind in args.items():
+                prop = props.get(key)
+                value = prop.get("type") if isinstance(prop, dict) else None
+                if value != kind and not (isinstance(value, list) and kind in value
+                                          and all(item in (kind, "null") for item in value)):
+                    raise ComputerUseMCPError("Computer Use tool argument is incompatible.")
 
     def _list_tools(self) -> list[dict[str, Any]]:
         request = {
@@ -306,8 +413,8 @@ class ComputerUseMCPClient:
         }
         self._write(request)
         result = self._read_response(request["id"], timeout=self.initialize_timeout)
-        if result is None:
-            raise ComputerUseMCPError("Computer Use did not respond to tools/list.")
+        if not isinstance(result, dict) or result.get("nextCursor"):
+            raise ComputerUseMCPError("Computer Use returned an incomplete tool catalog.")
         tools = result.get("tools")
         if not isinstance(tools, list):
             raise ComputerUseMCPError("Computer Use returned an invalid tools/list.")
@@ -340,8 +447,37 @@ class ComputerUseMCPClient:
                 f"Tool {name!r} is not in the deterministic Computer Use allowlist."
             )
         clean = self._enforce_call_policy(name, arguments)
-        if self._cancelled:
-            raise ComputerUseMCPError("Computer Use client was cancelled.")
+        if name == "get_app_state":
+            return self._inspect_snapshot(clean, timeout)
+        if name == "perform_action":
+            snapshot = self._snapshot
+            self._snapshot = None
+            if snapshot is None or clean["element_index"] not in snapshot.indices:
+                raise ComputerUsePolicyError("Action requires an element from the latest complete snapshot.")
+            if "snapshot_id" in self._tool_properties(name):
+                clean["snapshot_id"] = snapshot.identifier
+            if "window_id" in self._tool_properties(name):
+                clean["window_id"] = snapshot.window
+            try:
+                return self._invoke(name, clean, timeout=timeout)
+            except _SnapshotOwnerMismatch as exc:
+                # Flatpak's AT-SPI bus owner can be its proxy, not the PID
+                # Mutter reports. Keep the exact snapshot and element; bind
+                # to the verified owner instead. Never retry ambiguous input.
+                if not (clean.get('snapshot_id') and exc.target == snapshot.window_pid
+                        and clean['element_index'] in snapshot.jump_links
+                        and 'pid' in self._tool_properties(name)
+                        and _same_flatpak_proxy(exc.owner, exc.target)):
+                    raise
+                return self._invoke(name, {'snapshot_id': snapshot.identifier,
+                                           'element_index': clean['element_index'], 'pid': exc.owner}, timeout=timeout)
+        elif name in {"press_key", "activate_window"}:
+            self._snapshot = None
+        return self._invoke(name, clean, timeout=timeout)
+
+    def _invoke(self, name: str, clean: dict, *, timeout: float | None = None,
+                byte_limit: int | None = None) -> dict[str, Any]:
+        self._check_cancelled()
         if self._remaining_job_seconds() <= 0:
             raise ComputerUseTimeout("Computer Use job deadline exceeded.")
         effective_timeout = self.call_timeout if timeout is None else timeout
@@ -357,13 +493,25 @@ class ComputerUseMCPClient:
             "params": {"name": name, "arguments": clean},
         }
         self._write(request)
-        result = self._read_response(request["id"], timeout=effective_timeout)
-        if result is None:
+        result = self._read_response(request["id"], timeout=effective_timeout, byte_limit=byte_limit)
+        if not isinstance(result, dict):
             raise ComputerUseTimeout(f"Computer Use tool {name!r} timed out.")
         is_error = result.get("isError") is True
         if is_error:
+            detail = result.get('structuredContent')
+            if (name == 'perform_action' and clean.get('window_id') is not None
+                    and isinstance(detail, dict) and detail.get('ok') is False and detail.get('action') == name):
+                denied = re.fullmatch(
+                    r'element_index ([0-9]+) comes from the latest get_app_state snapshot of pid ([0-9]{1,10}), '
+                    r'not the target pid ([0-9]{1,10})\. Call get_app_state for the target app and use an index from that result\.',
+                    str(detail.get('message', '')),
+                )
+                received = detail.get('received')
+                if (denied and denied[1] == str(clean['element_index']) and isinstance(received, dict)
+                        and all(received.get(key) == value for key, value in clean.items())):
+                    raise _SnapshotOwnerMismatch(int(denied[2]), int(denied[3]))
             raise ComputerUseMCPError(
-                self._concise_error(result, name)
+                f"Computer Use tool {name!r} failed."
             )
         structured = result.get("structuredContent")
         if isinstance(structured, dict):
@@ -383,6 +531,125 @@ class ComputerUseMCPClient:
                     return parsed
                 return {"_raw": parsed}
         return {}
+
+    def _inspect_snapshot(self, clean: dict, timeout: float | None) -> dict[str, Any]:
+        self._snapshot = None
+        deadline = time.monotonic() + min(
+            self.call_timeout if timeout is None else timeout,
+            self.page_deadline, self._remaining_job_seconds(),
+        )
+        invalid = ComputerUseInspectionError("The browser accessibility snapshot could not be inspected completely.")
+        remaining_bytes = self.max_response_bytes
+
+        def request(name: str, args: dict) -> dict:
+            nonlocal remaining_bytes
+            left = deadline - time.monotonic()
+            if left <= 0 or remaining_bytes <= 0:
+                raise ComputerUseInspectionError(f"Snapshot time or byte budget exhausted before {name}.")
+            try:
+                result = self._invoke(name, args, timeout=left, byte_limit=remaining_bytes)
+            except ComputerUseTimeout as exc:
+                raise ComputerUseInspectionError(f"Linux Computer Use timed out during {name}.") from exc
+            except ComputerUseMCPError as exc:
+                raise ComputerUseInspectionError(f"Linux Computer Use could not complete {name}.") from exc
+            remaining_bytes -= self._response_bytes
+            return result
+
+        def integer(value: Any) -> bool:
+            return type(value) is int
+
+        try:
+            result = request("get_app_state", clean)
+            paging = "get_tree_page" in self._tools
+            snapshot = result.get("snapshot_id")
+            if (paging or "snapshot_id" in self._tool_properties("perform_action")
+                    or snapshot is not None):
+                if not isinstance(snapshot, str) or not snapshot or len(snapshot) > 256:
+                    raise invalid
+            context = result.get("window_context")
+            if result.get("accessibility_tree_truncated") is True:
+                raise ComputerUseInspectionError(
+                    f"Linux Computer Use returned an incomplete browser tree (limits: {clean['max_nodes']} nodes, "
+                    f"depth {clean['max_depth']}). Close unrelated tabs in that browser window and retry."
+                )
+            if (result.get("tree_scoped") is False
+                    or (paging and (not isinstance(context, dict) or context.get("window_id") != clean["window_id"]))
+                    or (isinstance(context, dict) and "window_id" in context and context["window_id"] != clean["window_id"])
+                    or result.get("accessibility_tree_truncated", False) is not False):
+                raise invalid
+            initial = result.get("accessibility_tree")
+            if not isinstance(initial, list):
+                raise invalid
+            nodes: list[dict] = []
+            indices: set[int] = set()
+
+            def add(page: list, limit: int) -> None:
+                if len(nodes) + len(page) > limit:
+                    raise invalid
+                for node in page:
+                    if not isinstance(node, dict):
+                        raise invalid
+                    index = node.get("index")
+                    depth = node.get("depth", 0)
+                    parent = node.get("parent_index")
+                    if (not integer(index) or not 0 <= index < clean["max_nodes"] or index in indices
+                            or (paging and index != len(indices))
+                            or (parent is not None and (not integer(parent) or parent not in indices))
+                            or not integer(depth) or not 0 <= depth <= clean["max_depth"]):
+                        raise invalid
+                    indices.add(index)
+                nodes.extend(page)
+
+            spill = result.pop("accessibility_tree_spill", None)
+            if spill is None:
+                # v0.7.60 reports failure to spill in the message, without
+                # setting traversal truncation or returning a spill object.
+                if "too large to return inline" in str(result.get("message", "")):
+                    raise invalid
+                add(initial, clean["max_nodes"])
+            else:
+                invalid = ComputerUseInspectionError("Linux Computer Use did not return verifiable pages for the complete browser tree.")
+                if not paging or not isinstance(spill, dict):
+                    raise invalid
+                total = spill.get("node_count")
+                prefix = spill.get("inline_node_count")
+                byte_count = spill.get("bytes")
+                if (not integer(total) or not integer(prefix) or prefix != len(initial)
+                        or not 0 <= prefix < total <= clean["max_nodes"]
+                        or not integer(byte_count) or not 0 < byte_count <= self.max_response_bytes):
+                    raise invalid
+                add(initial, total)
+                # Transport continuation only. Never consult the spill path.
+                while len(nodes) < total:
+                    offset = len(nodes)
+                    page = request("get_tree_page", {"snapshot_id": snapshot, "offset": offset})
+                    page_nodes = page.get("nodes")
+                    if (page.get("snapshot_id") != snapshot or not integer(page.get("offset"))
+                            or page["offset"] != offset or not integer(page.get("node_count"))
+                            or page["node_count"] != total or not isinstance(page_nodes, list)
+                            or not page_nodes or "next_offset" not in page):
+                        raise invalid
+                    add(page_nodes, total)
+                    following = page["next_offset"]
+                    if len(nodes) == total:
+                        if following is not None:
+                            raise invalid
+                    elif not integer(following) or following != len(nodes):
+                        raise invalid
+            self._check_cancelled()
+            if time.monotonic() >= deadline:
+                raise invalid
+            pid = context.get('pid') if (result.get('tree_scoped') is True and isinstance(context, dict)
+                                         and context.get('window_id') == clean['window_id']) else None
+            self._snapshot = _ActionSnapshot(snapshot, clean['window_id'], indices, pid if integer(pid) else None,
+                                             {n['index'] for n in nodes if n.get('role') == 'link'
+                                              and isinstance(n.get('actions'), list) and n['actions'][:1] == ['jump']})
+            result["accessibility_tree"] = nodes
+            return result
+        except ComputerUseMCPError as exc:
+            if isinstance(exc, ComputerUseInspectionError):
+                raise
+            raise invalid from exc
 
     def _enforce_call_policy(
         self, name: str, arguments: Mapping[str, Any]
@@ -428,7 +695,7 @@ class ComputerUseMCPClient:
                 "are not allowed: " + ", ".join(denied_identity)
             )
         window_id = clean.get("window_id")
-        if not isinstance(window_id, int) or window_id <= 0:
+        if type(window_id) is not int or not 0 < window_id < 2**53:
             raise ComputerUsePolicyError(
                 "get_app_state requires an exact numeric window_id."
             )
@@ -440,11 +707,11 @@ class ComputerUseMCPClient:
                 )
         max_nodes = clean.get("max_nodes", self.max_nodes)
         max_depth = clean.get("max_depth", self.max_depth)
-        if not isinstance(max_nodes, int) or max_nodes <= 0 or max_nodes > self.max_nodes:
+        if type(max_nodes) is not int or max_nodes <= 0 or max_nodes > self.max_nodes:
             raise ComputerUsePolicyError(
                 f"get_app_state max_nodes must be between 1 and {self.max_nodes}."
             )
-        if not isinstance(max_depth, int) or max_depth <= 0 or max_depth > self.max_depth:
+        if type(max_depth) is not int or max_depth <= 0 or max_depth > self.max_depth:
             raise ComputerUsePolicyError(
                 f"get_app_state max_depth must be between 1 and {self.max_depth}."
             )
@@ -471,7 +738,7 @@ class ComputerUseMCPClient:
                 "perform_action accepts only element_index: " + ", ".join(denied)
             )
         element_index = clean.get("element_index")
-        if not isinstance(element_index, int):
+        if set(clean) != {"element_index"} or type(element_index) is not int or element_index < 0:
             raise ComputerUsePolicyError(
                 "perform_action requires an exact numeric element_index."
             )
@@ -504,7 +771,7 @@ class ComputerUseMCPClient:
                 "are not allowed: " + ", ".join(denied_identity)
             )
         window_id = clean.get("window_id")
-        if not isinstance(window_id, int) or window_id <= 0:
+        if type(window_id) is not int or not 0 < window_id < 2**53:
             raise ComputerUsePolicyError(
                 "press_key requires an exact numeric window_id."
             )
@@ -516,22 +783,11 @@ class ComputerUseMCPClient:
                 "activate_window requires only an exact numeric window_id."
             )
         window_id = clean.get("window_id")
-        if not isinstance(window_id, int) or window_id <= 0:
+        if type(window_id) is not int or not 0 < window_id < 2**53:
             raise ComputerUsePolicyError(
                 "activate_window requires an exact numeric window_id."
             )
         return {"window_id": window_id}
-
-    def _concise_error(self, result: dict[str, Any], name: str) -> str:
-        message = str(result.get("message") or result.get("_meta") or "").strip()
-        text = ""
-        content = result.get("content")
-        if isinstance(content, list) and content:
-            first = content[0]
-            if isinstance(first, dict) and isinstance(first.get("text"), str):
-                text = first["text"].strip()
-        detail = (message or text or "unknown Computer Use error")
-        return f"Computer Use tool {name!r} failed: " + _truncate(detail, 300)
 
     # -- stdio transport ----------------------------------------------------
 
@@ -546,70 +802,54 @@ class ComputerUseMCPClient:
                 "Unable to write to Linux Computer Use: " + str(exc)
             ) from exc
 
-    def _read_response(self, expected_id: int, *, timeout: float) -> dict[str, Any] | None:
-        assert self.process is not None and self.process.stdout is not None
-        # The documented byte bound applies to each request, not cumulatively
-        # across a recovery job that must observe several browser states.
+    def _read_response(self, expected_id: int, *, timeout: float,
+                       byte_limit: int | None = None) -> dict[str, Any] | None:
+        process = self.process
+        if process is None or process.stdout is None:
+            raise ComputerUseMCPError("Computer Use is not running.")
+        fd = process.stdout.fileno()
+        limit = self.max_response_bytes if byte_limit is None else byte_limit
         self._response_bytes = 0
         deadline = time.monotonic() + timeout
         while True:
+            self._check_cancelled()
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 raise ComputerUseTimeout("Computer Use request timed out.")
-            self._check_cancelled()
-            try:
-                ready, _w, _e = select.select(
-                    [self.process.stdout], [], [], min(remaining, 0.5)
-                )
-            except (OSError, ValueError) as exc:
-                raise ComputerUseMCPError(
-                    "Computer Use output stream failed: " + str(exc)
-                ) from exc
-            if not ready:
-                if self.process.poll() is not None:
+            length = self._read_buffer.find(b"\n") + 1
+            if not length:
+                allowance = limit - self._response_bytes - len(self._read_buffer)
+                if allowance <= 0:
+                    self.terminate()
+                    raise ComputerUseMCPError("Computer Use output exceeded the response byte limit.")
+                try:
+                    ready, _, _ = select.select([fd], [], [], min(remaining, 0.25))
+                    if not ready:
+                        continue
+                    chunk = os.read(fd, min(65536, allowance))
+                except (OSError, ValueError) as exc:
+                    raise ComputerUseMCPError("Computer Use output stream closed unexpectedly.") from exc
+                if not chunk:
                     return None
+                self._read_buffer.extend(chunk)
                 continue
-            line = self._read_bounded_line()
-            if line is None:
-                return None
+            self._response_bytes += length
+            if self._response_bytes > limit:
+                self.terminate()
+                raise ComputerUseMCPError("Computer Use output exceeded the response byte limit.")
+            line = self._read_buffer[:length]
+            del self._read_buffer[:length]
             if not line.strip():
                 continue
             try:
                 message = json.loads(line)
-            except json.JSONDecodeError:
-                continue
-            if not isinstance(message, dict):
-                continue
-            if message.get("id") == expected_id:
-                if "result" in message:
-                    return message["result"]
-                if "error" in message:
-                    error = message["error"]
-                    raise ComputerUseMCPError(
-                        "Computer Use JSON-RPC error: "
-                        + _truncate(str(error), 300)
-                    )
-                return None
+            except (ValueError, RecursionError) as exc:
+                raise ComputerUseMCPError("Computer Use returned invalid JSON.") from exc
+            if isinstance(message, dict) and message.get("id") == expected_id:
+                if "error" in message or message.get("jsonrpc") != _JSONRPC_VERSION:
+                    raise ComputerUseMCPError("Computer Use rejected a JSON-RPC request.")
+                return message.get("result")
             # Ignore notifications and unrelated responses.
-
-    def _read_bounded_line(self) -> str | None:
-        assert self.process is not None and self.process.stdout is not None
-        try:
-            line = self.process.stdout.readline()
-        except (OSError, ValueError):
-            raise ComputerUseMCPError("Computer Use output stream closed unexpectedly.")
-        if line == "":
-            return None
-        self._consume_response_bytes(line)
-        return line
-
-    def _consume_response_bytes(self, chunk: str) -> None:
-        self._response_bytes += len(chunk.encode("utf-8", errors="replace"))
-        if self._response_bytes > self.max_response_bytes:
-            self.terminate()
-            raise ComputerUseMCPError(
-                "Computer Use output exceeded the response byte limit."
-            )
 
     def _drain_stderr(self) -> None:
         assert self.process is not None and self.process.stderr is not None
@@ -626,7 +866,7 @@ class ComputerUseMCPClient:
             pass
 
     def _check_cancelled(self) -> None:
-        if self._cancelled:
+        if self._cancelled or (self._cancelled_callback is not None and self._cancelled_callback()):
             raise ComputerUseMCPError("Computer Use client was cancelled.")
 
     def _require_running(self) -> None:
@@ -748,26 +988,44 @@ class ComputerUseMCPClient:
             self.close()
 
 
-def doctor_readiness(payload: dict[str, Any]) -> ComputerUseCapabilities:
+def doctor_readiness(payload: dict[str, Any], *, gnome_wayland: bool = False) -> ComputerUseCapabilities:
+    """Interpret only the capabilities Lens uses; never propagate upstream prose."""
+    platform = payload.get("platform")
+    if isinstance(platform, dict):
+        gnome_wayland = gnome_wayland or is_gnome_wayland({
+            "XDG_CURRENT_DESKTOP": platform.get("xdg_current_desktop"),
+            "XDG_SESSION_DESKTOP": platform.get("desktop_session"),
+            "XDG_SESSION_TYPE": platform.get("xdg_session_type"),
+            "WAYLAND_DISPLAY": platform.get("wayland_display"),
+        })
     readiness = payload.get("readiness")
     if not isinstance(readiness, dict):
-        return ComputerUseCapabilities(ready=False, blockers=())
-    blockers = tuple(
-        str(item)
-        for item in (readiness.get("blockers") or [])
+        readiness = {}
+    register, tree, windows, focus, keyboard = (
+        readiness.get(key) is True for key in (
+            "can_register_mcp_tools", "can_build_accessibility_tree", "can_query_windows",
+            "can_focus_windows", "can_send_development_input",
+        )
     )
-
-    def truthy(value: Any) -> bool:
-        return value is True or value == "true"
-
-    return ComputerUseCapabilities(
-        ready=not blockers and truthy(readiness.get("can_register_mcp_tools")),
-        blockers=blockers,
-        can_register_mcp_tools=truthy(readiness.get("can_register_mcp_tools")),
-        can_build_accessibility_tree=truthy(readiness.get("can_build_accessibility_tree")),
-        can_query_windows=truthy(readiness.get("can_query_windows")),
-        can_send_development_input=truthy(readiness.get("can_send_development_input")),
-    )
+    if gnome_wayland:
+        # GNOME Shell Introspect may list windows, and another backend may
+        # advertise focus, but neither establishes control of a native GNOME
+        # Wayland browser window. Require the Window Control extension probe.
+        windowing = payload.get("windowing")
+        extension = windowing.get("computer_use_linux_gnome_shell_extension") if isinstance(windowing, dict) else None
+        focus = focus and isinstance(extension, dict) and extension.get("ok") is True
+    accessibility = payload.get("accessibility")
+    setting = accessibility.get("toolkit_accessibility") if isinstance(accessibility, dict) else None
+    if gnome_wayland and isinstance(setting, dict) and str(setting.get("detail", "")).strip() == "false":
+        tree = False
+    blockers = tuple(code for ok, code in (
+        (register, "runtime_incompatible"),
+        (not gnome_wayland or windows and focus, "gnome_targeting_unavailable"),
+        (tree, "accessibility_unavailable"),
+        (gnome_wayland or windows and focus, "window_targeting_unavailable"),
+        (keyboard, "keyboard_unavailable"),
+    ) if not ok)
+    return ComputerUseCapabilities(not blockers, blockers, register, tree, windows, keyboard, focus)
 
 
 def scholar_identity_diagnostic(url: str) -> str:
@@ -780,12 +1038,6 @@ def scholar_identity_diagnostic(url: str) -> str:
     if not parsed.hostname:
         return "(no Scholar host)"
     return "scholar.google.com" + ("/scholar_case" if "/scholar_case" in path else "/search")
-
-
-def _truncate(value: str, limit: int) -> str:
-    if len(value) <= limit:
-        return value
-    return value[:limit] + "…"
 
 
 __all__ = [

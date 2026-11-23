@@ -40,7 +40,7 @@ acceptance notes; neither certifies support across Linux distributions.
 | Embedded agent workflows | VTE 3.91, Pi and its supported Node (>=22.19), authorized model/provider |
 | Prior-brief indexing | `pandoc`, an existing readable ODT archive selected in Settings |
 | PDF extraction | `pdftotext`; Brief Prep also uses `pdfimages` (Poppler) |
-| Scholar / LegInfo browser recovery | Supported default HTTPS browser, standalone native `computer-use-linux`, accessibility/exact window targeting, regular clipboard reader |
+| Scholar / LegInfo browser recovery | Default HTTPS browser, general Pi Linux Computer Use package, AT-SPI, window listing and exact focus, keyboard backend, regular clipboard reader |
 | Selection lookup | `wl-paste`, `xclip` or `xsel`, with actual desktop access |
 | Current Case | Optional selected-case file and case roots; not required for manual fact-pattern selection |
 
@@ -110,6 +110,9 @@ Pi, read documents or open browsers (they may check Node's version).
   may be used but is never included in the report.
 - `doctor` exits nonzero when core runtime/resources are missing; missing optional
   capabilities do not make core readiness fail.
+- `setup-browser-recovery --check [--json]`: explicit, read-only local desktop
+  probe without a token. It does not open a browser, capture a screenshot or
+  grant permissions. Ordinary `doctor` is passive about desktop readiness.
 - Binary/package presence is not proof of authorization, desktop permissions,
   browser accessibility or successful model output.
 
@@ -122,8 +125,10 @@ both storage modes, verifies executable/terminal/launcher availability and its
 authorized model before preparing private source text or a run workspace. All fixed workflows expose only
 `read,bash,grep,find,ls`; no general web-search tool is available. Closed-corpus
 workflows keep their source restrictions. Baseline extraction works without
-Computer Use; the source installer includes the standalone native runtime for
-Scholar/LegInfo recovery (see [setup](source-install.md#standalone-computer-use)).
+Computer Use; Scholar/LegInfo use only the native binary in the general Pi package
+(see [the checklist](source-install.md#standalone-computer-use)). Pi owns its updates. Optional
+GNOME Wayland setup requires affirmative consent after installation; there is no
+automatic permission setup or first-run wizard.
 
 ## Storage and privacy
 

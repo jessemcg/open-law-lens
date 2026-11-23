@@ -37,7 +37,8 @@ class InstallerSandbox(unittest.TestCase):
         self.data = {"schema": 1, "installation_id": "a" * 32, "phase": "complete",
                      "paths": {k: str(p) for k, p in self.paths.items()}, "created": [], "files": {},
                      "tool_versions": {}, "introduced_packages": [], "package_family": "apt", "config_created": False}
-        self.args = argparse.Namespace(source_dir=str(self.paths['source']), dry_run=False, resume=False, repair=False)
+        self.args = argparse.Namespace(source_dir=str(self.paths['source']), dry_run=False, resume=False, repair=False,
+                                       update_computer_use=False, rollback_computer_use=False)
         self.removal = argparse.Namespace(dry_run=False, purge=False, cleanup_packages=False)
 
     def fixture_install(self):
@@ -58,20 +59,14 @@ class InstallerSandbox(unittest.TestCase):
         self.enterContext(patch.object(m.Packages, 'snapshot', return_value={'git', 'curl'}))
         self.enterContext(patch.object(m.Packages, 'missing', return_value=[]))
         self.enterContext(patch.object(m.Packages, 'install'))
-        self.enterContext(patch.object(m, 'verify_environment', return_value={}))
+        self.enterContext(patch.object(m, 'verify_environment', side_effect=lambda paths, *_: {} if paths['environment'].exists() else (_ for _ in ()).throw(m.MaintenanceError('not provisioned'))))
         self.enterContext(patch.object(m, 'discover_pi', return_value=[]))
         self.enterContext(patch.object(m, 'continue_pi_install', return_value=False))
-        self.asset_bytes = {key: b'\x7fELF synthetic fixture ' + key.encode() for key in m.COMPUTER_USE_FILES}
-        self.enterContext(patch.object(m, 'computer_use_assets', return_value={
-            key: (f'https://fixture.invalid/{key}', hashlib.sha256(body).hexdigest())
-            for key, body in self.asset_bytes.items()}))
+        self.enterContext(patch.object(m, 'browser_setup_helper', return_value=subprocess.CompletedProcess([], 1)))
         self.calls = []
         original = m.execute
         def execute(command, **kwargs):
             self.calls.append(command)
-            if command[0] == 'curl' and '--output' in command:
-                key = next(arg.rsplit('/', 1)[-1] for arg in command if arg.startswith('https://fixture.invalid/'))
-                Path(command[command.index('--output') + 1]).write_bytes(self.asset_bytes[key])
             if command[0] in {'git', 'desktop-file-validate'}:
                 return original(command, **kwargs)
             return subprocess.CompletedProcess(command, 0, '', '')

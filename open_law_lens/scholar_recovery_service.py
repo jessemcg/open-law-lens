@@ -36,6 +36,7 @@ import time
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Mapping
 
+from .browser_readiness import STEPS
 from .browser_recovery import (
     DEFAULT_TIMEOUT_SECONDS,
     CancelCallback,
@@ -415,7 +416,8 @@ def _recover_locked(
         return ScholarRecoveryServiceResult(
             outcome=outcome,
             recovery=recovery,
-            reason=recovery.message,
+            reason=(recovery_presentation(outcome, reason_code)[1]
+                    if outcome == OUTCOME_FAILED and reason_code in STEPS else recovery.message),
             stage=recovery.stage or SERVICE_STAGE_BROWSER,
             reason_code=reason_code,
         )
@@ -569,14 +571,18 @@ _DEFAULT_PRESENTATION = (
 )
 
 
-def recovery_presentation(outcome: str, reason_code: str = "") -> tuple[str, str]:
-    """Return the ``(title, message)`` presentation for a service outcome.
-
-    The single mapping shared by the GTK app modal and CLI-facing text.
-    ``reason_code`` is accepted for future refinement; presentations stay
-    keyed on the outcome so every code maps to a controlled message.
-    """
-    return _PRESENTATIONS.get(outcome, _DEFAULT_PRESENTATION)
+def recovery_presentation(outcome: str, reason_code: str = "", *, reason: str = "", stage: str = "") -> tuple[str, str]:
+    """Prefer this attempt's reason over the category's fallback description."""
+    title, fallback = _PRESENTATIONS.get(outcome, _DEFAULT_PRESENTATION)
+    if outcome == OUTCOME_FAILED and reason_code in STEPS:
+        title = "Scholar Browser Recovery Unavailable"
+        fallback = STEPS[reason_code] + " Your current copy is unchanged."
+    message = _concise(reason) if reason else fallback
+    if stage:
+        message += f"\n\nStage: {stage}"
+        if reason_code:
+            message += f"\nCode: {reason_code}"
+    return title, message
 
 
 def progress_stage(

@@ -27,10 +27,12 @@ Installs the latest `main` code into `~/OpenLawLens` and asks before installing
 missing dependencies. Settings and research use per-user XDG storage, outside the
 editable checkout. Open Law Lens installs fully without Pi or an AI account.
 
-The installer includes standalone Linux Computer Use for automated Google Scholar
-recovery. Browser/desktop permission setup is separate. After confirming the app
-is installed, setup offers Pi if missing: press Enter to install or type `skip`.
-Skipping, canceling, or failing optional Pi setup leaves the application installed.
+After Pi setup, the installer offers Google Scholar recovery using Pi’s shared
+Linux Computer Use package. Lens never installs or selects a second binary.
+On GNOME Wayland, recovery also requires accessibility and the active **Linux
+Computer Use Window Control** Shell extension; setup may require signing out
+and back in. Skip the offer to use Lens without automated browser recovery.
+See the [browser recovery checklist](docs/source-install.md#standalone-computer-use).
 
 [Installation options, troubleshooting, and removal](docs/source-install.md)
 
@@ -77,9 +79,7 @@ and save it in the app menu under **Settings**. Enter a case citation such as
 For optional AI features, open Pi and use `/login` to enter an API key or sign in.
 Then choose one model and thinking effort for new Agent sessions in
 Open Law Lens **Settings → Agent Model**.
-See the [user guide](docs/user-guide.md) for research, prior briefs, and reader tools,
-and [setup instructions](docs/source-install.md#standalone-computer-use) for browser
-readiness.
+See the [user guide](docs/user-guide.md) for research, prior briefs, and reader tools.
 
 AI questions may send selected facts and research to your chosen provider and
 may incur charges. Check confidentiality terms before using sensitive material;
