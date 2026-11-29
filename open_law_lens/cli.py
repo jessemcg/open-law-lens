@@ -14,8 +14,10 @@ import sqlite3
 import subprocess
 import sys
 from dataclasses import replace
+from http.client import HTTPException
 from pathlib import Path
 from typing import Any, Mapping
+from urllib.error import URLError
 
 from . import APP_ID, research_observation as observe
 from .agent_commands import agent_cli_command
@@ -31,6 +33,7 @@ from .cache import JsonCache
 from .cli_commands import build_cli_commands_text
 from .client import (
     CALIFORNIA_CASE_COURT_IDS,
+    CourtListenerAuthenticationRequired,
     CourtListenerClient,
     CourtListenerError,
     search_result_full_citation,
@@ -498,14 +501,36 @@ def _cmd_case_search(args: argparse.Namespace) -> int:
         courts = ()
     elif not courts:
         courts = CALIFORNIA_CASE_COURT_IDS
-    page = client.search_cases(
-        getattr(args, "query", "") or "",
-        semantic=getattr(args, "semantic", False),
-        include_unpublished=getattr(args, "include_unpublished", False),
-        page_size=getattr(args, "limit", 10),
-        url=getattr(args, "next", "") or "",
-        courts=courts,
-    )
+    try:
+        page = client.search_cases(
+            getattr(args, "query", "") or "",
+            semantic=getattr(args, "semantic", False),
+            include_unpublished=getattr(args, "include_unpublished", False),
+            page_size=getattr(args, "limit", 10),
+            url=getattr(args, "next", "") or "",
+            courts=courts,
+        )
+    except (CourtListenerError, OSError, HTTPException) as exc:
+        cause = exc.__cause__ if isinstance(exc, CourtListenerError) else exc
+        reason = cause.reason if isinstance(cause, URLError) else cause
+        if isinstance(exc, CourtListenerAuthenticationRequired):
+            error = str(exc)
+        elif isinstance(exc, CourtListenerError) and exc.status is not None:
+            # HTTP error messages can embed arbitrary fields from the response body.
+            error = f"CourtListener returned HTTP {exc.status}"
+            if exc.status in (401, 403):
+                error += "; check your API token and CourtListener access permissions."
+            elif exc.status == 429:
+                error += "; wait before searching again."
+        elif isinstance(reason, TimeoutError):
+            error = "CourtListener search timed out; no search page was received."
+        elif isinstance(exc, (OSError, HTTPException)) or isinstance(cause, URLError):
+            error = "Unable to reach CourtListener; no search page was received."
+        else:
+            error = str(exc)
+        _print_json({"ok": False, "error": error})
+        print(error, file=sys.stderr)
+        return 1
     api_query = ""
     if not getattr(args, "next", ""):
         api_query = client.case_search_api_query(

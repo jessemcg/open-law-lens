@@ -2,19 +2,106 @@ from __future__ import annotations
 
 import json
 import sqlite3
+import tempfile
 import unittest
-from io import StringIO
 from contextlib import redirect_stderr, redirect_stdout
+from http.client import HTTPException
+from io import BytesIO, StringIO
+from pathlib import Path
 from unittest.mock import MagicMock, patch
+from urllib.error import HTTPError, URLError
 
 from open_law_lens.agent_commands import AGENT_CLI_COMMAND_PREFIX
 from open_law_lens.authority_resolver import AuthorityResult
 from open_law_lens.browser_recovery import ScholarRecoveryOutcome
+from open_law_lens.cache import JsonCache
 from open_law_lens.cli import PROJECT_DIR, _activate_open_authority, build_parser, main
 from open_law_lens.cli_commands import CLI_COMMANDS, build_cli_commands_text
 from open_law_lens.client import CourtListenerClient, CourtListenerError
+from open_law_lens.library import CaseLibrary
 from open_law_lens.scholar_browser import ScholarClipboardImport
 from open_law_lens.scholar_recovery_service import recover_official_copy
+
+
+class CaseSearchCliTests(unittest.TestCase):
+    def setUp(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.client = CourtListenerClient(JsonCache(root / "cache"), CaseLibrary(root / "library.db"))
+        self.enterContext(patch.object(CourtListenerClient, "default", return_value=self.client))
+        self.fetch = self.enterContext(patch("open_law_lens.client.urlopen"))
+
+    def run_search(self):
+        self.fetch.reset_mock()
+        with redirect_stdout(StringIO()) as stdout, redirect_stderr(StringIO()) as stderr:
+            status = main(["case-search", "synthetic", "--compact"])
+        self.fetch.assert_called_once()
+        return status, json.loads(stdout.getvalue()), stderr.getvalue()
+
+    def test_transport_failures_return_json_without_a_search_page(self):
+        for failure, diagnosis in (
+            (TimeoutError("private socket details"), "search timed out"),
+            (URLError(TimeoutError("private socket details")), "search timed out"),
+            (URLError("private socket details"), "Unable to reach CourtListener"),
+            (ConnectionResetError("private socket details"), "Unable to reach CourtListener"),
+            (HTTPException("private socket details"), "Unable to reach CourtListener"),
+        ):
+            with self.subTest(failure=failure):
+                self.fetch.side_effect = failure
+                status, payload, stderr = self.run_search()
+                self.assertEqual(status, 1)
+                self.assertEqual(set(payload), {"ok", "error"})
+                self.assertFalse(payload["ok"])
+                self.assertIn(diagnosis, payload["error"])
+                self.assertIn("no search page was received", payload["error"])
+                self.assertNotIn("private socket details", payload["error"])
+                self.assertEqual(stderr, payload["error"] + "\n")
+
+    def test_denials_preserve_actionable_diagnostics_without_response_content(self):
+        for token, code, detail, diagnosis in (
+            ("", 403, "Authentication credentials were not provided.", "Add it in Settings"),
+            ("synthetic-token", 401, "private response content", "HTTP 401; check your API token"),
+            ("synthetic-token", 403, "private response content", "HTTP 403; check your API token"),
+        ):
+            with self.subTest(token=bool(token), code=code):
+                self.client.token = token
+                self.fetch.side_effect = HTTPError(
+                    "https://www.courtlistener.com/api/rest/v4/search/", code, "private HTTP reason", {},
+                    BytesIO(json.dumps({"detail": detail}).encode()),
+                )
+                status, payload, stderr = self.run_search()
+                self.assertEqual(status, 1)
+                self.assertEqual(set(payload), {"ok", "error"})
+                self.assertFalse(payload["ok"])
+                self.assertIn(diagnosis, payload["error"])
+                self.assertNotIn("private", payload["error"])
+                self.assertEqual(stderr, payload["error"] + "\n")
+
+    def test_empty_success_is_distinct_and_nonempty_success_retains_leads(self):
+        lead = {"cluster_id": 123, "caseName": "Synthetic lead", "court_id": "cal",
+                "status": "Published", "snippet": "x" * 1201}
+        for rows in ([], [lead]):
+            with self.subTest(row_count=len(rows)):
+                self.fetch.return_value = BytesIO(json.dumps({"results": rows, "count": len(rows)}).encode())
+                status, payload, stderr = self.run_search()
+                self.assertEqual(status, 0)
+                self.assertEqual(stderr, "")
+                self.assertTrue(payload["ok"])
+                self.assertEqual(payload["result_count"], len(rows))
+                self.assertNotIn("error", payload)
+                if rows:
+                    result, = payload["results"]
+                    self.assertEqual(result["cluster_id"], "123")
+                    self.assertEqual(result["snippet"], "x" * 1200)
+                    self.assertTrue(result["snippet_truncated"])
+                    self.assertTrue(result["extract_command"].endswith("extract-case --cluster-id 123"))
+                else:
+                    self.assertEqual(payload["results"], [])
+
+    def test_cancellation_is_not_translated_to_a_search_failure(self):
+        self.fetch.side_effect = KeyboardInterrupt
+        with redirect_stdout(StringIO()) as output, self.assertRaises(KeyboardInterrupt):
+            main(["case-search", "synthetic"])
+        self.assertEqual(output.getvalue(), "")
 
 
 class CliCommandTests(unittest.TestCase):

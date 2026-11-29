@@ -67,19 +67,21 @@ mode-specific discovery ceilings and the Route B verification floor remain intac
   legal conclusion. Never turn a source-access failure into a claim that an
   authority is wrong or nonexistent.
 
-Example (set `timeout: 180` on the bash call; stdout only goes to the file):
+Prefer direct invocation for compact output. To save JSON instead, announce the
+private result path before running the helper and leave the helper last so its
+exit status survives (set `timeout: 180`; only helper stdout goes to the file):
 
 ```bash
-research_dir=$(mktemp -d "$PWD/research.XXXXXX")
+research_dir=$(mktemp -d "$OPEN_LAW_LENS_AGENT_WORKSPACE/research.XXXXXX") &&
+printf 'result=%s/authority.json\n' "$research_dir" &&
 "$OPEN_LAW_LENS_CLI_BIN" extract-case \
   "13 Cal.4th 952" --recover-official --timeout 120 --progress \
   --find "presumed father" >"$research_dir/authority.json"
-status=$?
-printf 'exit=%s; result=%s/authority.json\n' "$status" "$research_dir"
 ```
 
-Read the saved payload afterward; never mistake a metadata-only summary for
-review of the opinion. Do not modify settings, source documents, or databases.
+Inspect the saved payload even on nonzero exit; never mistake a metadata-only
+summary for review of the opinion. Do not modify settings, source documents,
+or databases.
 
 ## Transient library lock errors
 
@@ -203,6 +205,8 @@ practical consequences.
    Corroborate identity before selecting a same-name result. This does not
    authorize rewriting the fixed Subsequent Treatment queries.
 
+   Inspect the JSON even on nonzero exit. A failed discovery page is not
+   evidence that no case exists; keep sources already inspected.
    Treat results as leads. Prefer published California Supreme Court and Court
    of Appeal decisions. Use unpublished decisions only for noncontrolling
    context when useful.

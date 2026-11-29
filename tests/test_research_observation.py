@@ -1,4 +1,6 @@
 """Private receipt lifecycle and actual installed Pi/Bash/CLI boundary; offline."""
+from contextlib import redirect_stderr, redirect_stdout
+from io import StringIO
 import json
 import os
 from pathlib import Path
@@ -12,6 +14,7 @@ from unittest.mock import patch
 import uuid
 
 from open_law_lens import research_observation as observe
+from open_law_lens.cli import main
 
 PROJECT = Path(__file__).resolve().parents[1]
 
@@ -90,6 +93,30 @@ class ProducerTests(unittest.TestCase):
         completion = json.loads(raw.splitlines()[1])
         self.assertEqual(completion['requests'], [])
         self.assertEqual(completion['sources'], {'unverified_request': 4})
+
+    def test_case_search_timeout_records_transport_with_cli_exit_and_no_page(self):
+        with (
+            patch.dict(os.environ, {'OPEN_LAW_LENS_CACHE_DIR': str(self.root / 'cache'),
+                'OPEN_LAW_LENS_LIBRARY_DB': str(self.root / 'library.db')}),
+            patch('open_law_lens.client.courtlistener_token', return_value=''),
+            patch('open_law_lens.client.urlopen', side_effect=TimeoutError('CANARY')) as fetch,
+            redirect_stdout(StringIO()) as output,
+            redirect_stderr(StringIO()),
+        ):
+            self.assertEqual(main(['case-search', 'CANARY', '--compact']), 1)
+        fetch.assert_called_once()
+        self.assertFalse(json.loads(output.getvalue())['ok'])
+        raw = (self.context / '001').read_text()
+        self.assertNotIn('CANARY', raw)
+        completion = json.loads(raw.splitlines()[1])
+        self.assertEqual(completion['exit_code'], 1)
+        self.assertEqual(completion['pages'], [])
+        request, = completion['requests']
+        self.assertEqual((request['family'], request['method'], request['outcome']),
+                         ('search', 'GET', 'transport'))
+        attempt, = request['attempts']
+        self.assertEqual((attempt['outcome'], attempt['status'], attempt['retry']),
+                         ('transport', None, None))
 
     def test_local_overhead_sample_for_command_observation(self):
         samples = {}

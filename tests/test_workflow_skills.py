@@ -16,6 +16,7 @@ import test_agent_vte_wrapper as wrapper_tests
 WRAPPER = wrapper_tests.WRAPPER
 
 PROJECT = Path(__file__).resolve().parents[1]
+RESEARCH_SKILL = PROJECT / '.pi/skills/legal-researcher/SKILL.md'
 WORKFLOWS = (
     ('general', 'law', 'law-question', True),
     ('case', 'research_cache', 'research-cache', False),
@@ -32,7 +33,7 @@ def assembled(workflow):
     _, _, name, research = next(row for row in WORKFLOWS if row[1] == workflow)
     paths = [PROJECT / '.pi/SYSTEM.md']
     if research:
-        paths.append(PROJECT / '.pi/skills/legal-researcher/SKILL.md')
+        paths.append(RESEARCH_SKILL)
     paths.append(PROJECT / '.pi/skills' / name / 'SKILL.md')
     return '\n'.join(path.read_text() for path in paths)
 
@@ -298,6 +299,54 @@ class WorkflowSkillTests(unittest.TestCase):
             self.assertIn('Selected authority count: 0', facts_only)
             text_path = facts_only.split('Extracted fact-pattern text: ', 1)[1].splitlines()[0]
             self.assertEqual(Path(text_path).read_text(), 'The hearing occurred on Monday.\n')
+
+    def test_case_search_failure_guidance_preserves_sources(self):
+        text = ' '.join(RESEARCH_SKILL.read_text().split())
+        for phrase in (
+            'Prefer direct invocation for compact output',
+            'Inspect the saved payload even on nonzero exit',
+            'A failed discovery page is not evidence that no case exists; keep sources already inspected',
+        ):
+            self.assertIn(phrase, text)
+        for workflow in ('research_cache', 'prior_briefs'):
+            self.assertNotIn('case-search', assembled(workflow))
+
+    def test_saved_json_example_announces_path_first_and_preserves_payload_and_status(self):
+        example, = (block.split('```', 1)[0] for block in RESEARCH_SKILL.read_text().split('```bash\n')[1:]
+                    if 'research.XXXXXX' in block.split('```', 1)[0])
+        with tempfile.TemporaryDirectory(prefix='research skill ') as temporary:
+            workspace = Path(temporary)
+            helper = workspace / 'fake helper'
+            helper.write_text(
+                '#!/bin/bash\n'
+                'IFS= read -r path <"$TEST_ANNOUNCEMENT" || exit 98\n'
+                '[[ "$path" == result=* ]] || exit 99\n'
+                'printf "%s\\n" "$TEST_PAYLOAD"\n'
+                'printf "%s\\n" "synthetic progress" >&2\n'
+                'exit "$TEST_STATUS"\n'
+            )
+            helper.chmod(0o700)
+            announcement = workspace / 'announcement'
+            for status, payload in ((0, {'ok': True, 'text': 'Synthetic statute or case text'}),
+                                    (1, {'ok': False, 'text': 'Usable partial JSON', 'error': 'Synthetic failure'})):
+                with self.subTest(status=status), announcement.open('w') as stdout:
+                    result = subprocess.run(
+                        ['bash', '-c', example], cwd=workspace, stdout=stdout,
+                        stderr=subprocess.PIPE, text=True, timeout=5,
+                        env=dict(os.environ, OPEN_LAW_LENS_CLI_BIN=str(helper),
+                                 OPEN_LAW_LENS_AGENT_WORKSPACE=str(workspace),
+                                 TEST_ANNOUNCEMENT=str(announcement),
+                                 TEST_PAYLOAD=json.dumps(payload), TEST_STATUS=str(status)),
+                    )
+                    self.assertEqual(result.returncode, status)
+                    self.assertEqual(result.stderr, 'synthetic progress\n')
+                    line, = announcement.read_text().splitlines()
+                    self.assertTrue(line.startswith('result='))
+                    path = Path(line.removeprefix('result='))
+                    self.assertEqual(path.parent.parent, workspace)
+                    self.assertEqual(path.parent.stat().st_mode & 0o777, 0o700)
+                    self.assertEqual(path.name, 'authority.json')
+                    self.assertEqual(json.loads(path.read_text()), payload)
 
     def test_treatment_lossless_transport_and_optional_failure_contract(self):
         treatment = ' '.join(assembled('subsequent_treatment').split())
