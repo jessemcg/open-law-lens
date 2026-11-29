@@ -129,9 +129,13 @@ practical consequences.
 2. In Route B, extract the current controlling enactment first:
 
    ```bash
-   "$OPEN_LAW_LENS_CLI_BIN" extract-statute "<citation>"
+   "$OPEN_LAW_LENS_CLI_BIN" extract-statute "Welf. & Inst. Code, § 300"
    "$OPEN_LAW_LENS_CLI_BIN" extract-rule "<citation>"
    ```
+
+   Use a fully qualified citation for one section per statute lookup. Reuse
+   section text already retrieved for the same question when checking another
+   subdivision rather than refetching it.
 
    In Route A, the enactment above is the whole job; leave the answer confined
    to that text and do not add case research.
@@ -173,6 +177,14 @@ practical consequences.
    `unmatched_queries`, `query_accounting`, omission reasons, and `matches`;
    an empty result does not prove that the opinion lacks the proposition.
    Use one shorter-phrase extraction or the saved full opinion when needed.
+
+   When browser recovery is in play, prefer one pending statute lookup
+   alongside ordinary case/rule work, not alongside another browser recovery.
+   An explicit busy result can justify deferring a still-material statute
+   lookup until the competing work finishes; a nonzero exit alone is not a
+   reason to replay it. Keep the other inspected evidence and answer the
+   supported part with a brief limitation. If the failed lookup supplies a
+   requested LegInfo page, offer it for the reader to check, not as verified text.
 
 5. When discovery is genuinely needed—no reliable citation or case name is
    known—run exactly one focused search and extract the best published result;

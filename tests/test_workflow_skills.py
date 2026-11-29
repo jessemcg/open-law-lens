@@ -194,6 +194,23 @@ class WorkflowSkillTests(unittest.TestCase):
                        'Omit any treatment characterization', 'one identity form, not two attempts'):
             self.assertIn(phrase, treatment)
 
+    def test_statute_failure_guidance_preserves_normal_parallelism(self):
+        skill = PROJECT / '.pi/skills/legal-researcher/SKILL.md'
+        text = ' '.join(skill.read_text().split())
+        for phrase in (
+            'extract-statute "Welf. & Inst. Code, § 300"',
+            'Reuse section text already retrieved for the same question',
+            'Issue independent statute/rule and known-case extractions in the same tool round',
+            'alongside ordinary case/rule work, not alongside another browser recovery',
+            'An explicit busy result can justify deferring a still-material statute lookup',
+            'a nonzero exit alone is not a reason to replay it',
+            'offer it for the reader to check, not as verified text',
+            'least one leading published California case',
+        ):
+            self.assertIn(phrase, text)
+        for workflow in ('research_cache', 'prior_briefs'):
+            self.assertNotIn('extract-statute', assembled(workflow))
+
     def test_case_question_flexible_body_preserves_bench_memo_contract(self):
         prompt = assembled('assess_argument')
         text = ' '.join(prompt.split())

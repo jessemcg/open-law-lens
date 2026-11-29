@@ -57,7 +57,7 @@ from .slip_opinions import (
     DEFAULT_SLIP_OPINION_MAX_AGE_DAYS,
     SlipOpinionError,
 )
-from .statutes import LegInfoError
+from .statutes import LegInfoError, parse_statute_citation, statute_url
 
 from .paths import RESOURCE_ROOT as PROJECT_DIR, execution_env, standalone
 DBUS_ACTIVATE_TIMEOUT_SECONDS = 0.35
@@ -171,6 +171,12 @@ def _print_authority_result(args: argparse.Namespace, authority_type: str) -> in
         if getattr(args, "text", False):
             print(str(exc), file=sys.stderr)
             return 1
+        warnings = []
+        if authority_type == "statute" and isinstance(exc, LegInfoError):
+            parsed = parse_statute_citation(args.value)
+            if parsed is not None:
+                url = statute_url(parsed.law_code, parsed.section)
+                warnings.append(f"Requested LegInfo page; text not verified. {url}")
         _print_json(
             {
                 "ok": False,
@@ -184,7 +190,7 @@ def _print_authority_result(args: argparse.Namespace, authority_type: str) -> in
                 "source_url": "",
                 "text": "",
                 "text_length": 0,
-                "warnings": [],
+                "warnings": warnings,
                 "official_pagination": False,
                 "pagination_marker_count": 0,
                 "error": str(exc),

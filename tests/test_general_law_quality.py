@@ -2,16 +2,18 @@
 from __future__ import annotations
 
 import json
+import os
 import tempfile
 import unittest
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 from io import BytesIO, StringIO
 from pathlib import Path
 from unittest.mock import patch
-from urllib.error import URLError
+from urllib.error import HTTPError, URLError
 
 from open_law_lens.authority_passages import build_authority_passages, _normalize_query
 from open_law_lens.authority_resolver import AuthorityResult
+from open_law_lens.browser_recovery import RecoveryLock
 from open_law_lens.cache import JsonCache
 from open_law_lens.client import CourtListenerClient
 from open_law_lens.cli import main
@@ -79,7 +81,7 @@ class StatuteIdentityTests(unittest.TestCase):
             with self.subTest(raw=raw), self.assertRaises(LegInfoError):
                 extract_leginfo_text(raw, StatuteCitation("CCP", "527.6"))
 
-    def test_failed_fetch_and_extraction_never_cache_and_cli_error_is_json(self):
+    def test_failed_fetch_and_extraction_never_cache(self):
         with tempfile.TemporaryDirectory() as tmp:
             client = CourtListenerClient(cache=JsonCache(Path(tmp) / "cache"),
                                          library=CaseLibrary(Path(tmp) / "library.sqlite3"))
@@ -93,15 +95,71 @@ class StatuteIdentityTests(unittest.TestCase):
                     with self.assertRaises(LegInfoError):
                         client.lookup_statute("CCP § 527.6", refresh=True)
                     upsert.assert_not_called()
-            with patch("open_law_lens.cli.CourtListenerClient.default", return_value=client), \
-                 patch("open_law_lens.statutes.urlopen", return_value=BytesIO(b"<nav>Menu</nav>")), \
-                 patch.object(client.cache, "upsert_statute") as upsert:
-                output = StringIO()
-                with redirect_stdout(output):
-                    status = main(["extract-statute", "CCP § 527.6"])
-                self.assertNotEqual(status, 0)
-                self.assertFalse(json.loads(output.getvalue())["ok"])
-                upsert.assert_not_called()
+
+    def test_cli_statute_success_and_busy_failure_preserve_prior_text(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        client = CourtListenerClient(cache=JsonCache(root / "cache"),
+                                     library=CaseLibrary(root / "library.sqlite3"))
+        self.enterContext(patch.dict(os.environ, {"XDG_RUNTIME_DIR": str(root)}))
+        self.enterContext(patch.object(CourtListenerClient, "default", return_value=client))
+        fetch = self.enterContext(patch("open_law_lens.statutes.urlopen"))
+        launch = self.enterContext(patch("open_law_lens.leginfo_browser.launch_default_https_url"))
+        browser = self.enterContext(patch("open_law_lens.leginfo_browser.ComputerUseMCPClient"))
+        url = ("https://leginfo.legislature.ca.gov/faces/codes_displaySection.xhtml"
+               "?lawCode=CCP&sectionNum=527.6")
+        args = ["extract-statute", "Code Civ. Proc., § 527.6, subd. (a)"]
+        fetch.return_value = BytesIO(b"<div>527.6. (a) Synthetic section text.</div>")
+        with redirect_stdout(StringIO()) as saved:
+            self.assertEqual(main(args), 0)
+        previous = json.loads(saved.getvalue())
+        self.assertTrue(previous["ok"])
+        self.assertEqual(previous["source_url"], url)
+        self.assertIn("Synthetic section text.", previous["text"])
+        fetch.reset_mock()
+        fetch.side_effect = HTTPError(url, 403, "Forbidden", {}, BytesIO())
+        with (RecoveryLock(), redirect_stdout(StringIO()) as output,
+              patch.object(client.cache, "upsert_statute") as upsert):
+            self.assertEqual(main(args), 1)
+        payload = json.loads(output.getvalue())
+        self.assertFalse(payload["ok"])
+        self.assertEqual((payload["text"], payload["text_length"], payload["source_url"]), ("", 0, ""))
+        self.assertEqual(payload["warnings"], [f"Requested LegInfo page; text not verified. {url}"])
+        self.assertIn("HTTP 403", payload["error"])
+        self.assertIn("browser recovery is busy", payload["error"])
+        fetch.assert_called_once()
+        self.assertEqual(fetch.call_args.args[0].full_url, url)
+        launch.assert_not_called()
+        browser.assert_not_called()
+        upsert.assert_not_called()
+        self.assertEqual(client.cache.read_cached_statute("CCP:527.6")["text"], previous["text"])
+
+    def test_cli_statute_unqualified_does_not_guess_or_fetch(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        client = CourtListenerClient(cache=JsonCache(root / "cache"),
+                                     library=CaseLibrary(root / "library.sqlite3"))
+        with (patch.object(CourtListenerClient, "default", return_value=client),
+              patch("open_law_lens.statutes.urlopen") as fetch,
+              patch("open_law_lens.leginfo_browser.recover_leginfo_text") as recover,
+              patch.object(client.cache, "upsert_statute") as upsert,
+              redirect_stdout(StringIO()) as output):
+            self.assertEqual(main(["extract-statute", "§ 300"]), 1)
+        payload = json.loads(output.getvalue())
+        self.assertFalse(payload["ok"])
+        self.assertEqual(payload["source_url"], "")
+        self.assertEqual(payload["warnings"], [])
+        fetch.assert_not_called()
+        recover.assert_not_called()
+        upsert.assert_not_called()
+
+    def test_cli_statute_failure_warning_is_explicit_json_only(self):
+        with patch("open_law_lens.cli.extract_authority", side_effect=LegInfoError("Synthetic failure.")):
+            with redirect_stdout(StringIO()) as output:
+                self.assertEqual(main(["extract", "CCP § 527.6"]), 1)
+            self.assertEqual(json.loads(output.getvalue())["warnings"], [])
+            with redirect_stdout(StringIO()) as output, redirect_stderr(StringIO()) as error:
+                self.assertEqual(main(["extract-statute", "CCP § 527.6", "--text"]), 1)
+            self.assertEqual(output.getvalue(), "")
+            self.assertEqual(error.getvalue(), "Synthetic failure.\n")
 
 
 class PassageTruthTests(unittest.TestCase):
