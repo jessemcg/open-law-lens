@@ -472,6 +472,12 @@ class JsonCache:
         )
 
     @_synchronized
+    def rename_active_research_set(self, set_id: int, name: str) -> None:
+        metadata = self.active_research_set_metadata()
+        if metadata and metadata["active_research_set_id"] == set_id:
+            self.set_active_research_set(set_id, name, dirty=metadata["dirty"])
+
+    @_synchronized
     def clear_active_research_set(self) -> None:
         self.metadata_path().unlink(missing_ok=True)
 

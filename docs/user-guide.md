@@ -68,7 +68,9 @@ means `~/.config/open-law-lens/config.json`.
 - CourtListener-first baseline with a single confined default-browser Google
   Scholar recovery for official reporter text and pagination gaps.
 - Reader links for cited cases, statutes, and rules.
-- Named Research Cache sets.
+- To rename a saved Research Cache, open **Open Research Set**, click the pencil
+  beside the set, edit its name, and choose **Rename**. You don’t need to load
+  the set first; renaming leaves its saved items and any unsaved changes alone.
 - Exact-phrase search across the indexed prior-brief archive, with newest-first
   reader navigation through matches. Settings → Highlights offers one
   color picker for all search matches in the reader Find bar and Search Briefs;

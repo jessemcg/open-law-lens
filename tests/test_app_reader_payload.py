@@ -6765,7 +6765,9 @@ Opinion text.
 
         self.assertEqual(name_button.get_label(), "Dependency appeal")
         self.assertEqual(name_button.get_tooltip_text(), "Open Research Set")
-        self.assertIs(delete_button.get_prev_sibling(), name_button)
+        rename_button = name_button.get_next_sibling()
+        self.assertEqual(rename_button.get_tooltip_text(), "Rename Research Set")
+        self.assertIs(delete_button.get_prev_sibling(), rename_button)
         self.assertEqual(delete_button.get_tooltip_text(), "Delete Research Set")
 
     def test_research_set_delete_from_dropdown_is_immediate(self) -> None:

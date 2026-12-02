@@ -1792,7 +1792,7 @@ class CaseLibrary:
                     for item in items
                 ],
             )
-        result = self.read_research_set(clean_name)
+        result = self.read_research_set(set_id)
         if result is None:
             raise RuntimeError("Saved research set could not be read.")
         cache.set_active_research_set(result.set_id, result.name, dirty=False)
@@ -2086,6 +2086,25 @@ class CaseLibrary:
                 )
             )
         return items
+
+    def rename_research_set(self, set_id: int, name: str) -> str:
+        clean_name = re.sub(r"\s+", " ", name.strip())
+        if not clean_name:
+            raise ValueError("Research set name is required.")
+        with self.connection() as conn:
+            try:
+                cursor = conn.execute(
+                    "UPDATE research_sets SET name = ?, normalized_name = ?, updated_at = ? "
+                    "WHERE set_id = ?",
+                    (clean_name, _research_set_normalized_name(clean_name), _utc_now(), set_id),
+                )
+            except sqlite3.IntegrityError as exc:
+                if exc.sqlite_errorname != "SQLITE_CONSTRAINT_UNIQUE":
+                    raise
+                raise ValueError(f"Research set already exists: {clean_name}") from exc
+            if not cursor.rowcount:
+                raise ValueError("Research Set was not found.")
+        return clean_name
 
     def delete_research_set(self, name_or_id: str | int) -> bool:
         research_set = self.read_research_set(name_or_id)

@@ -613,6 +613,35 @@ class LibraryTests(unittest.TestCase):
             self.assertEqual(cache.reader_position("case", "42"), 1234)
             self.assertEqual(cache.reader_highlights("case", "42"), [highlight])
 
+    def test_research_set_rename_preserves_snapshot_and_active_edits(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            library = CaseLibrary(root / "library.sqlite3")
+            library.ensure()
+            cache = JsonCache(root / "cache")
+            cache.upsert_cluster({"id": 42, "case_name": "Example v. State", "citations": [
+                {"volume": 1, "reporter": "Cal.", "page": 2},
+            ]})
+            first = library.save_research_set("First", cache)
+            active = library.save_research_set("Second", cache)
+            cache.mark_active_research_set_dirty()
+            original = cache.active_research_set_metadata()
+            for proposed in ("  ", "  sECOND  "):
+                with self.assertRaises(ValueError):
+                    library.rename_research_set(first.set_id, proposed)
+            self.assertEqual(library.read_research_set(first.set_id).name, "First")
+            name = library.rename_research_set(first.set_id, "  New   name ")
+            cache.rename_active_research_set(first.set_id, name)
+            self.assertEqual(cache.active_research_set_metadata(), original)
+            self.assertIsNone(library.read_research_set("First"))
+            renamed = library.read_research_set("New name")
+            self.assertEqual((renamed.set_id, renamed.items), (first.set_id, first.items))
+            name = library.rename_research_set(active.set_id, "SECOND")
+            cache.rename_active_research_set(active.set_id, name)
+            metadata = cache.active_research_set_metadata()
+            self.assertEqual(metadata["active_research_set_name"], "SECOND")
+            self.assertTrue(metadata["dirty"])
+
     def test_research_set_duplicate_requires_replace(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
             root = Path(temp_dir)

@@ -6935,7 +6935,13 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
         if self._active_research_set_id is not None and self._active_research_set_name:
             self._save_research_set(self._active_research_set_name, replace=True)
             return
-        window = Gtk.Window(title="Save Research Set")
+        self._show_research_set_name_dialog("Save", "", self._on_save_research_set_confirmed)
+
+    def _show_research_set_name_dialog(
+        self, action: str, initial_name: str,
+        confirm: Callable[[Gtk.Button, Gtk.Window, Gtk.Entry], None],
+    ) -> None:
+        window = Gtk.Window(title=f"{action} Research Set")
         window.set_transient_for(self)
         window.set_modal(True)
         window.set_default_size(420, 120)
@@ -6947,6 +6953,7 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
         box.set_margin_end(12)
 
         entry = Gtk.Entry()
+        entry.set_text(initial_name)
         entry.set_placeholder_text("Research set name")
         entry.set_activates_default(True)
         box.append(entry)
@@ -6954,11 +6961,11 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
         button_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
         button_box.set_halign(Gtk.Align.END)
         cancel_button = Gtk.Button(label="Cancel")
-        save_button = Gtk.Button(label="Save")
+        save_button = Gtk.Button(label=action)
         save_button.add_css_class("suggested-action")
         save_button.set_receives_default(True)
         cancel_button.connect("clicked", lambda *_args: window.close())
-        save_button.connect("clicked", self._on_save_research_set_confirmed, window, entry)
+        save_button.connect("clicked", confirm, window, entry)
         button_box.append(cancel_button)
         button_box.append(save_button)
         box.append(button_box)
@@ -6967,6 +6974,7 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
         window.set_default_widget(save_button)
         window.present()
         entry.grab_focus()
+        entry.select_region(0, -1)
 
     def _on_save_research_set_confirmed(
         self,
@@ -7093,6 +7101,15 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
         )
         row_box.append(name_button)
 
+        rename_button = Gtk.Button(icon_name="document-edit-symbolic")
+        rename_button.add_css_class("flat")
+        rename_button.add_css_class("case-row-icon-button")
+        rename_button.set_tooltip_text("Rename Research Set")
+        rename_button.connect(
+            "clicked", lambda *_: self._show_rename_research_set(research_set, popover)
+        )
+        row_box.append(rename_button)
+
         delete_button = Gtk.Button(icon_name="user-trash-symbolic")
         delete_button.add_css_class("flat")
         delete_button.add_css_class("case-row-icon-button")
@@ -7112,6 +7129,35 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
 
         row.set_child(row_box)
         return row
+
+    def _show_rename_research_set(
+        self, research_set: ResearchSet,
+        popover: Gtk.Popover | None,
+    ) -> None:
+        if popover is not None:
+            popover.popdown()
+
+        def confirm(_button: Gtk.Button, window: Gtk.Window, entry: Gtk.Entry) -> None:
+            try:
+                name = self.client.library.rename_research_set(research_set.set_id, entry.get_text())
+            except (ValueError, OSError, sqlite3.Error) as exc:
+                entry.set_icon_from_icon_name(Gtk.EntryIconPosition.SECONDARY, "dialog-error-symbolic")
+                entry.set_icon_tooltip_text(Gtk.EntryIconPosition.SECONDARY, str(exc))
+                self._set_status(str(exc))
+                return
+            window.close()
+            self._refresh_research_sets_menu()
+            if self._active_research_set_id == research_set.set_id:
+                self._active_research_set_name = name
+                self._refresh_research_set_label()
+            try:
+                self.client.cache.rename_active_research_set(research_set.set_id, name)
+            except OSError as exc:
+                self._set_status(f"Set renamed, but its active cache label could not be saved: {exc}")
+                return
+            self._set_status(f"Renamed Research Set to '{name}'.")
+
+        self._show_research_set_name_dialog("Rename", research_set.name, confirm)
 
     def _on_load_research_set_clicked(
         self,
