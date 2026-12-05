@@ -260,7 +260,10 @@ class LifecycleTests(InstallerSandbox):
     def test_purge_eligible_source_and_maintenance_only(self):
         self.fixture_install(); self.install_quietly()
         self.removal.purge = True
-        with contextlib.redirect_stdout(io.StringIO()): m.uninstall(self.removal)
+        with contextlib.redirect_stdout(io.StringIO()), patch.object(m, 'approve') as consent:
+            m.uninstall(self.removal)
+        consent.assert_called_once()
+        self.assertEqual(consent.call_args.args[1], '')
         self.assertFalse(self.paths['source'].exists()); self.assertFalse(self.paths['state'].exists())
         self.assertTrue(self.paths['state'].parent.is_dir())
         self.assertTrue(self.paths['maintenance'].parent.is_dir())

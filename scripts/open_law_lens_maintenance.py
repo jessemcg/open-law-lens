@@ -920,11 +920,16 @@ def uninstall(args) -> int:
         for key, path in files.items():
             if key != "engine" or args.purge:
                 say("ACTION", f"Remove owned file: {path}")
-        for name in ("source", "config", "maintenance", "state"):
-            say("ACTION" if args.purge else "OK", f"{'Offer purge of' if args.purge else 'Retain'}: {paths[name]}")
+        for name, owned in (("source", "source" in data["created"]), ("config", False),
+                            ("maintenance", (paths["maintenance"] / MARKER).exists()), ("state", True)):
+            if paths[name].exists():
+                remove = args.purge and owned
+                say("ACTION" if remove else "OK", f"{'Remove' if remove else 'Retain'}: {paths[name]}")
+        changes = None
         if args.purge and "source" in data["created"] and paths["source"].exists():
             bound(paths["source"], data["installation_id"], paths["source"])
-            say("WARN", f"Source changes (including ignored additions): {source_changes(paths['source'])}")
+            changes = source_changes(paths["source"])
+            say("WARN", f"Source changes (including ignored additions): {changes}")
             guard_source_purge(paths["source"])
         if args.purge:
             for name, allowed in (("maintenance", {MARKER, "open_law_lens_maintenance.py"}),
@@ -944,7 +949,8 @@ def uninstall(args) -> int:
         say("OK", "Pi, Node, supporting packages, credentials and sessions are retained")
         if args.dry_run:
             return 0
-        approve("Apply the normal removal preview? Source and settings still retained")
+        approve("Uninstall Open Law Lens and delete the listed files, including any listed checkout changes?"
+                if args.purge else "Remove Open Law Lens and retain its checkout and settings?", "")
         for key, path in files.items():
             if key != "engine":
                 path.unlink(missing_ok=True)
@@ -952,20 +958,17 @@ def uninstall(args) -> int:
             remove_tree(paths[name])
         data["phase"] = "uninstalled"; atomic_json(state / "receipt.json", data)
         refresh_caches(paths)
-        # Source, settings, and maintenance have independent, path-specific consent.
         if args.purge:
             if "source" in data["created"] and paths["source"].exists():
                 bound(paths["source"], data["installation_id"], paths["source"])
-                changes = source_changes(paths["source"])
-                say("WARN", f"Source changes (including ignored additions): {changes}")
-                approve("Delete installer-created Git checkout, including ALL listed changes?", str(paths["source"]))
+                if source_changes(paths["source"]) != changes:
+                    raise MaintenanceError("Checkout changed since the preview; source retained. Rerun uninstall.")
                 guard_source_purge(paths["source"])
                 remove_tree(paths["source"])
             if paths["config"].exists():
                 say("OK", "Settings retained; installer does not own them")
             if args.cleanup_packages:
                 Packages(data["package_family"]).cleanup(data.get("introduced_packages", []))
-            approve("Delete maintenance utilities, receipt and private logs?", str(paths["state"]))
             if (paths["maintenance"] / MARKER).exists():
                 bound(paths["maintenance"], data["installation_id"], paths["source"])
                 remove_tree(paths["maintenance"])

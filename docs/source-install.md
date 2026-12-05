@@ -292,7 +292,7 @@ UvEnvironments; no maintained desktop/XREMAP contract is changed.
 
 ## Removal
 
-For a fresh reinstall, use `open-law-lens-uninstall --purge` and complete its confirmations. If an earlier uninstall already removed that command, finish with the retained engine:
+For a fresh reinstall, use `open-law-lens-uninstall --purge` and press **Enter** once after the preview (or **Ctrl+C** to cancel). If an earlier uninstall already removed that command, finish with the retained engine:
 
 ```sh
 /usr/bin/python3 -I "${XDG_DATA_HOME:-$HOME/.local/share}/open-law-lens/installer/open_law_lens_maintenance.py" uninstall --purge
@@ -309,14 +309,14 @@ Close the application and embedded sessions:
 "$HOME/.local/bin/open-law-lens-uninstall" --purge
 ```
 
-Normal removal requires `yes` and deletes only receipt-owned environment, private
+Normal removal requires one Enter confirmation and deletes only receipt-owned environment, private
 Python/tools, commands, desktop/icons and disposable installer cache. Source,
 settings, library/research/answers/highlights, research sets, prior-brief indexes,
 agent sessions, external legal documents and Pi remain. Maintenance is retained
 for later purge; it can also be invoked directly with `/usr/bin/python3 -I`.
 
-Purge separately requires **exact path** consent for eligible installer-created
-source and maintenance records. It reports source edits, ignored files, local
+Purge includes eligible installer-created source and maintenance records in the
+same Enter confirmation. No paths need to be typed. It reports source edits, ignored files, local
 branches and commits not represented by remote refs. Recognized runtime/research
 or legal-document content blocks source purge. Pre-existing/unowned or modified
 installed files block deletion. This installer does not seed/own settings, so
