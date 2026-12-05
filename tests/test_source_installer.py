@@ -327,14 +327,14 @@ class LifecycleTests(InstallerSandbox):
         while not record.exists() and time.monotonic() < deadline: time.sleep(0.02)
         self.assertEqual(json.loads(record.read_text()), [str(self.paths['command']), 'app'])
 
-    def test_desktop_phase_launch_check_is_allowed_but_earlier_phases_block(self):
+    def test_only_complete_phase_allows_public_launch_check(self):
         self.fixture_install(); self.install_quietly()
         args = argparse.Namespace(operation='check', project=str(self.paths['source']), arguments=[])
         data = self.receipt()
-        for phase in ('native', 'source', 'environment', 'uninstalled'):
+        for phase in ('native', 'source', 'environment', 'desktop', 'uninstalled'):
             data['phase'] = phase; m.atomic_json(self.paths['state'] / 'receipt.json', data)
             with self.subTest(phase=phase), self.assertRaises(m.MaintenanceError): m.run_environment(args)
-        data['phase'] = 'desktop'; m.atomic_json(self.paths['state'] / 'receipt.json', data)
+        data['phase'] = 'complete'; m.atomic_json(self.paths['state'] / 'receipt.json', data)
         with contextlib.redirect_stdout(io.StringIO()): self.assertEqual(m.run_environment(args), 0)
 
     def test_env_run_direct_no_provision_and_overrides_preserved(self):

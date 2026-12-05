@@ -124,6 +124,53 @@ Managed Python 3.13 and `uv sync --locked` explicitly provision an editable proj
 outside source. No checkout `.venv`, system pip, sudo npm, launch-time install,
 Git update, lock rewrite or Python download occurs during ordinary launch.
 
+## Update the public installation
+
+In **Settings → App updates**, choose **Update**. Checking does not close the
+app or save your drafts. When offered, **Update and restart** prepares the
+approved commit before closing. Finish any active work first. A session-only fact-pattern selection is not restored on restart.
+
+If you installed before this button existed, close the app and its children,
+then run the public bootstrap with `--update`:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/jessemcg/open-law-lens/main/scripts/install-bootstrap.sh | bash -s -- --update
+```
+
+This verifies the original receipt and uses its checkout location, including
+custom source directories and XDG roots. Use the same account and XDG paths as
+at installation. It does not run normal install, sudo, Pi setup, or browser
+setup. `--resume` and `--repair` do not update source.
+
+The installer accepts only clean fast-forwards on its own branch following
+public `main`. Pins, forks, local commits, staged/unstaged edits, ordinary
+untracked files, or modified installed launch/maintenance files stop it. It
+leaves noncolliding ignored files alone and refuses an incoming path that
+would overwrite one (including historical checkout settings). Preserve your
+work and update manually if you are maintaining a custom checkout. An update
+never stashes, resets, cleans, or changes your branch.
+
+Changed locked dependencies are built and tested in a separate environment
+first, then synced offline at the original environment path. If preparation
+fails, the app stays open. Correct missing build prerequisites or incompatible
+`uv` and try again. If the launcher reports an interrupted update, retry **only**
+with `--resume-update`, either through the same public bootstrap:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/jessemcg/open-law-lens/main/scripts/install-bootstrap.sh | bash -s -- --resume-update
+```
+
+or, without downloading a new maintenance engine:
+
+```bash
+/usr/bin/python3 -I "${XDG_DATA_HOME:-$HOME/.local/share}/open-law-lens/installer/open_law_lens_maintenance.py" resume-update
+```
+
+The journal binds recovery to the approved revision and recognized on-disk
+state. It is not a rollback. If it reports unexpected edits, leave the files
+in place and inspect them before continuing. Ordinary launch, repair, and
+uninstall do not clear a pending update. Once resumed, reopen the app normally.
+
 ## Resume and repair
 
 ```bash

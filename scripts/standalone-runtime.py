@@ -39,6 +39,8 @@ def main() -> int:
             raise ValueError("Core GTK/Libadwaita APIs are unavailable")
         if not all((source / name).is_file() and (source / name).stat().st_size for name in RESOURCES):
             raise ValueError("Incomplete source resources")
+        if sys.argv[1:] == ["--validate"]:
+            return 0
         if sys.argv[1:] == ["--record"]:
             os.umask(0o077)
             temporary = receipt.with_name(f".{receipt.name}.{uuid.uuid4().hex}.tmp")

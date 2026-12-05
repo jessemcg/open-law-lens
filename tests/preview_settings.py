@@ -241,7 +241,9 @@ def activate(application):
                 category_list = rows[0].get_parent()
                 assert category_list.has_css_class('boxed-list')
                 assert all(row.get_parent() is category_list for row in rows)
-                assert category_list.get_row_at_index(4) is None
+                assert category_list.get_row_at_index(4) is settings._app_update.row
+                assert not settings._app_update.button.get_sensitive()
+                assert category_list.get_row_at_index(5) is None
                 agent = settings.settings_categories['Agent Model']
                 assert agent.get_subtitle() == 'One model and thinking effort for all Agent tasks'
                 combos = [w for w in walk(agent) if isinstance(w, ui.Adw.ComboRow)]

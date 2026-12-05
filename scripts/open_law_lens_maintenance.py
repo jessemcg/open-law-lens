@@ -15,9 +15,13 @@ import json
 import os
 import platform
 import re
+import select
 import shlex
 import shutil
+import signal
+import socket
 import stat
+import struct
 import subprocess
 import sys
 import tempfile
@@ -389,7 +393,7 @@ def lock(state: Path, *, shared: bool = False):
             fcntl.flock(fd, (fcntl.LOCK_SH if shared else fcntl.LOCK_EX) | fcntl.LOCK_NB)
         except BlockingIOError as exc:
             raise MaintenanceError("Another Open Law Lens maintenance operation is running") from exc
-        yield
+        yield fd
     finally:
         os.close(fd)
 
@@ -462,7 +466,8 @@ def verify_environment(paths: dict[str, Path], installation: str | None = None) 
         "import sys; assert sys.version_info[:2] == (3,13); assert sys.prefix != sys.base_prefix"], capture=True, announce=False)
     if result.returncode:
         raise MaintenanceError("Invalid interpreter binding")
-    execute([str(python), "-B", str(source / "scripts/standalone-runtime.py"), "--check"],
+    execute([str(python), "-B", "-X", f"pycache_prefix={paths['cache'] / 'public-pycache'}",
+             str(source / "scripts/standalone-runtime.py"), "--check"],
             env=desktop_environment(paths, {}), capture=True, announce=False)
     return contract
 
@@ -779,33 +784,44 @@ def desktop_environment(paths: dict[str, Path], data: dict) -> dict[str, str]:
     return env
 
 
-def integration(paths: dict[str, Path], data: dict, save) -> None:
-    source = paths["source"]; templates = source / "scripts/desktop"
+def integration_files(paths, data, payload):
+    source = paths["source"]; templates = payload / "scripts/desktop"
+    result = {}
     values = {"ENGINE": shell_value(paths["maintenance"] / "open_law_lens_maintenance.py"),
               "ENVIRONMENT": shell_value(paths["environment"]), "SOURCE": shell_value(source),
               "PI_AGENT_DIR": shell_value(data.get("pi_agent_dir", str(Path.home() / ".pi/agent"))),
               "COMMAND_EXEC": desktop_value(paths["command"]), "ICON": str(paths["svg"]).replace("\\", "\\\\")}
     for key, name, mode in (("command", "open-law-lens.sh.in", 0o755), ("uninstall_command", "open-law-lens-uninstall.sh.in", 0o755),
                             ("desktop", "../open-law-lens.desktop.in", 0o644)):
-        owned_file(key, paths[key], render((templates / name).read_text(), values), data, save, mode)
+        result[key] = (render((templates / name).read_text(), values), mode)
     for key, asset in (("svg", "open-law-lens-icon.svg"), ("symbolic", "open-law-lens-icon-symbolic.svg"), ("png", "open-law-lens-icon.png")):
-        owned_file(key, paths[key], (source / asset).read_bytes(), data, save)
+        result[key] = ((payload / asset).read_bytes(), 0o644)
+    return result
+
+
+def integration(paths: dict[str, Path], data: dict, save) -> None:
+    for key, (content, mode) in integration_files(paths, data, paths["source"]).items():
+        owned_file(key, paths[key], content, data, save, mode)
     execute(["desktop-file-validate", str(paths["desktop"])])
     refresh_caches(paths)
 
 
-def refresh_caches(paths: dict[str, Path]) -> None:
+def refresh_caches(paths: dict[str, Path], *, quiet=False) -> None:
     for command in (["update-desktop-database", str(paths["desktop"].parent)],
                     ["gtk-update-icon-cache", "--force", "--ignore-theme-index", str(paths["svg"].parents[2])]):
         if shutil.which(command[0]):
-            execute(command, check=False)
+            if quiet:
+                with contextlib.suppress(OSError, subprocess.TimeoutExpired):
+                    subprocess.run(command, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=15)
+            else:
+                execute(command, check=False)
 
 
 def active_processes(paths: dict[str, Path]) -> list[int]:
     active = []
     for directory in Path("/proc").glob("[0-9]*"):
         pid = int(directory.name)
-        if pid in {os.getpid(), os.getppid()}:
+        if pid == os.getpid():
             continue
         try:
             if directory.stat().st_uid != os.getuid():
@@ -868,6 +884,7 @@ def uninstall(args) -> int:
     if not (state / "receipt.json").exists():
         raise MaintenanceError("No Open Law Lens receipt; nothing removed")
     with lock(state):
+        pending_update(state)
         receipt = state / "receipt.json"
         data = private_json(receipt); paths = receipt_paths(data)
         running = active_processes(paths)
@@ -1120,6 +1137,7 @@ def install(args) -> int:
     for name, path in paths.items():
         print(f"  {name}: {path}")
     print("  Optional Scholar recovery uses the general Pi Linux Computer Use package; no Lens binary is installed.")
+    pending_update(paths["state"])
     if args.dry_run:
         if receipt.exists():
             data = private_json(receipt); validate_receipt(data, paths)
@@ -1131,6 +1149,7 @@ def install(args) -> int:
     if not receipt.exists():
         fresh_destinations(paths)
     with lock(paths["state"]):
+        pending_update(paths["state"])
         if receipt.exists():
             data = private_json(receipt); validate_receipt(data, paths)
             if not (args.resume or args.repair):
@@ -1240,7 +1259,8 @@ def install(args) -> int:
             stage("desktop"); integration(paths, data, save)
             say("CHECK", "8/8 Final Open Law Lens checks (no Pi or AI account required)")
             verify_environment(paths, data["installation_id"])
-            execute([str(paths["command"]), "--help"], env=env, capture=True)
+            execute(["/bin/sh", "-n", str(paths["command"])], env=env, capture=True)
+            execute([str(paths["environment"] / "bin/open-law-lens"), "--help"], env=env, capture=True)
             data.setdefault("optional_setup", {}).setdefault("browser_recovery", "skipped")
             stage("complete")
             say("OK", INSTALL_SUCCESS)
@@ -1262,48 +1282,36 @@ def install(args) -> int:
 
 
 def run_environment(args) -> int:
-    state = Path(os.environ.get("XDG_STATE_HOME", str(Path.home() / ".local/state"))) / "open-law-lens/installer"
-    data = private_json(state / "receipt.json"); paths = receipt_paths(data)
+    state = update_state()
+    pending_update(state)
     if args.operation == "sync" and "--dev" in args.arguments:
         args.dev = True
         args.arguments.remove("--dev")
-    if args.project and safe_path(Path(args.project)) != paths["source"]:
-        raise MaintenanceError("Helper checkout differs from receipt-bound source")
-    # The installed launcher is itself exercised during final desktop checks.
-    # Earlier phases/removal cannot execute; desktop still requires full runtime validation.
-    if data["phase"] not in {"desktop", "complete"}:
-        raise MaintenanceError("Installation is incomplete or removed; use install --resume first")
-    if args.operation == "sync":
-        with lock(state):
-            receipt = state / "receipt.json"
-            data = private_json(receipt); paths = receipt_paths(data)
-            if data["phase"] not in {"desktop", "complete"} or (args.project and safe_path(Path(args.project)) != paths["source"]):
-                raise MaintenanceError("Installation changed; no environment synchronization performed")
-            save = lambda: atomic_json(receipt, data)
-            if data.get("computer_use_journal") and active_processes(paths):
-                raise MaintenanceError("Close Open Law Lens before reconciling the Computer Use bundle")
-            reconcile_bundle(paths, data, save)
-            synchronize(paths, data, save, dev=args.dev)
-        return 0
-    if args.operation == "check":
-        verify_environment(paths, data["installation_id"])
-        say("OK", "Environment bound, dependency contract current; no provisioning")
-        return 0
-    # The installer itself validates the public launcher with --help during
-    # the desktop stage. Normal launch cannot race an exclusive switch.
-    if data["phase"] == "desktop" and args.arguments == ["open-law-lens", "--help"]:
-        return exec_environment(args, paths, data)
-    with lock(state, shared=True):
-        data = private_json(state / "receipt.json"); paths = receipt_paths(data)
-        if data["phase"] != "complete" or data.get("computer_use_journal"):
-            raise MaintenanceError("Finish pending installation or Computer Use maintenance before launching")
+    with lock(state, shared=args.operation != "sync") as lease:
+        pending_update(state)
+        receipt = state / "receipt.json"
+        data = private_json(receipt); paths = receipt_paths(data)
         if args.project and safe_path(Path(args.project)) != paths["source"]:
             raise MaintenanceError("Helper checkout differs from receipt-bound source")
-        return exec_environment(args, paths, data)
+        if data["phase"] != "complete":
+            raise MaintenanceError("Installation is incomplete or removed; use install --resume first")
+        if data.get("computer_use_journal"):
+            if args.operation != "sync" or active_processes(paths):
+                raise MaintenanceError("Finish pending Computer Use maintenance before launching")
+            reconcile_bundle(paths, data, lambda: atomic_json(receipt, data))
+        if args.operation == "sync":
+            if active_processes(paths):
+                raise MaintenanceError("Close the app and child processes before syncing")
+            synchronize(paths, data, lambda: atomic_json(receipt, data), dev=args.dev)
+            return 0
+        verify_environment(paths, data["installation_id"])
+        if args.operation == "check":
+            say("OK", "Environment bound, dependency contract current; no provisioning")
+            return 0
+        return exec_environment(args, paths, data, lease)
 
 
-def exec_environment(args, paths, data) -> int:
-    verify_environment(paths, data["installation_id"])
+def exec_environment(args, paths, data, lease) -> int:
     command = list(args.arguments)
     if command and command[0] == "--":
         command.pop(0)
@@ -1321,8 +1329,664 @@ def exec_environment(args, paths, data) -> int:
                UV_NO_SYNC="1", UV_PYTHON_DOWNLOADS="never", UV_OFFLINE="1")
     os.umask(0o077)
     os.chdir(paths["source"])
+    env["OPEN_LAW_LENS_PUBLIC_LEASE"] = str(paths["state"] / "maintenance.lock")
+    # Avoid timestamp-based bytecode from the pre-update checkout or runtime.
+    env.update(PYTHONDONTWRITEBYTECODE="1", PYTHONPYCACHEPREFIX=str(paths["cache"] / "public-pycache"))
+    os.set_inheritable(lease, True)
     os.execve(executable, [str(executable), *command[1:]], env)
     return 0
+
+
+# Public editable updates. This section uses only the system Python standard
+# library; the downloaded bootstrap and installed engine are standalone files.
+UPDATE_BRANCH = "open-law-lens-install"
+UPDATE_ENGINE = "open_law_lens_maintenance.py"
+UPDATE_FILES = frozenset({"command", "uninstall_command", "desktop", "svg", "symbolic", "png", "engine"})
+UPDATE_REF = "refs/heads/main"
+UPDATE_JOURNAL = "update.json"
+UPDATE_ERRORS = (MaintenanceError, OSError, ValueError, TypeError, KeyError, subprocess.SubprocessError)
+
+
+def update_state() -> Path:
+    return safe_path(Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local/state") / "open-law-lens/installer")
+
+
+def pending_update(state: Path) -> None:
+    journal = state / UPDATE_JOURNAL
+    if journal.exists() or journal.is_symlink():
+        raise MaintenanceError("An update was interrupted. Close the app and run --resume-update from the installer.")
+
+
+def update_hash(path: Path, *, executable: bool = False) -> str:
+    safe_path(path)
+    info = path.lstat()
+    if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_uid != os.getuid()
+            or info.st_mode & 0o022 or (executable and not info.st_mode & 0o100)):
+        raise MaintenanceError("An installer-owned file was replaced or has unsafe permissions.")
+    return digest(path)
+
+
+def update_owned(paths, key):
+    target = paths["maintenance"] / UPDATE_ENGINE if key == "engine" else paths[key]
+    return update_hash(target, executable=key in {"engine", "command", "uninstall_command"})
+
+
+def update_receipt():
+    data = private_json(update_state() / "receipt.json")
+    paths = receipt_paths(data)
+    if data["phase"] != "complete" or not UPDATE_FILES <= data["files"].keys():
+        raise MaintenanceError("The public installation is incomplete. Finish installation before updating.")
+    if data.get("computer_use_journal"):
+        raise MaintenanceError("Finish pending Computer Use maintenance before updating.")
+    if data.get("source_ref") != "main":
+        raise MaintenanceError("This installation is pinned, not following official main.")
+    if not re.fullmatch(r"[0-9a-f]{40}", data.get("source_revision", "")):
+        raise MaintenanceError("The installation has no valid recorded revision.")
+    for key in ("source", "environment", "python", "cache", "tools", "maintenance"):
+        if key not in data["created"]:
+            raise MaintenanceError("The receipt does not own the complete installation.")
+        bound(paths[key], data["installation_id"], paths["source"])
+    if paths["source"] in (paths["environment"], paths["state"]):
+        raise MaintenanceError("The installation paths are not independent.")
+    return paths, data
+
+
+def update_binding(paths, args):
+    if args.project is not None:
+        if Path(args.project) != paths["source"] or Path(args.prefix or "") != paths["environment"]:
+            raise MaintenanceError("The running app does not belong to the public installation.")
+        if Path(__file__).resolve() != paths["maintenance"] / UPDATE_ENGINE:
+            raise MaintenanceError("Run the installed maintenance engine.")
+
+
+def update_git(cwd, *argv, limit=4 * 1024 * 1024, timeout=20, transport="file", code=0, lease=None,
+               message="Git could not verify this checkout. No source changes were accepted."):
+    # Ignore caller, user and system Git settings. Worktree-local settings are
+    # independently allowlisted before running commands in the live checkout.
+    env = {"PATH": "/usr/bin:/bin", "LC_ALL": "C", "HOME": str(cwd),
+           "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull,
+           "GIT_TERMINAL_PROMPT": "0", "GIT_ASKPASS": "/bin/false", "GIT_OPTIONAL_LOCKS": "0", "GIT_NO_REPLACE_OBJECTS": "1", "GIT_ATTR_NOSYSTEM": "1",
+           "GIT_CEILING_DIRECTORIES": str(cwd.parent)}
+    command = ["/usr/bin/git", "-c", "core.hooksPath=/dev/null", "-c", "credential.helper=",
+               "-c", "http.followRedirects=false", "-c", "core.attributesFile=/dev/null", "-c", "protocol.allow=never", "-c",
+               f"protocol.{transport}.allow=always", *argv]
+    deadline = time.monotonic() + timeout
+    with subprocess.Popen(command, cwd=cwd, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                          stderr=subprocess.DEVNULL, start_new_session=True,
+                          pass_fds=() if lease is None else (lease,)) as process:
+        result = bytearray()
+        try:
+            while True:
+                left = deadline - time.monotonic()
+                if left <= 0 or not select.select([process.stdout], [], [], left)[0]:
+                    raise MaintenanceError(message)
+                chunk = os.read(process.stdout.fileno(), 65536)
+                if not chunk:
+                    break
+                result.extend(chunk)
+                if len(result) > limit:
+                    raise MaintenanceError(message)
+            if process.wait(timeout=max(0, deadline - time.monotonic())) != code:
+                raise MaintenanceError(message)
+        except subprocess.TimeoutExpired:
+            raise MaintenanceError(message) from None
+        finally:
+            if process.poll() is None:
+                with contextlib.suppress(ProcessLookupError):
+                    os.killpg(process.pid, signal.SIGKILL)
+    return bytes(result)
+
+
+def update_checkout(source: Path, revisions, *, stage=False):
+    gitdir = source / ".git"
+    if gitdir.is_symlink() or not gitdir.is_dir():
+        raise MaintenanceError("This is not the installer’s Git checkout.")
+    for name in ("MERGE_HEAD", "REBASE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "BISECT_START", "rebase-merge",
+                 "rebase-apply", "sequencer", "index.lock", "commondir", "config.worktree", "shallow",
+                 "objects/info/alternates", "info/grafts", "info/attributes"):
+        if os.path.lexists(gitdir / name):
+            raise MaintenanceError("Finish the Git operation or remove unsupported checkout customization before updating.")
+    for name in ("objects", "objects/pack", "refs", "refs/heads", "refs/remotes"):
+        safe_path(gitdir / name)
+    for name in ("HEAD", "index", "config"):
+        update_hash(gitdir / name)
+    fields = update_git(source, "config", "--local", "--no-includes", "--null", "--list", limit=16384)
+    allowed = re.compile(rb"(?:core\.(?:repositoryformatversion|filemode|bare|logallrefupdates)|"
+                         rb"remote\.origin\.(?:url|fetch)|branch\.[^.]+\.(?:remote|merge)|user\.(?:name|email))\Z")
+    settings = {}
+    for item in fields.rstrip(b"\0").split(b"\0"):
+        key, sep, value = item.partition(b"\n")
+        if not sep or not allowed.fullmatch(key) or key in settings:
+            raise MaintenanceError("Custom Git configuration prevents a safe automatic update.")
+        settings[key] = value
+    if settings.get(b"core.filemode") != b"true" or settings.get(b"core.bare") != b"false":
+        raise MaintenanceError("The checkout’s Git settings are not compatible with automatic updates.")
+    if stage and any(not key.startswith(b"core.") for key in settings):
+        raise MaintenanceError("The staged checkout was customized.")
+    if not stage:
+        origin = settings.get(b"remote.origin.url")
+        if origin not in {REPOSITORY.encode(), (REPOSITORY.rstrip("/") + ".git").encode()}:
+            raise MaintenanceError("The checkout does not use the official origin.")
+        if update_git(source, "symbolic-ref", "-q", "HEAD", message="Restore the installer branch before updating.").strip() != f"refs/heads/{UPDATE_BRANCH}".encode():
+            raise MaintenanceError("Switch back to the installer branch before updating.")
+    head = update_git(source, "rev-parse", "HEAD", limit=128).decode("ascii").strip()
+    if head not in revisions:
+        raise MaintenanceError("The checkout is not at the recorded revision (local commits or an unexpected Git change).")
+    if any(not entry.startswith(b"H ") for entry in update_git(source, "ls-files", "-v", "-z").split(b"\0") if entry):
+        raise MaintenanceError("Git index flags prevent a reliable cleanliness check.")
+    dirty = update_git(source, "status", "--porcelain=v1", "-z", "--untracked-files=normal", "--ignore-submodules=none")
+    allowed_dirty = {b"", b"?? " + os.fsencode(MARKER)} if not stage else {b""}
+    if set(dirty.split(b"\0")) - allowed_dirty:
+        raise MaintenanceError("The checkout has staged, edited, or untracked files. Keep them and update manually.")
+    return head
+
+
+def update_tip(neutral: Path) -> str:
+    result = update_git(neutral, "ls-remote", "--exit-code", "--refs", REPOSITORY, UPDATE_REF,
+                        transport="https" if REPOSITORY.startswith("https://") else "file", limit=256,
+                        message="Couldn’t check GitHub. Check your connection and try again.")
+    tip, _, ref = result.partition(b"\t")
+    if not re.fullmatch(rb"[0-9a-f]{40}", tip) or ref != UPDATE_REF.encode() + b"\n":
+        raise MaintenanceError("GitHub did not return official main.")
+    return tip.decode("ascii")
+
+
+def update_tree(candidate, revision):
+    entries = {}
+    for entry in update_git(candidate, "ls-tree", "-r", "-z", revision).split(b"\0"):
+        if not entry:
+            continue
+        metadata, name = entry.split(b"\t", 1)
+        entries[os.fsdecode(name)] = metadata.split(b" ", 1)[0]
+    return entries
+
+
+def update_collisions(source, candidate, base, target):
+    before, after = (update_tree(candidate, revision) for revision in (base, target))
+    if any(MARKER in Path(name).parts or ".venv" in Path(name).parts or mode not in {b"100644", b"100755"}
+           for name, mode in after.items()):
+        raise MaintenanceError("The incoming revision contains unsupported links, modules, or installer paths.")
+    for name in after.keys() - before.keys():
+        parts = Path(name).parts
+        for i in range(1, len(parts) + 1):
+            relative = Path(*parts[:i]); live = source / relative
+            if relative.as_posix() in before:
+                break  # A tracked file being replaced; cleanliness was already checked.
+            try:
+                kind = live.lstat().st_mode
+            except FileNotFoundError:
+                break
+            if i == len(parts) or not stat.S_ISDIR(kind):
+                raise MaintenanceError("Incoming source would overwrite a local or ignored path. Preserve it and update manually.")
+
+
+def update_candidate(work, paths, base, target):
+    candidate = work / "source"
+    candidate.mkdir(mode=0o700)
+    update_git(candidate, "init", "--quiet", "--template=")
+    update_git(candidate, "fetch", "--quiet", "--no-tags", "--no-auto-maintenance", REPOSITORY,
+               UPDATE_REF, timeout=100, transport="https" if REPOSITORY.startswith("https://") else "file",
+               message="Couldn’t download official main. Check your connection and try again.")
+    if update_git(candidate, "rev-parse", "FETCH_HEAD", limit=128).strip() != target.encode():
+        raise MaintenanceError("Official main changed while checking. Check again before updating.")
+    update_git(candidate, "merge-base", "--is-ancestor", base, target,
+               message="Official main is not a fast-forward from the installed revision.")
+    update_collisions(paths["source"], candidate, base, target)
+    update_git(candidate, "checkout", "--quiet", "--detach", target)
+    if not all((candidate / name).is_file() for name in ("pyproject.toml", "uv.lock", f"scripts/{UPDATE_ENGINE}")):
+        raise MaintenanceError("The candidate is missing installer or dependency files.")
+    return candidate
+
+
+def update_old(paths, data):
+    base = data["source_revision"]
+    for key in UPDATE_FILES:
+        if update_owned(paths, key) != data["files"][key]:
+            raise MaintenanceError(f"The installed {key.replace('_', ' ')} was modified. No update was applied.")
+    update_checkout(paths["source"], {base})
+    contract = verify_environment(paths, data["installation_id"])
+    if (contract.get("source") != str(paths["source"]) or contract.get("schema") != 1
+            or not isinstance(contract.get("dev"), bool)
+            or data.get("dependency_fingerprint") != contract["fingerprint"]):
+        raise MaintenanceError("The installed dependency contract changed. No update was applied.")
+    return contract
+
+
+def update_probe(command, *, cwd, env, timeout=30, message, lease=None):
+    try:
+        subprocess.run([str(arg) for arg in command], cwd=cwd, env=env, check=True, timeout=timeout,
+                       stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                       pass_fds=() if lease is None else (lease,))
+    except (OSError, subprocess.SubprocessError):
+        raise MaintenanceError(message) from None
+
+
+def update_uv(paths):
+    for name in (paths["tools"] / "uv", shutil.which("uv"), Path.home() / ".local/bin/uv"):
+        if not name or not os.access(name, os.X_OK):
+            continue
+        uv = Path(name).resolve()
+        try:
+            result = subprocess.run([str(uv), "--version"], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                    stderr=subprocess.DEVNULL, timeout=5, check=True)
+        except (OSError, subprocess.SubprocessError):
+            continue
+        match = re.match(rb"uv (\d+)\.(\d+)\.(\d+)\b", result.stdout)
+        if match and tuple(map(int, match.groups())) >= (0, 11, 8):
+            return uv
+    raise MaintenanceError("A compatible uv (0.11.8 or newer) is required. Install it explicitly and check again.")
+
+
+def update_interpreter(paths):
+    original = (paths["environment"] / "bin/python").resolve(strict=True)
+    if paths["python"] not in original.parents:
+        raise MaintenanceError("The bound managed Python was changed. Repair it before retrying.")
+    return original
+
+
+def update_sync(paths, source, environment, dev, *, offline, interpreter=None, lease=None):
+    original = update_interpreter(paths) if interpreter is None else safe_path(Path(interpreter))
+    if paths["python"] not in original.parents or not os.access(original, os.X_OK):
+        raise MaintenanceError("The bound managed Python was changed. Repair it before retrying.")
+    uv = update_uv(paths)
+    env = {"PATH": "/usr/bin:/bin", "HOME": str(source.parent), "LANG": "C.UTF-8",
+           "UV_PROJECT_ENVIRONMENT": str(environment), "UV_CACHE_DIR": str(paths["cache"] / "uv"),
+           "UV_PYTHON_INSTALL_DIR": str(paths["python"]), "UV_PYTHON_DOWNLOADS": "never"}
+    command = [uv, "--no-config", "sync", "--project", source, "--python", original, "--managed-python",
+               "--locked", "--no-default-groups"]
+    if dev:
+        command += ["--group", "dev"]
+    if offline:
+        command += ["--offline"]
+        env["HOME"] = str(paths["state"])
+    update_probe(command, cwd=source, env=env, timeout=900, lease=lease,
+                 message="Locked dependency sync failed. Check uv, disk space and the documented native build prerequisites.")
+
+
+def update_smoke(source, python, workspace, *, staged=False):
+    # Do not inherit app paths, credentials, display or session bus. -B avoids
+    # touching the live checkout during a check. Import the candidate explicitly
+    # when reusing the existing editable runtime.
+    home = workspace / "smoke-home"
+    home.mkdir(mode=0o700, exist_ok=True)
+    env = {"HOME": str(home), "PATH": "/usr/bin:/bin", "LANG": "C.UTF-8",
+           **{f"XDG_{kind}_HOME": str(home / kind.lower()) for kind in ("CONFIG", "CACHE", "DATA", "STATE")}}
+    no_cache = [python, "-B", "-X", f"pycache_prefix={workspace / 'smoke-bytecode'}"]
+    update_probe([*no_cache, "-c", "import runpy; runpy.run_path('scripts/standalone-runtime.py', run_name='__main__')",
+                  "--validate" if staged else "--check"], cwd=source, env=env,
+                 message="The candidate’s GTK/runtime check failed. Check the documented native prerequisites.")
+    update_probe([*no_cache, *([] if staged else ["-I"]), "-c", "from open_law_lens import __file__ as package; "
+                  "from pathlib import Path; assert Path(package).resolve().parent.parent == Path.cwd()"],
+                 cwd=source, env=env, message="The runtime does not select the prepared source.")
+    command = ([*no_cache, "-c", "from open_law_lens.cli import main; raise SystemExit(main())"] if staged
+               else [*no_cache, python.with_name("open-law-lens")])
+    update_probe([*command, "--help"], cwd=source, env=env, message="The app command failed its --help smoke test.")
+
+
+def update_prepare(paths, data, work, base, target):
+    contract = update_old(paths, data)
+    if data["source_revision"] != base or not re.fullmatch(r"[0-9a-f]{40}", target) or base == target:
+        raise MaintenanceError("The approved update no longer matches the installation. Check again.")
+    candidate = update_candidate(work, paths, base, target)
+    new_fingerprint = fingerprint(candidate)
+    changed = new_fingerprint != contract["fingerprint"]
+    runtime = work / "environment" if changed else paths["environment"]
+    interpreter = str(update_interpreter(paths)) if changed else None
+    if changed:
+        update_sync(paths, candidate, runtime, contract["dev"], offline=False, interpreter=interpreter)
+    update_smoke(candidate, runtime / "bin/python", work, staged=True)
+    payload = update_payload(paths, data, candidate)
+    desktop = work / "candidate.desktop"
+    desktop.write_bytes(payload["desktop"][0])
+    launcher = work / "candidate.sh"
+    launcher.write_bytes(payload["command"][0])
+    update_probe(["/bin/sh", "-n", launcher], cwd=work, env={"PATH": "/usr/bin:/bin"},
+                 message="The candidate launcher is not valid.")
+    update_probe(["/usr/bin/desktop-file-validate", desktop], cwd=work, env={"PATH": "/usr/bin:/bin"},
+                 message="The candidate’s desktop entry is not valid.")
+    return runtime, {"schema": 1, "installation_id": data["installation_id"], "base": base, "target": target,
+                     "old_fingerprint": contract["fingerprint"], "fingerprint": new_fingerprint, "dev": contract["dev"],
+                     "managed_python": interpreter,
+                     "old_files": {key: data["files"][key] for key in UPDATE_FILES}, "phase": "prepared",
+                     "files": {key: hashlib.sha256(value[0]).hexdigest() for key, value in payload.items()},
+                     "work": work.name}
+
+
+def update_payload(paths, data, candidate):
+    files = integration_files(paths, data, candidate)
+    files["engine"] = ((candidate / "scripts" / UPDATE_ENGINE).read_bytes(), 0o755)
+    return files
+
+
+def update_publish(target, content, mode):
+    safe_path(target)
+    fd, name = tempfile.mkstemp(dir=target.parent, prefix=".update-")
+    try:
+        with os.fdopen(fd, "wb") as stream:
+            stream.write(content); stream.flush(); os.fchmod(stream.fileno(), mode); os.fsync(stream.fileno())
+        os.replace(name, target)
+        update_fsync(target.parent)
+    finally:
+        Path(name).unlink(missing_ok=True)
+
+
+def update_fsync(path):
+    fd = os.open(path, os.O_DIRECTORY | os.O_RDONLY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def update_journal(paths, plan, phase):
+    plan["phase"] = phase
+    atomic_json(paths["state"] / UPDATE_JOURNAL, plan)
+    update_fsync(paths["state"])
+
+
+def update_apply(paths, plan, lease, *, presenter_pid=None):
+    pending_update(paths["state"])
+    paths, data = update_receipt()
+    if any(pid != presenter_pid for pid in active_processes(paths)):
+        raise MaintenanceError("Close other app instances and their child processes before updating.")
+    contract = update_old(paths, data)
+    if (data["source_revision"] != plan["base"] or data["installation_id"] != plan["installation_id"]
+            or contract["fingerprint"] != plan["old_fingerprint"] or contract["dev"] != plan["dev"]
+            or (plan["managed_python"] is not None and str(update_interpreter(paths)) != plan["managed_python"])
+            or any(data["files"][key] != plan["old_files"][key] for key in UPDATE_FILES)):
+        raise MaintenanceError("The installation changed after preparation. Check again.")
+    update_collisions(paths["source"], paths["state"] / plan["work"] / "source", plan["base"], plan["target"])
+    update_journal(paths, plan, "prepared")
+    update_continue(paths, data, plan, lease, presenter_pid=presenter_pid)
+
+
+def update_continue(paths, data, plan, lease, *, presenter_pid=None):
+    # This function runs only under the exclusive lease. Validate both sides of
+    # each atomic publication so the same journal can resume after a crash.
+    phase = plan["phase"]
+    phases = ("prepared", "engine", "source", "runtime", "integration", "receipt")
+    base, target = plan["base"], plan["target"]
+    if (plan.get("schema") != 1 or phase not in phases or plan["installation_id"] != data["installation_id"]
+            or not re.fullmatch(r"update-[a-z0-9_]+", plan["work"])
+            or not all(re.fullmatch(r"[a-f0-9]{40}", rev) for rev in (base, target)) or base == target
+            or not all(re.fullmatch(r"[a-f0-9]{64}", plan[key]) for key in ("old_fingerprint", "fingerprint"))
+            or not isinstance(plan["dev"], bool) or any(set(plan[key]) != UPDATE_FILES for key in ("old_files", "files"))):
+        raise MaintenanceError("Unrecognized update journal. No recovery changes made.")
+    changed = plan["old_fingerprint"] != plan["fingerprint"]
+    if changed:
+        interpreter = Path(plan["managed_python"])
+        if not interpreter.is_absolute() or paths["python"] not in interpreter.parents:
+            raise MaintenanceError("The update journal does not select the bound managed Python.")
+    work = safe_path(paths["state"] / plan["work"])
+    candidate = safe_path(work / "source")
+    update_checkout(candidate, {target}, stage=True)
+    payload = update_payload(paths, data, candidate)
+    if (fingerprint(candidate) != plan["fingerprint"]
+            or {key: hashlib.sha256(value[0]).hexdigest() for key, value in payload.items()} != plan["files"]):
+        raise MaintenanceError("The prepared update changed; recovery stopped.")
+    index = phases.index(phase)
+    old_meta = data["source_revision"] == base and data["dependency_fingerprint"] == plan["old_fingerprint"]
+    new_meta = data["source_revision"] == target and data["dependency_fingerprint"] == plan["fingerprint"]
+    if not old_meta and not (phase == "receipt" and new_meta):
+        raise MaintenanceError("The installed receipt changed; recovery stopped.")
+    for key in UPDATE_FILES:
+        old, new = (plan[field][key] for field in ("old_files", "files"))
+        if index == 5 or key == "engine" and index >= 2:
+            acceptable = {new}
+        elif index == 4 or key == "engine" and index == 1:
+            acceptable = {old, new}
+        else:
+            acceptable = {old}
+        if update_owned(paths, key) not in acceptable or data["files"][key] != (new if new_meta else old):
+            raise MaintenanceError("An owned file was changed outside this update; recovery stopped.")
+    head = update_checkout(paths["source"], {base, target} if index >= 2 else {base})
+    if (index > 2 and head != target or fingerprint(paths["source"]) !=
+            plan["old_fingerprint" if head == base else "fingerprint"]):
+        raise MaintenanceError("The checkout changed outside this update; recovery stopped.")
+    if any(pid != presenter_pid for pid in active_processes(paths)):
+        raise MaintenanceError("Close other app instances and their child processes before updating.")
+    contract_path = paths["environment"] / "open-law-lens-env.json"
+    contract = private_json(contract_path)
+    expected = {"schema": 1, "source": str(paths["source"]), "dev": plan["dev"]}
+    fingerprints = (("fingerprint",) if index > 3 else ("old_fingerprint", "fingerprint") if index == 3
+                    else ("old_fingerprint",))
+    if contract not in [{**expected, "fingerprint": plan[key]} for key in fingerprints]:
+        raise MaintenanceError("The installed runtime contract changed; recovery stopped.")
+    if index <= 1:
+        # Legacy launchers must see an update-aware engine before any source or
+        # runtime mutation. The bytes are from the exact approved official tip.
+        update_journal(paths, plan, "engine")
+        content, mode = payload["engine"]
+        if update_owned(paths, "engine") != plan["files"]["engine"]:
+            update_publish(paths["maintenance"] / UPDATE_ENGINE, content, mode)
+    if head == base:
+        update_collisions(paths["source"], candidate, base, target)
+        update_journal(paths, plan, "source")
+        update_git(paths["source"], "fetch", "--quiet", "--no-write-fetch-head", "--no-tags",
+                   "--no-auto-maintenance", str(candidate), target, timeout=90, lease=lease)
+        update_git(paths["source"], "-c", "core.fsync=all", "merge", "--ff-only", "--no-overwrite-ignore",
+                   "--no-autostash", target, lease=lease, message="Git refused the fast-forward. Preserve any local files before resuming.")
+        update_checkout(paths["source"], {target})
+    # Record the same verified upstream tip for Git/uninstall. Preserve any
+    # preexisting origin/main that is already past, or not related to, target.
+    remote_ref = "refs/remotes/origin/main"
+    source = paths["source"]
+    try:
+        previous_tip = update_git(source, "show-ref", "--hash", "--verify", remote_ref, limit=128).decode().strip()
+        update_git(source, "merge-base", "--is-ancestor", previous_tip, target)
+    except MaintenanceError:
+        pass
+    else:
+        if previous_tip != target:
+            update_git(source, "update-ref", remote_ref, target, previous_tip, lease=lease)
+    if index <= 3:
+        update_journal(paths, plan, "runtime")
+        if changed:
+            update_sync(paths, paths["source"], paths["environment"], plan["dev"], offline=True,
+                        interpreter=interpreter, lease=lease)
+        if changed:
+            update_probe([paths["environment"] / "bin/python", "-B", "-X", f"pycache_prefix={work / 'smoke-bytecode'}",
+                          paths["source"] / "scripts/standalone-runtime.py",
+                          "--record"], cwd=paths["source"], env=desktop_environment(paths, data), lease=lease,
+                         message="Could not record the updated standalone runtime.")
+        if changed:
+            atomic_json(contract_path, {**expected, "fingerprint": plan["fingerprint"]})
+    verify_environment(paths, data["installation_id"])
+    update_smoke(paths["source"], paths["environment"] / "bin/python", work)
+    if index < 5:
+        update_journal(paths, plan, "integration")
+    for key, (content, mode) in payload.items():
+        if update_owned(paths, key) not in {plan["old_files"][key], plan["files"][key]}:
+            raise MaintenanceError("An owned integration file changed; recovery stopped.")
+        if update_owned(paths, key) != plan["files"][key]:
+            update_publish(paths[key] if key != "engine" else paths["maintenance"] / UPDATE_ENGINE, content, mode)
+    update_probe(["/bin/sh", "-n", paths["command"]], cwd=work, env={"PATH": "/usr/bin:/bin"},
+                 message="The installed launcher did not pass validation.")
+    refresh_caches(paths, quiet=True)
+    update_journal(paths, plan, "receipt")
+    data["files"].update(plan["files"])
+    for key in UPDATE_FILES:
+        data.get("previous_files", {}).pop(key, None)
+    data.update(source_revision=target, dependency_fingerprint=plan["fingerprint"])
+    atomic_json(paths["state"] / "receipt.json", data)
+    update_fsync(paths["state"])
+    (paths["state"] / UPDATE_JOURNAL).unlink()
+    update_fsync(paths["state"])
+
+
+def update_wire(stream, **data):
+    stream.write(json.dumps(data, ensure_ascii=True).encode() + b"\n"); stream.flush()
+
+
+def update_worker(args, paths, data, work, plan, runtime):
+    # The foreground mode is used by the CLI/bootstrap. The detached GTK mode
+    # has a socket from the registering app and refuses to update without commit.
+    if args.socket is None:
+        with lock(paths["state"]) as lease:
+            update_apply(paths, plan, lease)
+        return
+    with socket.socket(fileno=os.dup(args.socket)) as channel:
+        parent, uid, _ = struct.unpack("3i", channel.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))
+        if uid != os.getuid() or parent <= 1:
+            raise MaintenanceError("Could not verify the requesting application.")
+        # A pidfd ties shutdown to the exact requesting process, not a recycled PID.
+        fd = os.pidfd_open(parent)
+        try:
+            channel.settimeout(25)
+            channel.sendall(b'{"status":"ready"}\n')
+            with channel.makefile("rb") as reader:
+                token = reader.readline(16)
+            if token != b"commit\n":
+                return
+            env = {key: value for key, value in desktop_environment(paths, data).items()
+                   if key in {"HOME", "PATH", "LANG", "DISPLAY", "WAYLAND_DISPLAY", "XAUTHORITY", "DBUS_SESSION_BUS_ADDRESS", "XDG_RUNTIME_DIR"}}
+            with subprocess.Popen([str(runtime / "bin/python"), "-I", "-B", str(Path(__file__).resolve()),
+                                   "update-presenter"], stdin=subprocess.PIPE, env=env, cwd=work) as presenter:
+                try:
+                    if not select.select([fd], [], [], 15)[0]:
+                        raise MaintenanceError("The original app did not close. No update was applied.")
+                    with lock(paths["state"]) as lease:
+                        update_apply(paths, plan, lease, presenter_pid=presenter.pid)
+                    with lock(paths["state"], shared=True):
+                        paths, data = update_receipt()
+                        if update_owned(paths, "command") != data["files"]["command"]:
+                            raise MaintenanceError("The launcher changed after the update. Verify it before opening the app.")
+                        subprocess.Popen([str(paths["command"]), "app"], cwd=Path.home(),
+                                         env=desktop_environment(paths, data), stdin=subprocess.DEVNULL,
+                                         start_new_session=True, close_fds=True)
+                except UPDATE_ERRORS as exc:
+                    recovery = paths["state"] / UPDATE_JOURNAL
+                    message = str(exc) if isinstance(exc, MaintenanceError) else "Could not complete the update."
+                    if recovery.exists():
+                        message += "\n\nResume in a terminal:\n" + shlex.join(
+                            ["/usr/bin/python3", "-I", str(paths["maintenance"] / UPDATE_ENGINE), "resume-update"])
+                    else:
+                        try:
+                            with lock(paths["state"], shared=True):
+                                pending_update(paths["state"])
+                                owned_paths, receipt = update_receipt()
+                                launchable = update_owned(owned_paths, "command") == receipt["files"]["command"]
+                        except UPDATE_ERRORS:
+                            launchable = False
+                        if launchable:
+                            message += "\n\nReopen the app from your applications menu to try again."
+                    update_wire(presenter.stdin, message=message, success=False)
+                else:
+                    update_wire(presenter.stdin, message="Update complete. Reopening…", success=True)
+                finally:
+                    presenter.stdin.close()
+        finally:
+            os.close(fd)
+
+
+def update_presenter():
+    # Uses the prepared environment when the live environment will be resynced.
+    import threading
+    import gi
+    gi.require_version("Gtk", "4.0")
+    from gi.repository import Gio, GLib, Gtk
+
+    app = Gtk.Application(flags=Gio.ApplicationFlags.NON_UNIQUE)
+
+    def activate(_):
+        window = Gtk.ApplicationWindow(application=app, title="Open Law Lens Update", default_width=460)
+        body = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14)
+        for side in ("top", "bottom", "start", "end"):
+            body.set_property("margin-" + side, 20)
+        label = Gtk.Label(label="Installing the prepared update…", wrap=True, selectable=True)
+        close = Gtk.Button(label="Close", visible=False)
+        close.connect("clicked", lambda *_: app.quit())
+        body.append(label); body.append(close); window.set_child(body)
+        window.connect("close-request", lambda *_: not close.get_visible())
+
+        def done(result):
+            label.set_label(result["message"])
+            close.set_visible(True)
+            if result.get("success"):
+                GLib.timeout_add(1500, lambda: (app.quit(), False)[1])
+            return False
+
+        def read_result():
+            try:
+                result = json.loads(sys.stdin.buffer.readline(16384))
+            except (OSError, ValueError):
+                result = {"message": "Update interrupted. If the app won’t open, run the installer with --resume-update."}
+            GLib.idle_add(done, result)
+
+        window.present()
+        threading.Thread(target=read_result, daemon=True).start()
+
+    app.connect("activate", activate)
+    return app.run([])
+
+
+def source_update(args):
+    if args.action == "update-presenter":
+        return update_presenter()
+    state = update_state()
+    work = None
+    try:
+        if args.action == "resume-update":
+            if not os.path.lexists(state / UPDATE_JOURNAL):
+                raise MaintenanceError("There is no interrupted update to resume.")
+            with lock(state) as lease:
+                paths, data = update_receipt()
+                plan = private_json(state / UPDATE_JOURNAL)
+                update_continue(paths, data, plan, lease)
+                work = state / plan["work"]
+            print(json.dumps({"status": "updated", "message": "Update complete. Reopen the app normally."}))
+            return 0
+        pending_update(state)
+        paths, data = update_receipt()
+        update_binding(paths, args)
+        base = data["source_revision"]
+        if args.action in {"check", "bootstrap-update"}:
+            with lock(state, shared=True), tempfile.TemporaryDirectory(prefix="check-", dir=state) as neutral:
+                pending_update(state)
+                paths, data = update_receipt()
+                update_old(paths, data)
+                base = data["source_revision"]
+                target = update_tip(Path(neutral))
+                if target == base:
+                    print(json.dumps({"status": "current", "message": "You’re up to date."}))
+                    return 0
+                if args.action == "check":
+                    candidate = update_candidate(Path(neutral), paths, base, target)
+                    update_payload(paths, data, candidate)
+                    if fingerprint(candidate) != data["dependency_fingerprint"]:
+                        update_uv(paths)
+                    print(json.dumps({"status": "available", "base": base, "target": target}))
+                    return 0
+        else:
+            base, target = args.base, args.target
+        work = Path(tempfile.mkdtemp(prefix="update-", dir=state))
+        with lock(state, shared=True):
+            pending_update(state)
+            paths, data = update_receipt()
+            update_binding(paths, args)
+            if args.action == "bootstrap-update" and active_processes(paths):
+                raise MaintenanceError("Close the app and its child processes before running --update.")
+            runtime, plan = update_prepare(paths, data, work, base, target)
+        update_worker(args, paths, data, work, plan, runtime)
+        if args.socket is None:
+            print(json.dumps({"status": "updated", "message": "Update complete. Reopen the app normally."}))
+        return 0
+    except UPDATE_ERRORS as exc:
+        message = str(exc) if isinstance(exc, MaintenanceError) else "Could not verify or prepare the update. No settings were changed."
+        if (state / UPDATE_JOURNAL).exists():
+            message += " Use --resume-update to continue the interrupted update."
+        result = {"status": "error", "message": message}
+        if getattr(args, "socket", None) is not None:
+            try:
+                os.write(args.socket, json.dumps(result).encode() + b"\n")
+            except OSError:
+                pass
+        else:
+            print(json.dumps(result))
+        return 1
+    finally:
+        if work and not (state / UPDATE_JOURNAL).exists():
+            shutil.rmtree(work, ignore_errors=True)
 
 
 def parser() -> argparse.ArgumentParser:
@@ -1333,6 +1997,9 @@ def parser() -> argparse.ArgumentParser:
         install_parser.add_argument("--" + name)
     for name in ("dry-run", "resume", "repair"):
         install_parser.add_argument("--" + name, action="store_true")
+    route = install_parser.add_mutually_exclusive_group()
+    route.add_argument("--update", action="store_true")
+    route.add_argument("--resume-update", action="store_true")
     removal = sub.add_parser("uninstall")
     for name in ("dry-run", "purge", "cleanup-packages"):
         removal.add_argument("--" + name, action="store_true")
@@ -1341,6 +2008,15 @@ def parser() -> argparse.ArgumentParser:
     helper.add_argument("operation", choices=("check", "sync", "run"))
     helper.add_argument("--dev", action="store_true", help=argparse.SUPPRESS)
     helper.add_argument("arguments", nargs=argparse.REMAINDER)
+    for action in ("check", "apply", "resume-update", "update-presenter"):
+        update = sub.add_parser(action)
+        if action in {"check", "apply"}:
+            update.add_argument("--project")
+            update.add_argument("--prefix")
+        if action == "apply":
+            update.add_argument("base")
+            update.add_argument("target")
+            update.add_argument("--socket", type=int)
     return result
 
 
@@ -1349,7 +2025,18 @@ def main(argv=None) -> int:
     args = parser().parse_args(argv)
     try:
         if args.action == "install":
+            if args.update or args.resume_update:
+                if os.getuid() == 0 or args.resume or args.repair or args.dry_run:
+                    raise MaintenanceError("Update requires the desktop user and cannot be combined with install, repair or resume options.")
+                if args.source_dir and safe_path(Path(args.source_dir)) != update_receipt()[0]["source"]:
+                    raise MaintenanceError("Source directory differs from the recorded public installation.")
+                return source_update(argparse.Namespace(action="resume-update" if args.resume_update else "bootstrap-update",
+                                                       project=None, prefix=None, socket=None))
             return install(args)
+        if args.action in {"check", "apply", "resume-update", "update-presenter"}:
+            if os.getuid() == 0:
+                raise MaintenanceError("Run update maintenance as the desktop user, not root.")
+            return source_update(args)
         if args.action == "uninstall":
             if args.cleanup_packages and not args.purge:
                 raise MaintenanceError("Shared dependency cleanup requires --purge and its separate confirmations")

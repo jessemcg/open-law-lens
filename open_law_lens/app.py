@@ -1013,6 +1013,7 @@ class CliCommandsWindow(Adw.ApplicationWindow):
         self.parent_window._set_status("CLI command copied to clipboard.")
 
 
+from .app_update import add_update_row, settings_draft
 from .settings_session import SettingsSession, close_settings_before_parent
 
 
@@ -1034,6 +1035,7 @@ class SettingsWindow(Adw.ApplicationWindow):
         self._pi_model_generation = 0
         self._pi_model_applying = False
         self._pi_model_closed = False
+        self._open_update_choosers = 0
         self.connect("close-request", self._on_settings_close_request)
 
         toolbar_view = Adw.ToolbarView()
@@ -1071,6 +1073,7 @@ class SettingsWindow(Adw.ApplicationWindow):
             category.set_expanded(False)
             categories_group.add(category)
             self.settings_categories[title] = category
+        self._app_update = add_update_row(self, categories_group.add, lambda: self.parent_window, self._update_blocked)
         general = self.settings_categories["General"]
         display = self.settings_categories["Display"]
         highlights = self.settings_categories["Highlights"]
@@ -1256,6 +1259,11 @@ class SettingsWindow(Adw.ApplicationWindow):
                 self._search_color_value(self.search_match_color_control, DEFAULT_SEARCH_MATCH_COLOR),
                 self._search_color_value(self.linked_text_color_control, DEFAULT_LINKED_TEXT_COLOR),
                 self._selected_pi_profile() if self._pi_profiles_ready else self._pending_pi_profile)
+
+    def _update_blocked(self):
+        if settings_draft(self) or self._open_update_choosers:
+            return "Save or discard Settings changes and close any chooser before restarting."
+        return self.parent_window.app_update_blocked()
 
     def _on_settings_close_request(self, *_args: object) -> bool:
         if hasattr(self, "_session") and self._session.close_request():
@@ -1503,9 +1511,11 @@ class SettingsWindow(Adw.ApplicationWindow):
             self.status_label.set_text("File chooser is unavailable in this GTK version.")
             return
         dialog = file_dialog_cls(title="Choose fact pattern")
+        self._open_update_choosers += 1
         dialog.open(self, None, self._on_appeal_fact_pattern_chosen)
 
     def _on_appeal_fact_pattern_chosen(self, dialog: Any, result: Gio.AsyncResult) -> None:
+        self._open_update_choosers = max(0, self._open_update_choosers - 1)
         try:
             file = dialog.open_finish(result)
         except GLib.Error:
@@ -1650,9 +1660,11 @@ class SettingsWindow(Adw.ApplicationWindow):
                 dialog.set_initial_folder(Gio.File.new_for_path(str(initial)))
         except (OSError, RuntimeError, ValueError):
             pass
+        self._open_update_choosers += 1
         dialog.select_folder(self, None, self._on_prior_briefs_folder_chosen)
 
     def _on_prior_briefs_folder_chosen(self, dialog: Any, result: Gio.AsyncResult) -> None:
+        self._open_update_choosers = max(0, self._open_update_choosers - 1)
         try:
             file = dialog.select_folder_finish(result)
         except GLib.Error:
@@ -1685,9 +1697,11 @@ class SettingsWindow(Adw.ApplicationWindow):
             self.status_label.set_text("File chooser is unavailable in this GTK version.")
             return
         dialog = file_dialog_cls(title="Choose concordance file")
+        self._open_update_choosers += 1
         dialog.open(self, None, self._on_concordance_file_chosen)
 
     def _on_concordance_file_chosen(self, dialog: Any, result: Gio.AsyncResult) -> None:
+        self._open_update_choosers = max(0, self._open_update_choosers - 1)
         try:
             file = dialog.open_finish(result)
         except GLib.Error:
@@ -3165,7 +3179,7 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
             self._set_status(f"Opening {suggestion.lookup_text} from Library...")
             self._set_reader_busy(True, "Opening from Library...")
             cache_generation = self._research_cache_generation
-            thread = threading.Thread(
+            thread = self._update_thread(
                 target=self._library_case_suggestion_worker,
                 args=(suggestion, cache_generation),
                 daemon=True,
@@ -3909,6 +3923,27 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
         error = lower.startswith(("unable", "could not", "failed", "no ", "not "))
         self._show_toast(text, error=error)
 
+    def _update_thread(self, *, target, args=(), **kwargs):
+        # Keep update guards active until the worker has queued its final GTK
+        # callback, including workers that produce no visible busy spinner.
+        pending = getattr(self, "_update_workers", None)
+        if pending is None:
+            pending = self._update_workers = set()
+        token = object()
+        pending.add(token)
+
+        def finished():
+            pending.discard(token)
+            return False
+
+        def work():
+            try:
+                target(*args)
+            finally:
+                GLib.idle_add(finished)
+
+        return threading.Thread(target=work, **kwargs)
+
     def _start_background_worker(
         self,
         worker: Callable[[], Any],
@@ -3917,7 +3952,7 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
         on_error: Callable[[BaseException], Any] | None = None,
         handled_exceptions: tuple[type[BaseException], ...] = (Exception,),
     ) -> threading.Thread:
-        thread = threading.Thread(
+        thread = self._update_thread(
             target=self._background_worker,
             args=(worker, on_success, on_error, handled_exceptions),
             daemon=True,
@@ -4110,6 +4145,25 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
             )
         return False
 
+    def app_update_blocked(self) -> str | None:
+        if (getattr(self, "_update_workers", None) or getattr(self, "_prior_brief_save_dialogs", 0)
+                or self._browser_recovery_running
+                or self._case_suggestion_refresh_pending or getattr(self, "_agent_request_pending", False)
+                or self._agent_active or self._agent_followup_pending or self._agent_answer_finishing
+                or self._agent_answer_working or getattr(self, "_brief_prep_dialog", None) is not None
+                or getattr(self, "_brief_prep_filing_choice", None) is not None):
+            return "Wait for Agent, Brief Prep, browser recovery, and background work to finish before restarting."
+        if self._has_unsaved_agent_answer() or self._agent_followup_draft or any(
+            entry is not None and entry.get_text() for entry in (self.agent_question_entry, self._agent_followup_entry)
+        ):
+            return "Save your answer and finish any question or follow-up draft before restarting."
+        if self._active_research_set_dirty:
+            return "Save the pending research set changes before restarting."
+        if any(window not in (self, self._settings_window) and window.get_visible()
+               for window in self.get_application().get_windows()):
+            return "Close other Open Law Lens windows before restarting."
+        return None
+
     def _on_window_close_request(self, _window: Gtk.Window) -> bool:
         self._agent_request_generation = getattr(self, "_agent_request_generation", 0) + 1
         self._agent_request_pending = False
@@ -4289,7 +4343,7 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
         self.reader_buffer.set_text("")
         self._set_reader_busy(True, "Loading current-case SOCF...")
         self._set_status("Loading current-case SOCF...")
-        threading.Thread(
+        self._update_thread(
             target=self._current_case_socf_worker,
             args=(resolved, generation),
             daemon=True,
@@ -4319,7 +4373,7 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
         self.reader_buffer.set_text("")
         self._set_reader_busy(True, f"Loading {document.title}...")
         self._set_status(f"Loading {document.title}...")
-        threading.Thread(
+        self._update_thread(
             target=self._current_case_document_worker,
             args=(document, generation),
             daemon=True,
@@ -4547,7 +4601,7 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
                 excluded_case_citations=excluded_case_citations,
             )
             GLib.idle_add(self._apply_shared_reader_link_chunk, generation, text, links, 0)
-        threading.Thread(target=prepare_links, daemon=True).start()
+        self._update_thread(target=prepare_links, daemon=True).start()
         apply_highlights = getattr(self, "_apply_saved_reader_highlights", None)
         if apply_highlights is not None:
             apply_highlights()
@@ -5645,7 +5699,7 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
         self._brief_search_query = query
         generation = self._brief_search_generation
         self._set_status("Updating Prior Brief Library and searching...")
-        threading.Thread(
+        self._update_thread(
             target=self._brief_phrase_search_worker,
             args=(query, generation),
             daemon=True,
@@ -6351,7 +6405,7 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
         self._agent_followup_pending = True
         self._sync_agent_subviews()
         self._set_composer_busy("Submitting follow-up…")
-        threading.Thread(
+        self._update_thread(
             target=self._agent_followup_worker,
             args=(endpoint, generation, text),
             daemon=True,
@@ -6795,7 +6849,7 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
             self._set_status("Research Cache cleared. Library preserved.")
             return
         self._set_status("Research Cache cleared. Library preserved. Deleting old files in background.")
-        thread = threading.Thread(
+        thread = self._update_thread(
             target=self._delete_detached_cache_worker,
             args=(trash_path,),
             daemon=True,
@@ -7559,7 +7613,7 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
         if self._browser_recovery_cancel_button is not None:
             self._browser_recovery_cancel_button.set_sensitive(True)
         self._set_status("Recovering official pagination through Google Scholar...")
-        thread = threading.Thread(
+        thread = self._update_thread(
             target=self._browser_recovery_worker,
             args=(clean_query, expected_citation, cluster_id, case_name),
             daemon=True,
@@ -7692,7 +7746,7 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
         cluster = self.client.cache.read_cached_cluster(cluster_id)
         if cluster is not None:
             generation = self._begin_case_load(cluster)
-            thread = threading.Thread(
+            thread = self._update_thread(
                 target=self._case_worker,
                 args=(cluster, generation, self._research_cache_generation),
                 daemon=True,
@@ -7914,7 +7968,7 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
         url = source_entry.get_text().strip()
         button.set_sensitive(False)
         self._set_status("Fetching URL...")
-        thread = threading.Thread(
+        thread = self._update_thread(
             target=self._import_fetch_url_worker,
             args=(
                 url,
@@ -8139,7 +8193,7 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
         self.reader_buffer.set_text("Loading...")
         cache_generation = self._research_cache_generation
         generation = self._case_load_generation + 1
-        thread = threading.Thread(
+        thread = self._update_thread(
             target=self._case_number_lookup_worker,
             args=(clean_case_number, generation, cache_generation),
             daemon=True,
@@ -8234,7 +8288,7 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
         self._set_status(f"Opened case number {case_number}.")
         self._refresh_case_suggestion_index_async(force=True)
         generation = self._begin_case_load(cluster)
-        thread = threading.Thread(
+        thread = self._update_thread(
             target=self._case_worker,
             args=(cluster, generation, cache_generation, True),
             daemon=True,
@@ -9233,7 +9287,7 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
             self._pending_auto_scholar_cluster_id = ""
             self._pending_auto_scholar_query = ""
             generation = self._begin_case_load(clusters[0])
-            thread = threading.Thread(
+            thread = self._update_thread(
                 target=self._case_worker,
                 args=(clusters[0], generation, -1),
                 daemon=True,
@@ -9378,7 +9432,7 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
         cluster = self._clusters[index]
         generation = self._begin_case_load(cluster)
         cache_generation = self._research_cache_generation
-        thread = threading.Thread(
+        thread = self._update_thread(
             target=self._case_worker,
             args=(cluster, generation, cache_generation),
             daemon=True,
@@ -9837,7 +9891,7 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
             self._set_status(f"Unable to create agent workspace: {exc}")
             return False
         self._set_status("Preparing legal question assessment...")
-        thread = threading.Thread(
+        thread = self._update_thread(
             target=self._agent_worker(self._prepare_appeal_issue_worker),
             args=(issue, fact_pattern_path, workspace),
             daemon=True,
@@ -9992,7 +10046,7 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
                 return
             GLib.idle_add(self._choose_brief_prep_filings, request, case, workspace, discovery)
 
-        threading.Thread(target=self._agent_worker(work), daemon=True).start()
+        self._update_thread(target=self._agent_worker(work), daemon=True).start()
 
     def _choose_brief_prep_filings(self, request: AgentRequest, case: brief_prep.CaseRoot,
                                    workspace: Path, discovery: brief_prep.Discovery) -> bool:
@@ -10122,7 +10176,7 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
 
             GLib.idle_add(finish)
 
-        threading.Thread(target=work, daemon=True).start()
+        self._update_thread(target=work, daemon=True).start()
 
     def _current_case_context_for_launch(
         self,
@@ -10172,7 +10226,7 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
         )
         if mode == AGENT_MODE_BRIEF:
             self._set_status("Updating Prior Brief Library...")
-            threading.Thread(
+            self._update_thread(
                 target=self._agent_worker(self._prepare_brief_agent_worker),
                 args=(
                     question,
@@ -10207,7 +10261,7 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
                     )
                 return
             self._set_status("Preparing marked authorities for Cache Agent...")
-            thread = threading.Thread(
+            thread = self._update_thread(
                 target=self._agent_worker(self._prepare_case_agent_worker),
                 args=(
                     question,
@@ -10225,7 +10279,7 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
             thread.start()
             return
         self._set_status("Preparing Law Agent...")
-        threading.Thread(
+        self._update_thread(
             target=self._agent_worker(self._prepare_general_agent_worker),
             args=(
                 question,
@@ -10559,7 +10613,7 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
                     _AGENT_REQUEST.reset(context)
                 return False
             GLib.idle_add(finish)
-        threading.Thread(target=check, daemon=True).start()
+        self._update_thread(target=check, daemon=True).start()
         return True
 
     def _agent_worker(self, worker: Callable) -> Callable:
@@ -10855,7 +10909,7 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
                     self._agent_answer_prepared, generation, source, "", 0, None, str(exc)
                 )
 
-        threading.Thread(target=worker, daemon=True, name="oll-final-answer").start()
+        self._update_thread(target=worker, daemon=True, name="oll-final-answer").start()
         return self._agent_active
 
     def _agent_answer_prepared(
@@ -12179,6 +12233,7 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
         dialog = Gtk.FileDialog(title="Save Prior Brief ODT")
         source_path = Path(brief.source_path)
         dialog.set_initial_name(source_path.name)
+        self._prior_brief_save_dialogs = getattr(self, "_prior_brief_save_dialogs", 0) + 1
         dialog.save(self, None, self._on_save_prior_brief_ready, source_path)
 
     def _on_save_prior_brief_ready(
@@ -12187,6 +12242,7 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
         result: Gio.AsyncResult,
         source_path: Path,
     ) -> None:
+        self._prior_brief_save_dialogs = max(0, getattr(self, "_prior_brief_save_dialogs", 0) - 1)
         try:
             destination = dialog.save_finish(result)
         except GLib.Error:

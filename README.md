@@ -36,6 +36,10 @@ See the [browser recovery checklist](docs/source-install.md#standalone-computer-
 
 [Installation options, troubleshooting, and removal](docs/source-install.md)
 
+## Update
+
+In **Settings → App updates**, choose **Update** to check GitHub without closing the app. If a compatible update is available, choose **Update and restart** after finishing your work. For older installations and interrupted updates, see [source installation](docs/source-install.md#update-the-public-installation).
+
 ## Resume or uninstall
 
 ### Resume installation

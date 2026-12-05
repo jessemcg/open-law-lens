@@ -57,6 +57,10 @@ class UnifiedSettingsTests(unittest.TestCase):
             self.addCleanup(w.destroy)
             w.present()
             self.assertEqual(list(w.settings_categories), ["General", "Display", "Highlights", "Agent Model"])
+            update = w._app_update
+            self.assertIs(update.row.get_prev_sibling(), w.settings_categories["Agent Model"])
+            self.assertFalse(update.button.get_sensitive())
+            self.assertIn("GitHub installer", update.row.get_subtitle())
             self.assertIsInstance(w.token_row, ui.Adw.PasswordEntryRow)
             controls = w.pi_model_row.get_parent()
             self.assertIsInstance(controls, ui.Gtk.ListBox)
