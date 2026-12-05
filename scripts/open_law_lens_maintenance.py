@@ -123,12 +123,12 @@ def approve(message: str, exact: str = "yes") -> None:
             writer.write(status_text("WAIT", message, writer) + "\n" + prompt); writer.flush()
             line = reader.readline()
             if not line:
-                raise MaintenanceError("Canceled; retained changes remain resumable")
+                raise MaintenanceError("Canceled; previous changes were not rolled back")
             value = line.strip()
     except OSError as exc:
         raise MaintenanceError("No controlling terminal; explicit approval required") from exc
     if value != exact:
-        raise MaintenanceError("Canceled; retained changes remain resumable")
+        raise MaintenanceError("Canceled; previous changes were not rolled back")
 
 
 def execute(command: list[str], *, env: dict | None = None, cwd: Path | None = None,
@@ -285,7 +285,7 @@ class Packages:
             for name in names:
                 candidate = execute(["apt-cache", "policy", name], capture=True).stdout
                 if not remove and ("Candidate: (none)" in candidate or "Candidate:" not in candidate):
-                    raise MaintenanceError(f"Official repositories do not provide {name}. Enable required official components explicitly, then resume")
+                    raise MaintenanceError(f"Official repositories do not provide {name}. Enable required official components explicitly before reinstalling")
             command = ["apt-get", "--simulate", "remove" if remove else "install", *names]
         else:
             command = ["dnf", "--assumeno", "remove" if remove else "install", *names]
@@ -1152,8 +1152,9 @@ def install(args) -> int:
         pending_update(paths["state"])
         if receipt.exists():
             data = private_json(receipt); validate_receipt(data, paths)
-            if not (args.resume or args.repair):
-                raise MaintenanceError("Receipt exists; use --resume or --repair")
+            if not args.repair:
+                engine = shlex.quote(str(paths["maintenance"] / "open_law_lens_maintenance.py"))
+                raise MaintenanceError(f"Previous installation found. For a fresh install, run /usr/bin/python3 -I {engine} uninstall --purge and then run Install again.")
         else:
             # A canceled first approval leaves only our empty lock. Reuse its
             # inode under the lock; unlinking it could split concurrency.
@@ -1215,7 +1216,7 @@ def install(args) -> int:
             # Explicit ABI checks catch installed-but-insufficient native libraries.
             for library, minimum in (("girepository-2.0", "2.80"), ("gtk4", "4.10"), ("libadwaita-1", "1.4")):
                 if not native_meets(library, minimum):
-                    raise MaintenanceError(f"Native {library} requires {minimum}+. No blanket upgrade; correct official repositories then resume")
+                    raise MaintenanceError(f"Native {library} requires {minimum}+. No blanket upgrade; correct official repositories before reinstalling")
             say("CHECK", "4/8 Editable Git source")
             stage("source")
             if paths["source"].exists():
@@ -1266,8 +1267,7 @@ def install(args) -> int:
             say("OK", INSTALL_SUCCESS)
         except (Exception, KeyboardInterrupt):
             say("FAIL", f"Incomplete at {data['phase']}; owned changes retained, credentials not rolled back")
-            print(f"Resume: {shlex.quote(str(paths['source'] / 'install.sh'))} --source-dir {shlex.quote(str(paths['source']))} --resume\n"
-                  f"Uninstall: /usr/bin/python3 {shlex.quote(str(paths['maintenance'] / 'open_law_lens_maintenance.py'))} uninstall --dry-run\n"
+            print(f"Before reinstalling: /usr/bin/python3 -I {shlex.quote(str(paths['maintenance'] / 'open_law_lens_maintenance.py'))} uninstall --purge\n"
                   f"Receipt: {receipt}")
             raise
         # Open Law Lens is already complete. Optional third-party work must never change
@@ -1294,7 +1294,7 @@ def run_environment(args) -> int:
         if args.project and safe_path(Path(args.project)) != paths["source"]:
             raise MaintenanceError("Helper checkout differs from receipt-bound source")
         if data["phase"] != "complete":
-            raise MaintenanceError("Installation is incomplete or removed; use install --resume first")
+            raise MaintenanceError("Installation is incomplete or removed; uninstall and install again")
         if data.get("computer_use_journal"):
             if args.operation != "sync" or active_processes(paths):
                 raise MaintenanceError("Finish pending Computer Use maintenance before launching")
@@ -1992,10 +1992,10 @@ def source_update(args):
 def parser() -> argparse.ArgumentParser:
     result = argparse.ArgumentParser(description=__doc__)
     sub = result.add_subparsers(dest="action", required=True)
-    install_parser = sub.add_parser("install")
+    install_parser = sub.add_parser("install", allow_abbrev=False)
     for name in ("source-dir", "payload-root"):
         install_parser.add_argument("--" + name)
-    for name in ("dry-run", "resume", "repair"):
+    for name in ("dry-run", "repair"):
         install_parser.add_argument("--" + name, action="store_true")
     route = install_parser.add_mutually_exclusive_group()
     route.add_argument("--update", action="store_true")
@@ -2026,8 +2026,8 @@ def main(argv=None) -> int:
     try:
         if args.action == "install":
             if args.update or args.resume_update:
-                if os.getuid() == 0 or args.resume or args.repair or args.dry_run:
-                    raise MaintenanceError("Update requires the desktop user and cannot be combined with install, repair or resume options.")
+                if os.getuid() == 0 or args.repair or args.dry_run:
+                    raise MaintenanceError("Update requires the desktop user and cannot be combined with repair or dry-run options.")
                 if args.source_dir and safe_path(Path(args.source_dir)) != update_receipt()[0]["source"]:
                     raise MaintenanceError("Source directory differs from the recorded public installation.")
                 return source_update(argparse.Namespace(action="resume-update" if args.resume_update else "bootstrap-update",

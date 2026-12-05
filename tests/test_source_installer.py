@@ -37,7 +37,7 @@ class InstallerSandbox(unittest.TestCase):
         self.data = {"schema": 1, "installation_id": "a" * 32, "phase": "complete",
                      "paths": {k: str(p) for k, p in self.paths.items()}, "created": [], "files": {},
                      "tool_versions": {}, "introduced_packages": [], "package_family": "apt", "config_created": False}
-        self.args = argparse.Namespace(source_dir=str(self.paths['source']), dry_run=False, resume=False, repair=False,
+        self.args = argparse.Namespace(source_dir=str(self.paths['source']), dry_run=False, repair=False,
                                        update_computer_use=False, rollback_computer_use=False)
         self.removal = argparse.Namespace(dry_run=False, purge=False, cleanup_packages=False)
 
@@ -236,7 +236,7 @@ class LifecycleTests(InstallerSandbox):
         self.assertFalse(self.paths['environment'].exists()); self.assertTrue(changed.exists())
         for path in durable: self.assertEqual(path.read_text(), 'synthetic retained')
 
-    def test_clone_failure_remains_removable_and_resumable(self):
+    def test_clone_failure_remains_removable_and_repairable(self):
         self.fixture_install()
         def failed(command, **kwargs):
             if command[:2] == ['git', 'clone']: raise m.MaintenanceError('synthetic download failure')
@@ -244,16 +244,16 @@ class LifecycleTests(InstallerSandbox):
         with patch.object(m, 'execute', side_effect=failed), self.assertRaises(m.MaintenanceError): self.install_quietly()
         self.assertFalse(self.paths['source'].exists()); self.assertTrue(self.paths['uninstall_command'].exists())
         self.assertTrue(self.paths['maintenance'].exists())
-        self.args.resume = True
+        self.args.repair = True
         self.assertEqual(self.install_quietly()[0], 0)
         self.assertEqual(self.receipt()['phase'], 'complete')
 
-    def test_dependency_failure_then_resume_preserves_source(self):
+    def test_dependency_failure_then_repair_preserves_source(self):
         self.fixture_install()
         with patch.object(m, 'synchronize', side_effect=m.MaintenanceError('build failed')), self.assertRaises(m.MaintenanceError): self.install_quietly()
         self.assertEqual(self.receipt()['phase'], 'environment')
         edited = self.paths['source'] / 'edit'; edited.write_text('keep')
-        self.args.resume = True; self.args.source_dir = None
+        self.args.repair = True; self.args.source_dir = None
         self.assertEqual(self.install_quietly()[0], 0)
         self.assertEqual(edited.read_text(), 'keep')
 
@@ -264,6 +264,8 @@ class LifecycleTests(InstallerSandbox):
         self.assertFalse(self.paths['source'].exists()); self.assertFalse(self.paths['state'].exists())
         self.assertTrue(self.paths['state'].parent.is_dir())
         self.assertTrue(self.paths['maintenance'].parent.is_dir())
+        self.install_quietly()
+        self.assertEqual(self.receipt()['phase'], 'complete')
 
     def test_purge_refuses_runtime_legal_documents_and_unowned_files(self):
         self.fixture_install(); self.install_quietly(); self.removal.purge = True

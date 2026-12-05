@@ -40,25 +40,17 @@ See the [browser recovery checklist](docs/source-install.md#standalone-computer-
 
 In **Settings → App updates**, choose **Update** to check GitHub without closing the app. If a compatible update is available, choose **Update and restart** after finishing your work. For older installations and interrupted updates, see [source installation](docs/source-install.md#update-the-public-installation).
 
-## Resume or uninstall
-
-### Resume installation
-
-```bash
-curl -fsSL https://raw.githubusercontent.com/jessemcg/open-law-lens/main/scripts/install-bootstrap.sh | bash -s -- --resume
-```
+## Uninstall
 
 ### Uninstall Open Law Lens
 
 Close the application and embedded sessions, then run:
 
 ```bash
-"$HOME/.local/bin/open-law-lens-uninstall"
+"$HOME/.local/bin/open-law-lens-uninstall" --purge
 ```
 
-This keeps your source checkout, settings, library, research, saved answers,
-prior briefs, sessions, and Pi. See [removal options](docs/source-install.md#removal)
-for separately confirmed cleanup.
+Review the checkout changes and confirm the paths to remove the installer-owned source and receipt. Settings, library, research, prior briefs, saved answers, sessions, Pi and shared packages stay. Then use **Install** to fetch the current `main`. For an earlier partial removal, see [removal](docs/source-install.md#removal).
 
 ### Uninstall Pi
 

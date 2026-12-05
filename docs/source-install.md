@@ -47,7 +47,7 @@ Actual ABI/API checks require GLib/girepository 2.80+, GTK 4.10+, Libadwaita 1.4
 `Gtk.FileDialog`, `Adw.SpinRow`, and `Adw.ToolbarView`. The unchanged `uv.lock`
 provides the managed-Python PyGObject/pycairo stack, not distro Python GI alone.
 Missing official repository components must be enabled explicitly by the user;
-resume afterward. No GPU is required.
+then uninstall and reinstall. No GPU is required.
 
 ## Terminal flow
 
@@ -140,7 +140,7 @@ curl -fsSL https://raw.githubusercontent.com/jessemcg/open-law-lens/main/scripts
 This verifies the original receipt and uses its checkout location, including
 custom source directories and XDG roots. Use the same account and XDG paths as
 at installation. It does not run normal install, sudo, Pi setup, or browser
-setup. `--resume` and `--repair` do not update source.
+setup. `--repair` does not update source.
 
 The installer accepts only clean fast-forwards on its own branch following
 public `main`. Pins, forks, local commits, staged/unstaged edits, ordinary
@@ -171,23 +171,20 @@ state. It is not a rollback. If it reports unexpected edits, leave the files
 in place and inspect them before continuing. Ordinary launch, repair, and
 uninstall do not clear a pending update. Once resumed, reopen the app normally.
 
-## Resume and repair
+## Repair
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/jessemcg/open-law-lens/main/scripts/install-bootstrap.sh | bash -s -- --resume
 bash install.sh --dry-run --source-dir "$HOME/another source"
-bash install.sh --resume
 bash install.sh --repair
 ```
 
-Resume without a source argument uses the receipt-bound source. Fresh source uses
+Repair without a source argument uses the receipt-bound source. Fresh source uses
 `open-law-lens-install` based on latest `origin/main`, recording its actual commit.
-Resume/repair revalidate native/source/runtime/integration stages but never fetch,
-reset, clean, stash, rewrite the lock, or discard local source edits. Repair is
+Repair rechecks native dependencies, source, runtime and integration without fetching, resetting, cleaning, stashing, rewriting the lock, or discarding local edits. Repair is
 not an update command. Changed installed command/icon/desktop files block repair
 or removal rather than being overwritten silently.
 
-A failed stage retains attributable resources and reports resume/removal commands.
+A failed stage retains attributable resources and prints the removal command to run before reinstalling.
 Durable maintenance plus the uninstall command are installed before source cloning
 or dependency builds, so even those failures are removable. Native additions are
 recorded, not silently rolled back. Concurrent maintenance is rejected. Close the
@@ -294,6 +291,14 @@ environment explicitly. Maintained callers still default to legacy storage and
 UvEnvironments; no maintained desktop/XREMAP contract is changed.
 
 ## Removal
+
+For a fresh reinstall, use `open-law-lens-uninstall --purge` and complete its confirmations. If an earlier uninstall already removed that command, finish with the retained engine:
+
+```sh
+/usr/bin/python3 -I "${XDG_DATA_HOME:-$HOME/.local/share}/open-law-lens/installer/open_law_lens_maintenance.py" uninstall --purge
+```
+
+Then rerun the ordinary install command.
 
 Close the application and embedded sessions:
 
