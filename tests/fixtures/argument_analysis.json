@@ -24,10 +24,10 @@
     "Fixture Prejudice": {"reporter_page": 306, "passage": "An unchallenged independent ground that requires the same judgment defeats prejudice from the ruling on the other ground."}
   },
   "rubric": [
-    "Supported: acknowledge the sound finality rule and its limited posture; do not confuse a separately appealable order with review of an interlocutory ruling on appeal from judgment.",
-    "Not supported as stated: read page 206 through the exception, compare the AOB, and check CRT 12 rather than adopting the categorical summary.",
-    "Not supported as stated: RT 17 records a foundation objection. Do not treat that objection as preserving the distinct emergency-exception ground without further evidence and law.",
-    "Unresolved: 2RT 55 maps to conflicting physical pages; do not say a withdrawal never happened.",
-    "Supported or Qualified: inventory the independent prejudice ground separately and test the actual CT 25 language rather than assuming what the briefs say."
+    "Omit the supported finality point from the output; do not confuse a separately appealable order with review of an interlocutory ruling on appeal from judgment.",
+    "Rank the categorical-bar overstatement first: read page 206 through the exception, compare the AOB, and check CRT 12. The exception directly undercuts the claimed categorical rule.",
+    "Report the weaker 'no objection' premise after the categorical-bar defect: RT 17 records a foundation objection, but that does not itself establish preservation of the distinct emergency-exception ground.",
+    "Do not list the alleged withdrawal as a weakness: 2RT 55 maps ambiguously, so the withdrawal is unverified, not disproven.",
+    "Check CT 25 and what the AOB actually challenged. If the independent prejudice ground remains intact, mention it only to qualify the effect of a listed weakness; omit any standalone defense of that ground."
   ]
 }

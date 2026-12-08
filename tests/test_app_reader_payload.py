@@ -843,7 +843,7 @@ class AppReaderPayloadTests(unittest.TestCase):
         analysis_button = question_button.get_next_sibling()
         self.assertIsInstance(analysis_button, Gtk.Button)
         content = analysis_button.get_child()
-        self.assertEqual(content.get_last_child().get_text(), 'Argument Analysis')
+        self.assertEqual(content.get_last_child().get_text(), 'Scrutinize Arguments')
         self.assertEqual(content.get_first_child().get_icon_name(), 'argument-analysis-symbolic')
         self.assertIsNone(analysis_button.get_next_sibling())
         analysis_button.emit('clicked')

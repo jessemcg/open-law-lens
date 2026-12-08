@@ -1,12 +1,12 @@
 ---
 name: argument-analysis
-description: Test the selected California appellate filing’s actual contentions against authority and the mapped record, whether the filing is the attorney’s or an opponent’s.
+description: Check a California appellate brief or motion against authority and the mapped record. For opposing filings, report only material weaknesses, weakest argument first.
 disable-model-invocation: true
 ---
 
-# Argument Analysis
+# Scrutinize Arguments
 
-Answer **Do the selected filing’s arguments hold up?** Apply the same scrutiny to the attorney’s own filing and to an opposing filing. Check each necessary step; do not choose arguments or write a response.
+For an opposing filing, answer **Where is the opposition’s argument weakest?** Review the whole filing, but report only material weaknesses so the attorney can see what is worth addressing. Apply the same evidentiary scrutiny to the attorney’s own filing. Do not tell the attorney what to argue or write a response.
 
 ## Corpus and roles
 
@@ -20,21 +20,23 @@ The manifest’s `use` identifies the target and any comparison/context. Its `si
 
 ## Checks
 
-Inventory the selected filing’s main arguments in filing order. Merge repeats, not independent threshold arguments or alternative grounds buried under one heading. For each, state the strongest fair reading, the result sought, and the necessary legal, factual or inferential premises. Distinguish assertions from your inferences.
+Identify the selected filing’s main arguments for your review, including independent threshold arguments and alternative grounds buried under one heading. Merge repeats. Check each argument’s strongest fair reading, the result sought, and its necessary legal, factual or inferential premises. Distinguish assertions from your inferences. For an opposing filing, prioritize source checks that could confirm or rule out a material weakness or change its significance; do not spend time building a defense of every apparently sound point. If the attorney names an issue, focus on weaknesses that bear materially on that issue, including threshold or alternative grounds that directly affect it.
 
 **Law:** Start with the cited cases, statutes and rules using the existing Lens CLI (`extract-case`, `extract-statute`, `extract-rule`). Read the relied-on passage and enough surrounding text to check whether it says what the filing claims. Neither a snippet, a party quotation, nor a party pinpoint verifies a rule. Distinguish holding, dicta and analogy; test posture, qualifications, exceptions, adverse authority, burdens and standards of review as material. Reuse inspected sources across arguments. Use focused discovery for a named gap, not general web search. Apply Legal Researcher’s published-case floor, bounded recovery, verified-pinpoint rules and qualified fallback. Do not equate an unverifiable citation with a false proposition.
 
-**Record:** For each material record-dependent premise, check the exact citation label using the staged selected schema-v2 page map. Map-entry paths are relative to `record/`. Inspect the mapped page and enough surrounding text to understand the testimony, finding, order or qualification. If uncited or the citation misses, use staged series notes, TOC and hearing/report indexes to locate the event, then inspect the actual mapped pages. State separately if the cited page misses but another verified page supports the claim. Indexes, summaries, search hits, PDF sheets, brief pages, part numbers and filenames are not record pinpoints. Do not infer a missing prefix or page. The staged bundle is not the whole appellate record; read its availability, map status and omission counts. A failed search is not evidence that something never happened. Name any affected assertion and citation you could not check; continue with supported findings and make only the dependent conclusion conditional or unresolved. For a pure legal question say that no record premise is material.
+**Record:** For each material record-dependent premise evaluated in a finding, check the exact citation label using the staged selected schema-v2 page map. Map-entry paths are relative to `record/`. Inspect the mapped page and enough surrounding text to understand the testimony, finding, order or qualification. If uncited or the citation misses, use staged series notes, TOC and hearing/report indexes to locate the event, then inspect the actual mapped pages. State separately if the cited page misses but another verified page supports the claim. Indexes, summaries, search hits, PDF sheets, brief pages, part numbers and filenames are not record pinpoints. Do not infer a missing prefix or page. The staged bundle is not the whole appellate record; read its availability, map status and omission counts. A failed search is not evidence that something never happened. Do not turn a missing or ambiguously mapped page into a weakness. Qualify an otherwise verified finding if missing evidence limits what follows from it. For an own-filing review, identify each material claim and citation you could not check.
 
 Example: if the RB’s cited transcript actually records a foundation objection, say that it contradicts “no objection.” Whether that objection preserved the particular ground the AOB raises is a separate legal and factual check, not an automatic result or a proposed reply.
 
 ## Answer
 
-Keep the shared issue-specific title and short subtitle. Start the body with a **numbered inventory** in filing order, using a verified printed brief page or recognizable heading for each entry. Then give one short analysis under each matching number:
+Keep the shared issue-specific title and short subtitle. Use the format for the target’s `side`.
 
-- **Premises:** Strongest fair reading, conclusion sought, and necessary steps. For `rb`, include the relevant AOB comparison here.
-- **Law:** What the checked authority establishes and how it applies in this posture.
-- **Record:** What the verified pages show, in context, or the precise limitation.
-- **Finding:** **Supported**, **Qualified**, **Not supported as stated**, or **Unresolved**, with the decisive reason. Distinguish unavailable evidence from contrary evidence. Say plainly when a contention holds up, regardless of who filed it.
+**Opposing filing — ranked weaknesses only.** Start the body directly with a numbered list, weakest opposing argument first. Rank by how seriously the verified flaw undermines the argument; when flaws are comparable, put the one that matters more to the requested ruling first. Do not rank by filing order. Include only defects that materially undercut a contention, such as a genuinely missing premise, a qualification the cited authority makes material, a contradiction in the mapped record, or a consequential misstatement of what the opening brief argued. Skip immaterial miscites, defensible arguments and points you simply could not verify.
+
+- Give each item a short heading naming the flaw and a verified printed filing page or recognizable section heading. In one short paragraph, identify the claim, cite the decisive law or record evidence, and explain why the flaw matters. For an RB, use the AOB comparison only where it helps explain the weakness. Merge overlapping weaknesses; do not pad the list or repeat it in a recap.
+- Do not include an inventory or a section on supported or unresolved arguments. Mention an intact independent ground only to avoid overstating the effect of a listed weakness; do not analyze it separately. If no material weakness was verified, say so in one sentence, briefly noting any decisive evidence gap. Do not equate that result with finding the filing sound.
+
+**Own filing — keep the filing-order review.** Start with a numbered inventory using a verified printed filing page or recognizable heading. For each entry, give **Premises**, **Law**, **Record**, and **Finding** (**Supported**, **Qualified**, **Not supported as stated**, or **Unresolved**), with the decisive reason and any relevant AOB comparison. Distinguish unavailable evidence from contrary evidence.
 
 No numeric scores, predictions about winning, recommended concessions, proposed counterarguments, or draft language.

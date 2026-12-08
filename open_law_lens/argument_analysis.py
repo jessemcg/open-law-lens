@@ -35,6 +35,7 @@ LEGACY_LABELS = {"reply": "Reply Brief Prep", "respondent": "Respondent’s Brie
                  "opposition": "Opposition to Dismissal"}
 SELECTOR_ERROR = "Use one analysis selector with an absolute --case-dir, without --open-authority."
 ROLES = {"aob": "appellant’s opening brief", "rb": "respondent’s brief", "motion": "opposing appellate motion"}
+FEATURE_LABEL = "Scrutinize Arguments"
 FILING_SIDES = {"own": "My filing", "opposing": "Opposing filing"}
 OPENING_BRIEF_MARKER = "_AOB_"
 CASE_NUMBER = re.compile(r"\b[A-H]\d{6}\b", re.I)
@@ -164,7 +165,7 @@ class CaseRoot:
         with _directory(None, self.path) as fd:
             st = os.fstat(fd)
             if (st.st_dev, st.st_ino) != self.identity:
-                raise AnalysisError("The selected case folder changed. Request Argument Analysis again.")
+                raise AnalysisError("The selected case folder changed. Reopen Scrutinize Arguments and select the filing again.")
             yield fd
 
 
@@ -568,7 +569,7 @@ def _scan_filings(case: CaseRoot, workspace: Path, roles: set[str], allow_ocr: b
     issues: dict[str, list[str]] = {role: [] for role in roles}
     count = 0
     if not shutil.which("pdftotext") or not shutil.which("pdfimages"):
-        raise AnalysisError("Argument Analysis requires Poppler’s pdftotext and pdfimages commands.")
+        raise AnalysisError(f"{FEATURE_LABEL} requires Poppler’s pdftotext and pdfimages commands.")
     with case.open() as fd:
         for base, dirs, names, _walk_fd in os.fwalk(".", dir_fd=fd, follow_symlinks=False):
             parent = Path(base)
@@ -694,7 +695,7 @@ def discover(case: CaseRoot, kind: str, workspace: Path, *, allow_ocr: bool = Fa
                     notice += " The case folder or a verified opening brief must identify the appeal number."
             elif role in required:
                 hint = f" Opening-brief filenames must contain {OPENING_BRIEF_MARKER}." if role == "aob" else ""
-                raise AnalysisError(f"Argument Analysis needs the {ROLES[role]} for this appeal. No verified filing found.{hint}{detail}")
+                raise AnalysisError(f"{FEATURE_LABEL} needs the {ROLES[role]} for this appeal. No verified filing found.{hint}{detail}")
             continue
         if role != "motion" and role in required:
             best = max(f.rank for f in candidates)
@@ -742,7 +743,7 @@ def _extract(root: int, selected: Filing, workspace: Path, allow_ocr: bool) -> t
         with tempfile.TemporaryDirectory(prefix="filing-", dir=workspace) as temp:
             pdf = Path(temp) / "filing.pdf"
             if _copy_pdf(root, selected.path, pdf) != (selected.sha256, selected.signature):
-                raise AnalysisError("The selected filing changed or was replaced. Request Argument Analysis again.")
+                raise AnalysisError("The selected filing changed or was replaced. Reopen Scrutinize Arguments and select the filing again.")
             text, ocr = _filing_text(pdf, allow_ocr)
             if selected.role == "motion":
                 body = any(sum(c.isalnum() for c in sheet) >= 20 for sheet in _pages(text)[1:])

@@ -46,7 +46,7 @@ means `~/.config/open-law-lens/config.json`.
 - California statute and California Rules of Court lookup.
 - Pinned Current Case SOCF and historical suggested-argument Markdown reports above the Research Cache, with per-case SOCF agent-context selection.
 - Research Cache sidebar grouped as **Statutes**, **Case Law**, **Prior Briefing**,
-  **Saved Answers**, and **Argument Analysis**, in that order. Statutes includes all supported court
+  **Saved Answers**, and **Scrutinize Arguments**, in that order. Statutes includes all supported court
   rules; saved answers from every workflow remain answers, not legal authority.
   Statute rows match the reader masthead: full code name with just `§ number`
   beneath it, rather than repeating the code in an abbreviated citation.
@@ -582,7 +582,7 @@ context checkmark starts off for each case and remembers that case's choice
 across app launches. Assess Legal Question always includes its selected fact
 pattern, regardless of this ordinary-question checkmark.
 
-Click **Argument Analysis** next to **Case Question** in the Lens AI panel.
+Click **Scrutinize Arguments** next to **Case Question** in the Lens AI panel.
 Lens lists verified appellate briefs and motions for the current case. Select
 a filing, answer **Whose filing is this?** with **Mine** or **Opposing party’s**
 for a brief, then click **Analyze selected filing**. Even a single match requires
@@ -602,13 +602,16 @@ provisioned local LightOnOCR on scans, click **Check scanned PDFs with local
 OCR**. It only reads staged copies. In standalone Lens, you can choose a case
 folder for one run.
 
-Findings appear in **Answer**: a numbered inventory, followed by premises, law,
-record and a finding for each ground. A missing record page limits the affected
-finding, not the whole analysis. The analysis does not recommend arguments,
-concessions, or draft language. Verify it against the sources. Filing text and
-record excerpts may be sent to the configured **Agent Model** provider.
+For an opposing brief or motion, **Answer** lists only material, verified
+weaknesses, weakest argument first. Each entry points to the contention, shows
+what the checked law or record says, and explains why the flaw matters.
+Supported points and unverified suspicions aren’t listed. For your own brief,
+**Answer** still gives a filing-order review of each ground. The analysis does
+not recommend arguments, concessions, or draft language. Verify it against the
+sources. Filing text and record excerpts may be sent to the configured **Agent
+Model** provider.
 
-**Save** puts the completed answer in the **Argument Analysis** Research Cache
+**Save** puts the completed answer in the **Scrutinize Arguments** Research Cache
 group, labeled **My filing** or **Opposing filing**. Older recommendations in
 that group are labeled **Legacy Brief Prep**.
 **Save Research Set** retains a restorable copy. New runs do not export reports

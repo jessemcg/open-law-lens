@@ -1732,7 +1732,7 @@ RESEARCH_CACHE_GROUPS = (
     ResearchCacheGroup("case_law", "Case Law", ("case",), "cache-case-law", "#3F6696", "#8EB3D8"),
     ResearchCacheGroup("prior_brief", "Prior Briefing", ("prior_brief",), "cache-prior-brief", "#8A6944", "#C8AC84"),
     ResearchCacheGroup("agent_answer", "Saved Answers", ("agent_answer",), "cache-answers", "#78618F", "#B6A1CD"),
-    ResearchCacheGroup("argument_analysis", "Argument Analysis", ("argument_analysis", "brief_prep"),
+    ResearchCacheGroup("argument_analysis", argument_analysis.FEATURE_LABEL, ("argument_analysis", "brief_prep"),
                        "cache-argument-analysis", "#A43E60", "#F0A0B9"),
 )
 
@@ -3760,8 +3760,8 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
         button.add_css_class("flat")
         button.add_css_class("no-bold")
         button.add_css_class("composer-scope-button")
-        button.set_child(self._build_labeled_icon("argument-analysis-symbolic", "Argument Analysis"))
-        button.set_tooltip_text("Find appellate briefs and motions to analyze in the current case")
+        button.set_child(self._build_labeled_icon("argument-analysis-symbolic", argument_analysis.FEATURE_LABEL))
+        button.set_tooltip_text("Check an appellate filing’s arguments against the law and record")
         button.connect("clicked", self._on_argument_analysis_clicked)
         return button
 
@@ -4157,7 +4157,7 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
                 or self._agent_active or self._agent_followup_pending or self._agent_answer_finishing
                 or self._agent_answer_working or getattr(self, "_argument_analysis_dialog", None) is not None
                 or getattr(self, "_argument_analysis_filing_choice", None) is not None):
-            return "Wait for Agent, Argument Analysis, browser recovery, and background work to finish before restarting."
+            return "Wait for Agent, filing review, browser recovery, and background work to finish before restarting."
         if self._has_unsaved_agent_answer() or self._agent_followup_draft or any(
             entry is not None and entry.get_text() for entry in (self.agent_question_entry, self._agent_followup_entry)
         ):
@@ -9932,7 +9932,7 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
 
     def _argument_analysis_busy(self) -> bool:
         if getattr(self, "_agent_active", False):
-            message = "Argument Analysis not started. Save any answer and use /exit in Session first."
+            message = "Filing review not started. Save any answer and use /exit in Session first."
             self._set_composer_error(message)
             self._show_toast(message, error=True)  # Answer polling can refresh the composer status.
             return True
@@ -9942,7 +9942,7 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
                 or getattr(self, "_argument_analysis_dialog", None) is not None):
             # Don't replace the instructions for an already pending filing choice.
             if getattr(self, "_argument_analysis_filing_choice", None) is None:
-                self._set_composer_error("Argument Analysis not started. Open Law Lens is busy; request it again when ready.")
+                self._set_composer_error("Filing review not started. Open Law Lens is busy; try again when ready.")
             return True
         return False
 
@@ -9956,10 +9956,10 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
             root = resolve_case_dir(read_current_case(), resolve_links=False)
         except (CurrentCaseError, OSError, UnicodeError):
             if not standalone():
-                self._set_composer_error("Select a Current Case before opening Argument Analysis.")
+                self._set_composer_error("Select a Current Case before opening Scrutinize Arguments.")
                 return
             chooser = Gtk.FileChooserNative.new(
-                "Choose the case folder for Argument Analysis", self, Gtk.FileChooserAction.SELECT_FOLDER,
+                "Choose the case folder for filing review", self, Gtk.FileChooserAction.SELECT_FOLDER,
                 "Choose", "Cancel",
             )
             self._argument_analysis_dialog = chooser
@@ -10035,13 +10035,13 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
         """Compatibility for explicitly typed Lens CLI selectors, not the GUI catalog."""
         variant = argument_analysis.VARIANTS.get(kind)
         if variant is None:
-            self._set_composer_error("Unknown Argument Analysis action.")
+            self._set_composer_error("Unknown filing review action.")
             return False
         if self._argument_analysis_busy():
             return False
         if self._has_unsaved_agent_answer():
             self._set_composer_error(
-                "Argument Analysis not started. Save the previous answer first, or use Argument Analysis "
+                "Filing review not started. Save the previous answer first, or use Scrutinize Arguments "
                 "in the Lens AI panel to explicitly replace it."
             )
             return False
@@ -10076,7 +10076,7 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
             except (OSError, ValueError) as exc:
                 if workspace is not None:
                     shutil.rmtree(workspace, ignore_errors=True)
-                message = str(exc) if isinstance(exc, argument_analysis.AnalysisError) else "Could not read the case or create private Argument Analysis evidence."
+                message = str(exc) if isinstance(exc, argument_analysis.AnalysisError) else "Could not read the case or create private evidence for filing review."
                 self._agent_prepare_idle(self._set_composer_error, message)
                 return
             GLib.idle_add(self._choose_argument_analysis_filings, request, case, workspace, discovery)
@@ -10151,7 +10151,7 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
             elif not start:
                 self._discard_argument_analysis_filing_choice()
                 self._agent_request_pending = False
-                self._set_composer_message("Argument Analysis canceled.")
+                self._set_composer_message("Filing review canceled.")
             elif chosen.keys() == ambiguous.keys():
                 self._discard_argument_analysis_filing_choice(keep_workspace=True)
                 self._stage_argument_analysis(request, case, workspace, discovery, selected | chosen)
@@ -10287,7 +10287,7 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
                 self._discard_argument_analysis_filing_choice()
                 self._agent_request_generation += 1
                 self._agent_request_pending = False
-                self._set_composer_message("Argument Analysis canceled.")
+                self._set_composer_message("Filing review canceled.")
 
         def analyze(_button: Gtk.Button) -> None:
             if (not current() or selected is None or not proceed.get_sensitive()
@@ -10451,7 +10451,7 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
                                   encoding="utf-8")
             except (OSError, ValueError) as exc:
                 shutil.rmtree(workspace, ignore_errors=True)
-                message = str(exc) if isinstance(exc, argument_analysis.AnalysisError) else "Could not prepare private Argument Analysis evidence."
+                message = str(exc) if isinstance(exc, argument_analysis.AnalysisError) else "Could not prepare private evidence for filing review."
                 prompt = None
             else:
                 message = ""
@@ -10468,7 +10468,7 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
                 context = _AGENT_REQUEST.set(request)
                 try:
                     self._launch_agent_with_prompt_ready(
-                        prompt, workspace, AGENT_MODE_GENERAL, f"Started Argument Analysis: {analysis.label}.",
+                        prompt, workspace, AGENT_MODE_GENERAL, f"Started filing review: {analysis.label}.",
                         profile_key=f"analyze_{analysis.kind}", analysis=analysis,
                     )
                 finally:
@@ -12709,9 +12709,9 @@ class OpenLawLensApp(Adw.Application):
             "TEXT",
         )
         for name, help_text in (
-            ("argument-analysis", "Request Argument Analysis: rb, aob, or motion"),
+            ("argument-analysis", f"Open {argument_analysis.FEATURE_LABEL}: rb, aob, or motion"),
             ("brief-prep", "Legacy analysis selector"),
-            ("case-dir", "Absolute case folder for Argument Analysis"),
+            ("case-dir", "Absolute case folder for filing review"),
         ):
             flags = GLib.OptionFlags.HIDDEN if name == "brief-prep" else GLib.OptionFlags.NONE
             self.add_main_option(name, 0, flags, GLib.OptionArg.STRING, help_text, "TEXT")

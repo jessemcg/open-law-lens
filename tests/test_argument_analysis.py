@@ -401,7 +401,10 @@ class SourceTests(unittest.TestCase):
         self.assertEqual(len(fixture['rubric']), 5)
         skill = (Path(__file__).parents[1] / '.pi/skills/argument-analysis/SKILL.md').read_text()
         for clause in ('all** listed parts in index order', 'each material record-dependent premise',
-                       'published-case floor', 'numbered inventory', 'alternative grounds',
+                       'published-case floor', 'alternative grounds', 'weakest opposing argument first',
+                       'Do not include an inventory or a section on supported or unresolved arguments',
+                       'Do not turn a missing or ambiguously mapped page into a weakness',
+                       'If no material weakness was verified', 'Own filing — keep the filing-order review',
                        'No numeric scores', 'recommended concessions', 'draft language'):
             self.assertIn(clause, skill)
         self.assertNotIn('Suggested reply', skill)

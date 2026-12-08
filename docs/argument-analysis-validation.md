@@ -1,11 +1,11 @@
-# Argument Analysis: workflow and acceptance
+# Scrutinize Arguments: workflow and acceptance
 
-The AI-panel **Argument Analysis** button sits beside **Case Question** and
+The AI-panel **Scrutinize Arguments** button sits beside **Case Question** and
 uses a symbolic document with a magnifier. It opens one local filing picker,
 not a workflow dropdown or a new question scope. Show actual verified filings,
 deduplicate copies, and require an explicit selection even for a single match.
 The analysis variant follows the selected filing. Browsing needs no provider
-or research token. Current Case TUI does not launch Argument Analysis.
+or research token. Current Case TUI does not launch this workflow.
 
 | App selector | Embedded identity | Selected evidence |
 |---|---|---|
@@ -18,6 +18,11 @@ explicit choice of comparison even if only one AOB is listed. Changing sides
 clears the comparison. Motion confirmation is unchanged. Saved provenance
 labels both sides and distinguishes own reviews from opposing analyses without
 changing historical opposing IDs.
+
+For an opposing target, read the whole selected corpus but report only material,
+verified weaknesses, weakest argument first. Cite the decisive source and explain
+why the flaw matters; supported grounds and evidence gaps are not standalone
+items. The own-filing review retains its filing-order format.
 
 Existing external callers can still use Lens’s `app --argument-analysis KIND --case-dir ABSOLUTE`.
 The external selectors retain the original opposing-filing interpretation.
@@ -60,13 +65,13 @@ cases, credentials or model calls. For a private desktop test bus use a distinct
   CLI compatibility and diagnostics resources, and legacy/new cache IDs and
   Research Set restoration.
 - `tests/fixtures/argument_analysis.json`: synthetic briefs, motion, mapped
-  pages, authority passages and a five-ground review rubric. The fixture
-  checks contract and evidence delivery, including the distinction between a
-  foundation objection and preservation of the AOB’s issue; a fake answer
-  cannot establish legal reasoning quality.
+  pages, authority passages and a five-ground weaknesses-only review rubric.
+  It tests what should be ranked, omitted or qualified, including the distinction
+  between a foundation objection and preservation of the AOB’s issue. Offline
+  tests verify the contract and evidence delivery, not legal reasoning quality.
 - `tests/test_workflow_skills.py` and `tests/test_run_metrics_sdk.py`: the real
-  wrapper preloads the base prompt, Legal Researcher and Argument Analysis
-  once, in order. The offline SDK fixture tests confinement, prompt/answer and
+  wrapper preloads the base prompt, Legal Researcher and the `argument-analysis`
+  skill once, in order. The offline SDK fixture tests confinement, prompt/answer and
   follow-up transport with the observer enabled, disabled, missing and failing
   open, and checks metrics for content leaks. PiRunMetrics tests registry parity.
 - `tests/preview_composer.py --auto` and `tests/preview_argument_analysis.py`:

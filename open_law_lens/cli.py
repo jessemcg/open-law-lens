@@ -28,7 +28,7 @@ from .authority_resolver import (
     extract_case_by_cluster_id,
     read_selected_text_from_os,
 )
-from .argument_analysis import AnalysisError, LEGACY_SELECTORS, VARIANTS, parse_selection
+from .argument_analysis import AnalysisError, FEATURE_LABEL, LEGACY_SELECTORS, VARIANTS, parse_selection
 from .cache import JsonCache
 from .cli_commands import build_cli_commands_text
 from .client import (
@@ -1188,7 +1188,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--open-authority",
         help=argparse.SUPPRESS,
     )
-    app_parser.add_argument("--argument-analysis", choices=tuple(VARIANTS), help="request Argument Analysis")
+    app_parser.add_argument("--argument-analysis", choices=tuple(VARIANTS), help=f"open {FEATURE_LABEL} for a filing type")
     app_parser.add_argument("--brief-prep", choices=tuple(LEGACY_SELECTORS), help=argparse.SUPPRESS)
     app_parser.add_argument("--case-dir", help="absolute case folder for --argument-analysis")
     app_parser.set_defaults(func=_cmd_app)
