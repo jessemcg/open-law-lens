@@ -49,7 +49,7 @@ class RunMetricsSDKTests(unittest.TestCase):
                 if workflow.startswith('analyze_'):
                     literal = 'CANARY B123456 argument-analysis manifest é.json'
                     kind = workflow.removeprefix('analyze_')
-                    filings = ({'use': 'target', 'role': kind, 'title': 'Private Fixture Filing',
+                    filings = ({'use': 'target', 'role': kind, 'side': 'opposing', 'title': 'Private Fixture Filing',
                                 'author': 'Private Fixture Filer', 'parts': f'{kind}/manifest.json'},)
                     request = agent_prompts.argument_analysis_request(kind, workspace / literal, filings)
                 else:

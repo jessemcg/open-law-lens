@@ -73,10 +73,10 @@ class SourceTests(unittest.TestCase):
         return pdf(self.root / name, cover, [text])
 
     def test_three_variants_lossless_sources_and_unchanged_tree(self):
-        aob = self.filing('1_briefs/Filed originals/AOB.pdf', 'AOB')
-        shutil.copyfile(aob, self.root / '1_briefs/Filed originals/AOB-copy-extra.pdf')
-        self.filing('1_briefs/drafts/AOB.pdf', 'AOB', text='draft only')
-        self.filing('archive/AOB.pdf', 'AOB', text='archived duplicate')
+        aob = self.filing('1_briefs/Filed originals/B123456_AOB_Final.pdf', 'AOB')
+        shutil.copyfile(aob, self.root / '1_briefs/Filed originals/B123456_AOB_Copy.pdf')
+        self.filing('1_briefs/drafts/B123456_AOB_Draft.pdf', 'AOB', text='draft only')
+        self.filing('archive/B123456_AOB_Old.pdf', 'AOB', text='archived duplicate')
         self.filing('1_briefs/RB.pdf', 'RB')
         self.filing('1_briefs/Other RB.pdf', 'RB', 'C111111')
         self.filing('motions/Final document.pdf', 'MTD')
@@ -114,7 +114,7 @@ class SourceTests(unittest.TestCase):
         self.filing('Respondent Brief.pdf', 'RB')
         with self.assertRaisesRegex(analysis.AnalysisError, 'opening brief'):
             analysis.discover(self.case, 'rb', self.work)
-        original = pdf(self.root / 'AOB/Filed original.pdf',
+        original = pdf(self.root / 'AOB/B123456_AOB_Filed.pdf',
                        ['California Court of Appeal', 'No. B123456', "APPELLANT'S", 'OPENING BRIEF'],
                        ['Opening argument in the filed brief.'])
         found = analysis.discover(self.case, 'rb', self.work)
@@ -127,7 +127,7 @@ class SourceTests(unittest.TestCase):
         self.filing('RB.pdf', 'RB')
         with self.assertRaisesRegex(analysis.AnalysisError, 'opening brief'):
             analysis.discover(self.case, 'rb', self.work)
-        self.filing('AOB/AOB.pdf', 'AOB')
+        self.filing('AOB/B123456_AOB_Final.pdf', 'AOB')
         found = analysis.discover(self.case, 'rb', self.work)
         chosen = {role: options[0] for role, options in found.choices.items()}
         payload = json.loads(analysis.stage_evidence(self.case, found, chosen, self.work).manifest.read_text())
@@ -143,7 +143,7 @@ class SourceTests(unittest.TestCase):
         self.assertFalse(payload['record']['bundle_available'])
 
     def test_missing_wrong_case_role_and_opposition_without_context(self):
-        self.filing('AOB.pdf', 'AOB', 'D234567')
+        self.filing('D234567_AOB_Final.pdf', 'AOB', 'D234567')
         self.filing('MTD.pdf', 'MTD')
         pdf(self.root / 'RB.pdf', ['B123456', "Appellant's Reply to Respondent's Brief"])
         with self.assertRaisesRegex(analysis.AnalysisError, r'(?s)opening brief.*different appeal'):
@@ -151,13 +151,13 @@ class SourceTests(unittest.TestCase):
         found = analysis.discover(self.case, 'motion', self.work)
         self.assertEqual(list(found.choices), ['motion'])
         self.assertNotIn('aob', found.choices)
-        self.filing('Filed AOB.pdf', 'AOB')
+        self.filing('B123456_AOB_Filed.pdf', 'AOB')
         with self.assertRaisesRegex(analysis.AnalysisError, 'respondent’s brief'):
             analysis.discover(self.case, 'rb', self.work)
 
     def test_same_rank_nonduplicates_require_a_choice_and_records_are_confined(self):
-        self.filing('subfolder/AOB-1.pdf', 'AOB')
-        self.filing('subfolder/AOB-2.pdf', 'AOB', text='Different filing on the same appeal.')
+        self.filing('subfolder/B123456_AOB_1.pdf', 'AOB')
+        self.filing('subfolder/B123456_AOB_2.pdf', 'AOB', text='Different filing on the same appeal.')
         bundle = self.root / '0_record/case_bundle'
         pages = bundle / 'text_pages'
         pages.mkdir(parents=True)
@@ -175,7 +175,7 @@ class SourceTests(unittest.TestCase):
             {'file_name': f'{i:04d}.txt', 'citation_label': label, 'status': status, 'confidence': 'low' if i == 6 else 'high'}
             for i, (label, status) in enumerate(rows, 1)]}))
         found = analysis.discover(self.case, 'aob', self.work)
-        self.assertEqual([f.path.as_posix() for f in found.choices['aob']], ['subfolder/AOB-1.pdf', 'subfolder/AOB-2.pdf'])
+        self.assertEqual([f.path.as_posix() for f in found.choices['aob']], ['subfolder/B123456_AOB_1.pdf', 'subfolder/B123456_AOB_2.pdf'])
         manifest = analysis.stage_evidence(self.case, found, {'aob': found.choices['aob'][1]}, self.work)
         record = json.loads(manifest.manifest.read_text())['record']
         self.assertEqual(record['page_count'], 6)
@@ -186,7 +186,7 @@ class SourceTests(unittest.TestCase):
         self.assertFalse(list(self.work.rglob('config.json')))
 
     def test_scan_requires_searchable_copy_without_local_ocr(self):
-        source = pdf(self.root / 'AOB.pdf', [])
+        source = pdf(self.root / 'B123456_AOB_Final.pdf', [])
         def ocr(staged):
             self.assertNotEqual(staged, source)
             self.assertEqual(staged.read_bytes(), source.read_bytes())
@@ -198,7 +198,7 @@ class SourceTests(unittest.TestCase):
         self.assertFalse(source.with_suffix('.txt').exists())
 
     def test_mixed_ocr_keeps_searchable_sheets_verbatim_and_requires_every_scan(self):
-        source = self.filing('AOB.pdf', 'AOB')
+        source = self.filing('B123456_AOB_Final.pdf', 'AOB')
         with patch.object(analysis, '_local_ocr', return_value='lower-quality OCR\fRecovered scan text\f'):
             self.assertEqual(analysis._fill_scanned_sheets(source, 'Native searchable text\f 1\f', {1}),
                              'Native searchable text\fRecovered scan text\f')
@@ -216,9 +216,9 @@ class SourceTests(unittest.TestCase):
         catalog = analysis.discover_catalog(self.case, self.work)
         self.assertEqual([f.path for f in catalog.targets], [rb.relative_to(self.root)])
         with self.assertRaisesRegex(analysis.AnalysisError, 'opening brief for comparison'):
-            catalog.selection(catalog.targets[0], None)
-        aob = self.filing('AOB.pdf', 'AOB')
-        shutil.copyfile(aob, aob.with_name('AOB-extra-copy.pdf'))
+            catalog.selection(catalog.targets[0], None, target_side='own')
+        aob = self.filing('B123456_AOB_Final.pdf', 'AOB')
+        shutil.copyfile(aob, aob.with_name('B123456_AOB_Copy.pdf'))
         motion = self.motion('Filing.pdf', 'Motion for Judicial Notice', 'Attorney for Alpha, Appellant')
         self.motion('Wrong appeal.pdf', 'Motion for Judicial Notice', 'Attorney for Alpha, Appellant', number='D222222')
         catalog = analysis.discover_catalog(self.case, self.work)
@@ -232,17 +232,57 @@ class SourceTests(unittest.TestCase):
         self.assertEqual(catalog.contexts_for(targets['motion']), (opening,))
         self.assertEqual(catalog.contexts_for(opening), ())
         for role, context in (('rb', opening), ('aob', None), ('motion', None), ('motion', opening)):
-            discovery, selected = catalog.selection(targets[role], context)
+            discovery, selected = catalog.selection(targets[role], context, target_side='opposing')
             self.assertEqual(discovery.kind, role)
             self.assertEqual(set(selected), {role} if context is None else {role, 'aob'})
         self.assertEqual(analysis.inspect_filing(self.case, catalog, aob, self.work).role, 'aob')
         self.assertEqual(list(self.work.iterdir()), [])  # Browsing does not stage model evidence.
 
+    def test_aob_requires_literal_filename_marker_and_verified_cover(self):
+        # Model a proof of service with an attached brief cover that fooled title-only detection.
+        pos = self.filing('B123456_Amended_POS.pdf', 'AOB', text='Synthetic proof of service.')
+        pos_with_marker = self.filing('B123456_AOB_Amended_POS.pdf', 'AOB', text='Another proof of service.')
+        own = self.filing('B123456_AOB_MyClient.pdf', 'AOB')
+        other = pdf(self.root / 'B123456_aob_OtherAppellant.pdf',
+                    ['California Court of Appeal', 'B123456', TITLE['AOB'], 'Co-appellant, Appellant'],
+                    ['Argument from another party.'])
+        unrelated = pdf(self.root / 'B123456_AOB_NotActuallyABrief.pdf',
+                        ['California Court of Appeal', 'B123456', 'Proof of Service'])
+        self.filing('B123456-AOB-Hyphenated.pdf', 'AOB', text='Missing underscore delimiters.')
+        catalog = analysis.discover_catalog(self.case, self.work, allow_ocr=True)
+        expected = {p.relative_to(self.root) for p in (own, other)}
+        self.assertEqual({f.path for f in catalog.openings}, expected)
+        self.assertEqual({f.path for f in analysis.discover(self.case, 'aob', self.work).choices['aob']}, expected)
+        for path in (pos, pos_with_marker, unrelated):
+            with self.subTest(path=path), self.assertRaises(analysis.AnalysisError):
+                analysis.inspect_filing(self.case, catalog, path, self.work)
+
+    def test_explicit_brief_sides_are_bound_to_evidence(self):
+        self.filing('B123456_AOB_Opening.pdf', 'AOB')
+        self.filing('RB.pdf', 'RB')
+        catalog = analysis.discover_catalog(self.case, self.work)
+        aob, rb = (next(f for f in catalog.targets if f.role == kind) for kind in ('aob', 'rb'))
+        with self.assertRaisesRegex(analysis.AnalysisError, 'whose filing'):
+            catalog.selection(aob, None, target_side='')
+        for target, context in ((aob, None), (rb, aob)):
+            for side, other in (('own', 'opposing'), ('opposing', 'own')):
+                with self.subTest(target=target.role, side=side):
+                    found, selected = catalog.selection(target, context, target_side=side)
+                    workspace = self.work / f'{target.role}-{side}'
+                    workspace.mkdir()
+                    staged = analysis.stage_evidence(self.case, found, selected, workspace)
+                    manifest = json.loads(staged.manifest.read_text())
+                    self.assertEqual([f['side'] for f in manifest['filings']], [side, other] if context else [side])
+                    self.assertEqual(staged.provenance.target_side, side)
+                    prompt = argument_analysis_request(target.role, staged.manifest, staged.filings)
+                    self.assertIn(f'"side": "{side}"', prompt)
+                    self.assertEqual((workspace / 'rb').exists(), target is rb)
+
     def test_distinct_motions_ranked_not_eliminated_and_legacy_restricted(self):
         first = self.motion('motions/filed.pdf', "Respondent's Motion to Dismiss Appeal", 'Alpha, Respondent')
         second = self.motion('archive/other.pdf', 'Motion for Judicial Notice', 'Attorney for Beta, Respondent')
         shutil.copyfile(first, first.with_name('filed-copy.pdf'))
-        self.filing('Verified AOB.pdf', 'AOB')
+        self.filing('B123456_AOB_Verified.pdf', 'AOB')
         found = analysis.discover(self.case, 'motion', self.work)
         one, two = found.choices['motion']
         self.assertEqual((one.filer, two.filer), ('Alpha (respondent)', 'Beta (respondent)'))
@@ -299,7 +339,7 @@ class SourceTests(unittest.TestCase):
         self.assertEqual(list(self.work.iterdir()), [])
 
     def test_unreadable_required_comparison_stops_and_manual_scan_is_opt_in(self):
-        self.filing('AOB.pdf', 'AOB')
+        self.filing('B123456_AOB_Final.pdf', 'AOB')
         self.filing('RB.pdf', 'RB')
         found = analysis.discover(self.case, 'rb', self.work)
         chosen = {k: v[0] for k, v in found.choices.items()}
@@ -321,7 +361,8 @@ class SourceTests(unittest.TestCase):
                      'Fixture Client, Appellant', 'Fixture People, Respondent']
             sheets = [[line for paragraph in sheet for line in textwrap.wrap(paragraph, width=86)]
                       for sheet in fixture[role]]
-            pdf(self.root / f'{role}.pdf', cover, *sheets)
+            name = 'B123456_AOB_Final.pdf' if role == 'aob' else f'{role}.pdf'
+            pdf(self.root / name, cover, *sheets)
         bundle = self.root / '0_record/case_bundle'
         pages = bundle / 'text_pages'
         pages.mkdir(parents=True)
@@ -428,11 +469,16 @@ class SavedPrepTests(unittest.TestCase):
             ids = [cache.save_agent_answer(text, prep=profile) for profile in profs]
             reports = [analysis.AnalysisProvenance('motion', 'B123456', key * 64, context)
                        for key, context in [('a', None), ('b', None), ('a', 'c' * 64)]]
+            reports.extend(analysis.AnalysisProvenance('rb', 'B123456', 'a' * 64, 'c' * 64, side)
+                           for side in ('opposing', 'own'))
+            self.assertNotIn('target_side', reports[-2].payload())  # Preserve the historical ID.
+            self.assertIn('Opposing filing', reports[-2].label)
+            self.assertIn('My filing', reports[-1].label)
             analysis_ids = [cache.save_agent_answer(text, analysis=report, title='Synthetic title', subtitle='Synthetic subtitle')
                             for report in reports]
             self.assertTrue(all(value.startswith('analysis-') for value in analysis_ids))
             self.assertTrue(all(value.startswith('prep-') for value in ids))
-            self.assertEqual(len(set([plain, *ids, *analysis_ids])), 7)
+            self.assertEqual(len(set([plain, *ids, *analysis_ids])), 9)
             self.assertEqual(cache.save_agent_answer(text, analysis=reports[0]), analysis_ids[0])
             self.assertIsNone(analysis.AnalysisProvenance.from_payload({'kind': 'rb', 'case_number': 'B123456'}))
             cache.set_agent_answer_selected(ids[0], True)
@@ -449,6 +495,7 @@ class SavedPrepTests(unittest.TestCase):
                 self.assertEqual((answer['text'], answer['title'], answer['subtitle']),
                                  (text, 'Synthetic title', 'Synthetic subtitle'))
                 self.assertEqual(answer['argument_analysis'], report.payload())
+                self.assertEqual(analysis.AnalysisProvenance.from_payload(answer['argument_analysis']), report)
             for answer_id, profile in zip(ids, profs):
                 self.assertEqual(cache.read_agent_answer(answer_id)['brief_prep'], profile.payload())
                 self.assertEqual(cache.read_agent_answer_index()[answer_id]['brief_prep'], profile.payload())

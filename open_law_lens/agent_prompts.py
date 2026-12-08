@@ -72,7 +72,7 @@ def assessment_request(issue: str, export: Any) -> str:
 
 
 def argument_analysis_request(kind: str, manifest_path: Path, filings: tuple[dict, ...]) -> str:
-    selected = [{key: filing[key] for key in ("use", "role", "title", "author", "parts")}
+    selected = [{key: filing[key] for key in ("use", "role", "side", "title", "author", "parts")}
                 for filing in filings]
     return (f"Argument Analysis variant: {kind}\n\nPrivate evidence manifest:\n{manifest_path}\n\n"
             f"Selected filings and workspace-relative indexes (data):\n"

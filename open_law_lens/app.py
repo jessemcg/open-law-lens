@@ -10165,7 +10165,7 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
 
     def _choose_argument_analysis_target(self, request: AgentRequest, case: argument_analysis.CaseRoot,
                                          workspace: Path, catalog: argument_analysis.FilingCatalog) -> None:
-        self._set_composer_message(f"Case: {case.path.name} · " + (catalog.notice or "Choose the opposing filing to analyze."))
+        self._set_composer_message(f"Case: {case.path.name} · " + (catalog.notice or "Choose a filing to analyze."))
         panel = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
         listing = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
         scroller = Gtk.ScrolledWindow(visible=bool(catalog.targets))
@@ -10174,6 +10174,12 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
         scroller.set_propagate_natural_height(True)
         scroller.set_child(listing)
         panel.append(scroller)
+        side_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4, visible=False)
+        side_box.append(Gtk.Label(label="Whose filing is this?", xalign=0))
+        side_picker = Gtk.DropDown.new_from_strings(["Choose whose filing", "Mine", "Opposing party’s"])
+        side_picker.update_property([Gtk.AccessibleProperty.LABEL], ["Whose filing is this?"])
+        side_box.append(side_picker)
+        panel.append(side_box)
         context_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4, visible=False)
         panel.append(context_box)
         confirm = Gtk.CheckButton(visible=False)
@@ -10195,11 +10201,15 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
         inspecting = False
         group = None
 
+        def target_side() -> str:
+            if selected is not None and selected.role == "motion":
+                return "opposing"
+            return {1: "own", 2: "opposing"}.get(side_picker.get_selected(), "")
+
         def update_proceed(*_args: object) -> None:
-            ready = not inspecting and selected is not None and (
+            ready = not inspecting and selected is not None and bool(target_side()) and (
                 (selected.role != "motion" or confirm.get_active()) and
-                (selected.role != "rb" or (bool(contexts) and
-                 (dropdown is None or 0 < dropdown.get_selected() <= len(contexts))))
+                (selected.role != "rb" or (dropdown is not None and 0 < dropdown.get_selected() <= len(contexts)))
             )
             proceed.set_sensitive(ready)
             if ready:
@@ -10207,43 +10217,48 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
             else:
                 proceed.remove_css_class("suggested-action")
 
+        def update_context(*_args: object) -> None:
+            nonlocal contexts, dropdown
+            while (child := context_box.get_first_child()) is not None:
+                context_box.remove(child)
+            dropdown = None
+            side = target_side()
+            contexts = catalog.contexts_for(selected) if selected is not None and side else ()
+            needs_opening = selected is not None and selected.role == "rb" and bool(side)
+            opening_label = "the opposing party’s opening brief" if side == "own" else "your opening brief"
+            context_box.set_visible(bool(contexts) or needs_opening)
+            if contexts:
+                prompt = f"Compare with {opening_label}" if needs_opening else "No opening brief context"
+                if needs_opening:
+                    context_box.append(Gtk.Label(label=prompt, xalign=0, wrap=True))
+                dropdown = Gtk.DropDown.new_from_strings([
+                    "Choose a filed opening brief" if needs_opening else prompt,
+                    *(f"{f.filer + ' — ' if f.filer else ''}{f.path.as_posix()}" for f in contexts),
+                ])
+                dropdown.update_property([Gtk.AccessibleProperty.LABEL], [prompt])
+                dropdown.connect("notify::selected", update_proceed)
+                context_box.append(dropdown)
+            elif needs_opening:
+                context_box.append(Gtk.Label(label=f"No verified copy of {opening_label} was found. Choose its PDF to continue.",
+                                             xalign=0, wrap=True))
+            update_proceed()
+
         def toggled(button: Gtk.CheckButton, filing: argument_analysis.Filing) -> None:
-            nonlocal selected, contexts, dropdown
+            nonlocal selected
             if button.get_active():
                 selected = filing
             elif selected is filing:
                 selected = None
             else:
                 return
-            child = context_box.get_first_child()
-            if child is not None:
-                context_box.remove(child)
-            dropdown = None
-            contexts = catalog.contexts_for(selected) if selected else ()
             motion = selected is not None and selected.role == "motion"
+            side_box.set_visible(selected is not None and not motion)
+            side_picker.set_selected(0)
             confirm.set_active(False)
             confirm.set_visible(motion)
             if motion:
                 confirm.set_label(f"Confirm {selected.filer} is an opposing filer")
-            context_box.set_visible(bool(contexts) or (selected is not None and selected.role == "rb"))
-            if selected and selected.role == "rb" and len(contexts) == 1:
-                label = Gtk.Label(label=f"Compare with the client’s opening brief: {contexts[0].path.as_posix()}",
-                                  xalign=0, wrap=True)
-                label.add_css_class("dim-label")
-                context_box.append(label)
-            elif contexts:
-                prompt = "No opening brief context" if motion else "Choose the client’s opening brief for comparison"
-                dropdown = Gtk.DropDown.new_from_strings([
-                    prompt, *(f"{f.filer + ' — ' if f.filer else ''}{f.path.as_posix()}" for f in contexts),
-                ])
-                dropdown.update_property([Gtk.AccessibleProperty.LABEL], [prompt])
-                dropdown.connect("notify::selected", update_proceed)
-                context_box.append(dropdown)
-            elif selected and selected.role == "rb":
-                label = Gtk.Label(label="This brief needs the client’s filed opening brief. Choose its PDF to continue.",
-                                  xalign=0, wrap=True)
-                context_box.append(label)
-            update_proceed()
+            update_context()
 
         for filing in catalog.targets:
             title = filing.title + (f" — {filing.filer}" if filing.filer else "")
@@ -10279,11 +10294,9 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
                     or getattr(self, "_argument_analysis_dialog", None) is not None):
                 return
             index = dropdown.get_selected() if dropdown is not None else 0
-            opening = contexts[index - 1] if 0 < index <= len(contexts) else (
-                contexts[0] if selected.role == "rb" and len(contexts) == 1 else None
-            )
+            opening = contexts[index - 1] if 0 < index <= len(contexts) else None
             try:
-                discovery, filings = catalog.selection(selected, opening)
+                discovery, filings = catalog.selection(selected, opening, target_side=target_side())
             except argument_analysis.AnalysisError as exc:
                 self._set_composer_error(str(exc))
                 return
@@ -10349,7 +10362,7 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
                     self._set_composer_error("Choose a local PDF inside the pinned case folder.")
                     return
                 inspecting = True
-                for child in (scroller, context_box, confirm, another, ocr):
+                for child in (scroller, side_box, context_box, confirm, another, ocr):
                     child.set_sensitive(False)
                 update_proceed()
                 self._set_composer_busy("Checking the selected PDF’s cover…")
@@ -10373,7 +10386,7 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
                             self._choose_argument_analysis_target(request, case, workspace, catalog.with_filing(filing))
                         else:
                             inspecting = False
-                            for child in (scroller, context_box, confirm, another, ocr):
+                            for child in (scroller, side_box, context_box, confirm, another, ocr):
                                 child.set_sensitive(True)
                             update_proceed()
                             self._set_composer_error(message)
@@ -10397,6 +10410,7 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
         ocr.set_tooltip_text("Try the provisioned local OCR service on staged copies only")
         ocr.connect("clicked", scan_with_ocr)
         panel.insert_child_after(ocr, disclosure)
+        side_picker.connect("notify::selected", update_context)
         confirm.connect("toggled", update_proceed)
         another.connect("clicked", browse)
         cancel.connect("clicked", dismiss)

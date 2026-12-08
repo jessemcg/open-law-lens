@@ -584,18 +584,20 @@ pattern, regardless of this ordinary-question checkmark.
 
 Click **Argument Analysis** next to **Case Question** in the Lens AI panel.
 Lens lists verified appellate briefs and motions for the current case. Select
-an actual filing, then click **Analyze selected filing**. Even a single match
-appears as a selectable row; Lens does not start the analysis for you. Opening
-the list is local and does not require a model or a CourtListener token.
+a filing, answer **Whose filing is this?** with **Mine** or **Opposing party’s**
+for a brief, then click **Analyze selected filing**. Even a single match requires
+selection. Opening the list is local and does not require a model or a CourtListener token.
 
-Lens selects the analysis based on the filing. A respondent’s brief is checked
-against the client’s filed opening brief (choose the comparison if more than
-one is plausible). An opposing opening brief is analyzed on its own. For a
-motion, confirm that the named filer is opposing; optionally include a verified
-opening brief as context. Lens never substitutes a summary or draft for a
-required filing.
+An opening brief is analyzed on its own. For your respondent’s brief, select
+the opposing party’s filed opening brief for comparison. For an opposing
+respondent’s brief, select your filed opening brief. Lens reads both in full.
+For a motion, confirm that the named filer is opposing; optionally include a
+verified opening brief as context. Lens never substitutes a summary or draft for
+a required filing.
 
-**Choose another PDF…** uses the same cover and case checks. To try already
+Opening-brief filenames must contain `_AOB_`, regardless of which party filed
+them, and the cover must corroborate the filing. **Choose another PDF…** uses
+the same filename, cover, and case checks. To try already
 provisioned local LightOnOCR on scans, click **Check scanned PDFs with local
 OCR**. It only reads staged copies. In standalone Lens, you can choose a case
 folder for one run.
@@ -607,7 +609,8 @@ concessions, or draft language. Verify it against the sources. Filing text and
 record excerpts may be sent to the configured **Agent Model** provider.
 
 **Save** puts the completed answer in the **Argument Analysis** Research Cache
-group. Older recommendations in that group are labeled **Legacy Brief Prep**.
+group, labeled **My filing** or **Opposing filing**. Older recommendations in
+that group are labeled **Legacy Brief Prep**.
 **Save Research Set** retains a restorable copy. New runs do not export reports
 or write to the case. Exit the previous session before opening a new picker.
 Lens asks before replacing an unsaved answer. Busy requests aren’t queued or retried.

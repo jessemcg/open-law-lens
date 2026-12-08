@@ -35,6 +35,8 @@ LEGACY_LABELS = {"reply": "Reply Brief Prep", "respondent": "Respondent’s Brie
                  "opposition": "Opposition to Dismissal"}
 SELECTOR_ERROR = "Use one analysis selector with an absolute --case-dir, without --open-authority."
 ROLES = {"aob": "appellant’s opening brief", "rb": "respondent’s brief", "motion": "opposing appellate motion"}
+FILING_SIDES = {"own": "My filing", "opposing": "Opposing filing"}
+OPENING_BRIEF_MARKER = "_AOB_"
 CASE_NUMBER = re.compile(r"\b[A-H]\d{6}\b", re.I)
 COVER_CASE = re.compile(r"\b([A-H])\s*[- ]?\s*(\d{6})\b", re.I)
 ROLE_PATTERNS = {
@@ -98,9 +100,12 @@ class AnalysisProvenance:
     case_number: str
     target_sha256: str
     context_sha256: str | None = None
+    target_side: str = "opposing"
 
     def __post_init__(self) -> None:
-        if (self.kind not in VARIANTS or not CASE_NUMBER.fullmatch(self.case_number)
+        if (self.kind not in VARIANTS or self.target_side not in FILING_SIDES
+                or (self.kind == "motion" and self.target_side != "opposing")
+                or not CASE_NUMBER.fullmatch(self.case_number)
                 or not self.case_number.isupper()
                 or (self.kind == "rb" and self.context_sha256 is None)
                 or (self.kind == "aob" and self.context_sha256 is not None)
@@ -110,10 +115,13 @@ class AnalysisProvenance:
 
     @property
     def label(self) -> str:
-        return f"{self.case_number} · {VARIANTS[self.kind].label.rstrip('…')}"
+        return f"{self.case_number} · {VARIANTS[self.kind].label.rstrip('…')} · {FILING_SIDES[self.target_side]}"
 
     def payload(self) -> dict[str, str]:
         data = {"kind": self.kind, "case_number": self.case_number, "target_sha256": self.target_sha256}
+        # Opposing was the original (implicit) mode; keep its existing answer IDs.
+        if self.target_side != "opposing":
+            data["target_side"] = self.target_side
         if self.context_sha256 is not None:
             data["context_sha256"] = self.context_sha256
         return data
@@ -123,10 +131,11 @@ class AnalysisProvenance:
         if isinstance(value, dict):
             kind, case, target, context = (value.get(key) for key in
                                           ("kind", "case_number", "target_sha256", "context_sha256"))
-            if (all(isinstance(v, str) for v in (kind, case, target))
+            side = value.get("target_side", "opposing")
+            if (all(isinstance(v, str) for v in (kind, case, target, side))
                     and (context is None or isinstance(context, str))):
                 try:
-                    return cls(kind, case, target, context)
+                    return cls(kind, case, target, context, side)
                 except AnalysisError:
                     pass
         return None
@@ -317,8 +326,16 @@ def _cover(text: str) -> tuple[str, str] | None:
 
 def _hints(path: Path) -> set[str]:
     name = re.sub(r"[_-]+", " ", path.stem.lower())
-    patterns = {"aob": r"\baob\b|opening", "rb": r"\brb\b|respondent.*brief", "motion": r"motion|dismiss|\bmtd\b"}
-    return {role for role, pattern in patterns.items() if re.search(pattern, name)}
+    patterns = {"rb": r"\brb\b|respondent.*brief", "motion": r"motion|dismiss|\bmtd\b"}
+    roles = {role for role, pattern in patterns.items() if re.search(pattern, name)}
+    if _opening_brief_filename(path):
+        roles.add("aob")
+    return roles
+
+
+def _opening_brief_filename(path: Path) -> bool:
+    name = path.stem.upper()
+    return OPENING_BRIEF_MARKER in name and not re.search(r"(?:^|_)AMENDED_POS(?:_|$)", name)
 
 
 def _draft(path: Path) -> bool:
@@ -463,6 +480,7 @@ class Discovery:
     allow_ocr: bool
     legacy_dismissal: bool = False
     notice: str = ""
+    target_side: str = "opposing"
 
     def with_motion(self, filing: Filing) -> Discovery:
         motions = (filing, *(f for f in self.choices.get("motion", ()) if f.sha256 != filing.sha256))
@@ -491,6 +509,10 @@ def _copy_pdf(root: int, relative: Path, dest: Path) -> tuple[str, tuple[int, ..
 
 def _inspect(root: int, relative: Path, work: Path, roles: set[str], allow_ocr: bool,
              expected: str | None, *, manual: bool = False) -> Filing | None:
+    if not _opening_brief_filename(relative):
+        roles = roles - {"aob"}
+    if not roles:
+        return None
     with tempfile.TemporaryDirectory(prefix="filing-", dir=work) as temp:
         pdf = Path(temp) / "filing.pdf"
         digest, signature = _copy_pdf(root, relative, pdf)
@@ -616,9 +638,12 @@ class FilingCatalog:
             return tuple(f for f in self.openings if f.filer)
         return ()
 
-    def selection(self, target: Filing, opening: Filing | None) -> tuple[Discovery, dict[str, Filing]]:
+    def selection(self, target: Filing, opening: Filing | None, *,
+                  target_side: str) -> tuple[Discovery, dict[str, Filing]]:
         if not any(target is f for f in self.targets):
             raise AnalysisError("Choose a verified filing from this list.")
+        if target_side not in FILING_SIDES or (target.role == "motion" and target_side != "opposing"):
+            raise AnalysisError("Choose whose filing this is.")
         contexts = self.contexts_for(target)
         if ((target.role == "rb" and opening is None)
                 or (opening is not None and not any(opening is f for f in contexts))):
@@ -627,7 +652,7 @@ class FilingCatalog:
         if opening is not None:
             chosen["aob"] = opening
         return (Discovery(target.role, self.case_number, {role: (f,) for role, f in chosen.items()},
-                          self.allow_ocr, self.legacy_dismissal), chosen)
+                          self.allow_ocr, self.legacy_dismissal, target_side=target_side), chosen)
 
 
 def discover_catalog(case: CaseRoot, workspace: Path, *, allow_ocr: bool = False) -> FilingCatalog:
@@ -668,7 +693,8 @@ def discover(case: CaseRoot, kind: str, workspace: Path, *, allow_ocr: bool = Fa
                 if number is None:
                     notice += " The case folder or a verified opening brief must identify the appeal number."
             elif role in required:
-                raise AnalysisError(f"Argument Analysis needs the {ROLES[role]} for this appeal. No verified filing found.{detail}")
+                hint = f" Opening-brief filenames must contain {OPENING_BRIEF_MARKER}." if role == "aob" else ""
+                raise AnalysisError(f"Argument Analysis needs the {ROLES[role]} for this appeal. No verified filing found.{hint}{detail}")
             continue
         if role != "motion" and role in required:
             best = max(f.rank for f in candidates)
@@ -702,7 +728,10 @@ def _inspect_selected(case: CaseRoot, catalog: FilingCatalog, path: Path, worksp
         except _FILE_ERRORS as exc:
             raise AnalysisError(_failure(exc)) from exc
     if filing is None:
-        raise AnalysisError("Could not verify an appellate filing title, appeal number and (for a motion) the filer on the cover.")
+        hint = (f" Choose the opening brief itself (with {OPENING_BRIEF_MARKER} in its filename), not an amended proof of service."
+                if not catalog.motion_only and not _opening_brief_filename(relative) else "")
+        raise AnalysisError("Could not verify an appellate filing title, appeal number and (for a motion) the filer on the cover."
+                            + hint)
     if catalog.legacy_dismissal and not filing.legacy_dismissal:
         raise AnalysisError("This legacy request is limited to a respondent’s motion to dismiss the appeal.")
     return filing
@@ -865,7 +894,8 @@ def stage_evidence(case: CaseRoot, discovery: Discovery, chosen: dict[str, Filin
     if kind == "motion" and (not target.filer or opposing_filer != target.filer
                              or (discovery.legacy_dismissal and not target.legacy_dismissal)):
         raise AnalysisError("Select a verified motion and confirm its identified filer is opposing.")
-    provenance = AnalysisProvenance(kind, discovery.case_number, target.sha256, context.sha256 if context else None)
+    provenance = AnalysisProvenance(kind, discovery.case_number, target.sha256, context.sha256 if context else None,
+                                    discovery.target_side)
     record: dict = {"bundle_available": False, "page_map_status": "unavailable", "mapped_pages": 0,
                     "page_count": 0, "unmapped_or_ambiguous_pages": None, "omitted_text_pages": None,
                     "note": "No confined record bundle was available."}
@@ -881,7 +911,10 @@ def stage_evidence(case: CaseRoot, discovery: Discovery, chosen: dict[str, Filin
                  "page_boundary": "form feed (U+000C) separates PDF sheets, not verified pinpoints"},
                 workspace / role, workspace=workspace,
             )
-            files.append({"role": role, "use": "target" if selected is target else contexts[kind],
+            side = (discovery.target_side if selected is target else
+                    "unspecified" if kind == "motion" else
+                    "opposing" if discovery.target_side == "own" else "own")
+            files.append({"role": role, "use": "target" if selected is target else contexts[kind], "side": side,
                           "title": selected.title, "author": selected.filer or ("appellant" if role == "aob" else "respondent"),
                           "source": selected.path.as_posix(), "ocr": ocr,
                           "parts": str(Path(artifact["manifest_path"]).relative_to(workspace))})

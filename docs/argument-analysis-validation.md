@@ -9,11 +9,18 @@ or research token. Current Case TUI does not launch Argument Analysis.
 
 | App selector | Embedded identity | Selected evidence |
 |---|---|---|
-| `rb` | `analyze_rb` | RB target; required client AOB comparison |
-| `aob` | `analyze_aob` | Opposing AOB target only |
+| `rb` | `analyze_rb` | Own or opposing RB target; required AOB comparison from the other side |
+| `aob` | `analyze_aob` | Own or opposing AOB target only |
 | `motion` | `analyze_motion` | Explicitly selected motion with confirmed opposing filer; optional, explicitly selected AOB by an identified filer |
 
+The inline picker requires an explicit brief-side choice and, for an RB, an
+explicit choice of comparison even if only one AOB is listed. Changing sides
+clears the comparison. Motion confirmation is unchanged. Saved provenance
+labels both sides and distinguishes own reviews from opposing analyses without
+changing historical opposing IDs.
+
 Existing external callers can still use Lens’s `app --argument-analysis KIND --case-dir ABSOLUTE`.
+The external selectors retain the original opposing-filing interpretation.
 A `requested` receipt confirms dispatch, not a model launch or answer. The
 hidden `--brief-prep` selector retains its own receipt and compatibility
 mapping (`reply` → `rb`, `respondent` → `aob`, `opposition` → `motion` limited to
@@ -23,7 +30,12 @@ only, not the case, filer, title, fingerprint, request or answer. Old `prep_*`
 identities and historical recommendations are not reclassified as analyses.
 
 The private manifest distinguishes the target, comparison/context and partial
-record availability. Filing indexes resolve beside their parts; record map
+record availability. It marks each selected filing `own`, `opposing`, or
+`unspecified` (optional motion context only). AOB verification requires the
+literal `_AOB_` filename marker (case-insensitive) and corroborating cover/case
+evidence, including for manual picks and OCR. An `Amended_POS` filename is not
+an opening brief even if the marker is also present. Filing indexes resolve
+beside their parts; record map
 entries resolve from `record/`. Candidate discovery uses bounded cover matter
 and does not export any candidate. Selected source files are re-opened through
 the pinned case root and checked against the verified identity and SHA-256.
@@ -42,7 +54,8 @@ cases, credentials or model calls. For a private desktop test bus use a distinct
 - `tests/test_argument_analysis.py`: full selected-filing part transport,
   source immutability, a pinned root and re-opened files, missing/unreadable
   briefs, OCR opt-in/unavailable, explicit motion and filer checks, exclusions,
-  multiple motions and co-parties, display rank without dropping distinct motions,
+  multiple motions and co-parties, literal AOB marker and amended POS exclusion,
+  both brief-side choices and ID round-trips, display rank without dropping distinct motions,
   no unselected corpus leakage, mapping confidence/uniqueness and exact labels,
   CLI compatibility and diagnostics resources, and legacy/new cache IDs and
   Research Set restoration.
@@ -58,8 +71,8 @@ cases, credentials or model calls. For a private desktop test bus use a distinct
   open, and checks metrics for content leaks. PiRunMetrics tests registry parity.
 - `tests/preview_composer.py --auto` and `tests/preview_argument_analysis.py`:
   responsive composer placement and real GTK/Vte with fake Pi for cold/warm
-  compatibility dispatch, the mixed and single-filing catalog, motion selection/
-  confirmation, busy/unsaved guards, cancellation,
+  compatibility dispatch, the mixed and single-filing catalog, own and opposing
+  brief selections, motion selection/confirmation, busy/unsaved guards, cancellation,
   pinned follow-ups, interrupted-answer refusal, Save and mixed Research Sets.
 - Current Case TUI’s synthetic mouse/PTY checks use the existing Calendar Due
   Dates submenu; the obsolete Lens dispatcher and shortcut test were removed.

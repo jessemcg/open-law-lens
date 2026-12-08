@@ -34,7 +34,9 @@ def fake_pi():
         assert 'Argument Analysis variant: rb' in args[-1]
         assert evidence['case_number'] == 'B123456'
         assert [s['role'] for s in evidence['filings']] == ['rb', 'aob']
-        assert evidence['filings'][1]['source'] == 'AOB/AOB-two.pdf'
+        assert evidence['filings'][1]['source'] == 'AOB/B123456_AOB_Two.pdf'
+        assert [f['side'] for f in evidence['filings']] in (['own', 'opposing'], ['opposing', 'own'])
+        assert all(f'"side": "{f["side"]}"' in args[-1] for f in evidence['filings'])
         assert 'aob/manifest.json' in args[-1] and 'rb/manifest.json' in args[-1]
         assert 'socf' not in evidence and not (workspace / 'fact_pattern').exists()
     else:
@@ -42,6 +44,7 @@ def fake_pi():
         assert 'Argument Analysis variant: motion' in args[-1]
         assert evidence['case_number'] == 'D234567'
         assert [s['role'] for s in evidence['filings']] == ['motion']
+        assert evidence['filings'][0]['side'] == 'opposing'
     log = Path(os.environ['PI_CODING_AGENT_SESSION_DIR']) / 'synthetic.jsonl'
     token = os.environ['OPEN_LAW_LENS_AGENT_FOLLOWUP_TOKEN']
     log.write_text(json.dumps({'type': 'session', 'cwd': str(workspace)}) + '\n')
@@ -102,9 +105,15 @@ def cold_button(*, hold: bool) -> int:
             panel, _ = choice
             row = panel.get_first_child().get_child().get_child().get_first_child()
             assert row is not None and row.get_next_sibling() is None
-            assert 'Unusual Name.pdf' in row.get_child().get_text()
+            assert 'C555555_AOB_Opening.pdf' in row.get_child().get_text()
             assert not row.get_active() and not window._agent_active
-            assert not panel.get_last_child().get_last_child().get_sensitive()
+            proceed = panel.get_last_child().get_last_child()
+            assert not proceed.get_sensitive()
+            row.set_active(True)
+            assert not proceed.get_sensitive()
+            side = panel.get_first_child().get_next_sibling().get_last_child()
+            side.set_selected(1)
+            assert proceed.get_sensitive() and not window._agent_active
             model_check.assert_not_called()
             checked = True
             print('PASS fresh app launch: first click shows one filing, no model check or launch', flush=True)
@@ -175,7 +184,7 @@ def primary(root: Path, original: Path, other: Path, *, ambiguous: bool, hold_ch
                 resume_at = time.monotonic() + 15
                 yield lambda: time.monotonic() >= resume_at
             picker = panel.get_first_child().get_child().get_child().get_last_child()
-            assert picker.get_child().get_text() == 'AOB/AOB-two.pdf'
+            assert picker.get_child().get_text() == 'AOB/B123456_AOB_Two.pdf'
             picker.set_active(True)
             assert proceed.get_sensitive()
             proceed.emit('clicked')
@@ -185,6 +194,7 @@ def primary(root: Path, original: Path, other: Path, *, ambiguous: bool, hold_ch
         assert app.get_windows() == [window]
         assert window._agent_subview_name == 'answer'
         assert window._agent_analysis.case_number == 'B123456'
+        assert window._agent_analysis.target_side == 'opposing'  # CLI contract is unchanged.
         assert window._agent_last_answer_text == ANSWER
         assert window._agent_save_answer_button.get_sensitive()
         generation = window._agent_request_generation
@@ -274,7 +284,9 @@ def primary(root: Path, original: Path, other: Path, *, ambiguous: bool, hold_ch
         motion = listing.get_first_child()
         assert motion.get_next_sibling() is listing.get_last_child()
         assert 'Fixture People (respondent)' in motion.get_child().get_text()
-        confirm = panel.get_first_child().get_next_sibling().get_next_sibling()
+        side_box = panel.get_first_child().get_next_sibling()
+        confirm = side_box.get_next_sibling().get_next_sibling()
+        assert not side_box.get_visible()
         proceed = panel.get_last_child().get_last_child()
         assert not motion.get_active() and not confirm.get_visible() and not proceed.get_sensitive()
         if '--hold-motion' in sys.argv:
@@ -311,11 +323,14 @@ def primary(root: Path, original: Path, other: Path, *, ambiguous: bool, hold_ch
         yield lambda: window._argument_analysis_filing_choice is not None
         panel, _ = window._argument_analysis_filing_choice
         row = panel.get_first_child().get_child().get_child().get_first_child()
-        assert row.get_next_sibling() is None and 'Unusual Name.pdf' in row.get_child().get_text()
+        assert row.get_next_sibling() is None and 'C555555_AOB_Opening.pdf' in row.get_child().get_text()
         assert not window._agent_active and not row.get_active()
         proceed = panel.get_last_child().get_last_child()
         assert not proceed.get_sensitive()
         row.set_active(True)
+        assert not proceed.get_sensitive()
+        panel.get_first_child().get_next_sibling().get_last_child().set_selected(1)  # Mine
+        assert proceed.get_sensitive()
         proceed.emit('clicked')
         assert window._composer_message_is_error and not window._agent_active
         panel.get_last_child().get_last_child().get_prev_sibling().emit('clicked')
@@ -335,27 +350,46 @@ def primary(root: Path, original: Path, other: Path, *, ambiguous: bool, hold_ch
             row = row.get_next_sibling()
         assert any('Opening Brief' in label for label in labels)
         assert any('Motion for Judicial Notice' in label for label in labels)
-        context_box = panel.get_first_child().get_next_sibling()
+        assert not any('Amended_POS' in label for label in labels)
+        side_box = panel.get_first_child().get_next_sibling()
+        side = side_box.get_last_child()
+        context_box = side_box.get_next_sibling()
         proceed = panel.get_last_child().get_last_child()
-        if ambiguous:
-            assert not proceed.get_sensitive()
-            context_box.get_first_child().set_selected(1)
-        else:
-            assert 'AOB-two.pdf' in context_box.get_first_child().get_text()
+        assert not proceed.get_sensitive() and not context_box.get_visible()
+        side.set_selected(2)
+        assert 'your opening brief' in context_box.get_first_child().get_text()
+        context_box.get_last_child().set_selected(1)
         assert proceed.get_sensitive()
+        side.set_selected(1)
+        assert 'opposing party’s opening brief' in context_box.get_first_child().get_text()
+        assert not proceed.get_sensitive()  # A comparison selected for the other side is cleared.
+        context_box.get_last_child().set_selected(2 if ambiguous else 1)
+        assert proceed.get_sensitive()
+        if '--hold-own' in sys.argv:
+            print('READY synthetic own RB picker', flush=True)
+            resume_at = time.monotonic() + 20
+            yield lambda: time.monotonic() >= resume_at
         proceed.emit('clicked')
         assert window._argument_analysis_dialog.get_heading() == 'Replace the unsaved answer?'
         window._argument_analysis_dialog.response('cancel')
         assert window._agent_last_answer_text == ANSWER and not window._agent_active
-        panel.get_last_child().get_last_child().get_prev_sibling().emit('clicked')
-        print(f'PASS cold ({"inline choice" if ambiguous else "direct"}), unified catalog (one and mixed), warm motion, busy/unsaved guards, case pin, Answer, follow-up, Save and Research Set', flush=True)
+        proceed.emit('clicked')
+        window._argument_analysis_dialog.response('start')
+        yield lambda: window._agent_answer_eligible and not window._agent_answer_working
+        assert window._agent_analysis.target_side == 'own' and window._agent_analysis.kind == 'rb'
+        window._on_save_agent_answer_clicked(None)
+        assert any(e.get('argument_analysis', {}).get('target_side') == 'own'
+                   for e in cache.list_agent_answer_entries())
+        os.kill(window._agent_pid, 15)
+        yield lambda: not window._agent_active
+        print(f'PASS cold ({"inline choice" if ambiguous else "direct"}), own AOB and RB selection, own RB launch and Save, opposing CLI, warm motion, busy/unsaved guards, case pin, Answer, follow-up and Research Set', flush=True)
 
     checks = steps()
 
     def tick():
         nonlocal next_check, successful
         try:
-            if time.monotonic() - start > (60 if hold_choice or '--hold-motion' in sys.argv else 32):
+            if time.monotonic() - start > (70 if hold_choice or '--hold-motion' in sys.argv or '--hold-own' in sys.argv else 32):
                 raise AssertionError(f'timed out at step {next_check}')
             if next_check():
                 next_check = next(checks)
@@ -415,9 +449,11 @@ if __name__ == '__main__':
             other = root / 'cases' / 'D234567 Different Synthetic Appeal'
             other.mkdir(parents=True)
             ambiguous = '--unambiguous' not in sys.argv
-            filings = [('AOB-two.pdf', 'AOB', 'An opening brief.'), ('RB.pdf', 'RB', 'Respondent text.')]
+            filings = [('B123456_AOB_Two.pdf', 'AOB', 'An opening brief.'), ('RB.pdf', 'RB', 'Respondent text.')]
             if ambiguous:
-                filings.append(('AOB-one.pdf', 'AOB', 'Another opening brief.'))
+                filings.append(('B123456_AOB_One.pdf', 'AOB', 'Another opening brief.'))
+            pdf(original / 'B123456_Amended_POS.pdf', ['Court of Appeal', 'B123456', TITLE['AOB']],
+                ['Synthetic proof of service with a brief cover.'])
             for filename, role, body in filings:
                 pdf(original / ('AOB' if role == 'AOB' else 'nested') / filename,
                     ['Court of Appeal', 'B123456', TITLE[role]], [body])
@@ -431,7 +467,7 @@ if __name__ == '__main__':
             pdf(original / 'Request.pdf', ['Court of Appeal', 'B123456', 'Motion for Judicial Notice',
                                           'Counsel for Fixture Party, Respondent'],
                 ['The identified party moves for judicial notice.'])
-            pdf(root / 'cases/C555555 Single Filing/Unusual Name.pdf',
+            pdf(root / 'cases/C555555 Single Filing/C555555_AOB_Opening.pdf',
                 ['Court of Appeal', 'C555555', TITLE['AOB']], ['A single synthetic opening brief.'])
             if '--cold-button' in sys.argv:
                 (root / 'selection').write_text('C555555 Single Filing')
