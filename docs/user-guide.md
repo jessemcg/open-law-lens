@@ -410,10 +410,15 @@ The GUI, CLI and newly prepared agent snapshots use the same resolver. Existing
 agent sessions keep their original snapshot; changing Settings never retargets
 follow-ups. See [source-location validation](settings-source-locations.md).
 
-**Agent Model** has one **Model** and one **Thinking Effort** selector for all
-Agent tasks: Law, Research Cache, Prior Briefs, Case Question, and Subsequent
-Treatment. Changes apply to new sessions; existing sessions and follow-ups keep
-their launch-time selection and workflow. Until a shared choice is explicitly
+**Agent Model** starts every task on **Default**. To use more reasoning for
+particular tasks, switch the profile editor to **Deep Review**, select a model
+(it can be the same one) and its **Thinking Effort**, then check the tasks under
+**Use Deep Review for** and save. For example, check **Case Question** and
+**Scrutinize Arguments** to use that profile for those tasks only. Uncheck a
+task to return it to Default without deleting your Deep Review settings.
+**Use app default** in Deep Review inherits both Default settings. Changes apply
+to new sessions; existing sessions and follow-ups keep their launch-time
+selection and workflow. Until a shared choice is explicitly
 saved, the existing saved Law selection supplies the starting pair (not unsaved
 Settings edits). If that selection is absent or invalid, Pi defaults apply.
 

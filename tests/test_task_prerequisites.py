@@ -25,6 +25,7 @@ CATALOG = PiRuntimeCatalog((MODEL,), MODEL, 'medium')
 class Window:
     """Non-GTK owner exercising the actual request and callback machinery."""
     _agent_terminal = object()
+    _update_thread = staticmethod(lambda **kwargs: ui.threading.Thread(**kwargs))
     for_name = ('_begin_agent_request', '_agent_request_current', '_agent_worker',
                 '_agent_prepare_idle', '_launch_agent_with_prompt', '_on_agent_launch',
                 '_start_custom_appeal_issue_assessment', 'start_appeal_issue_assessment',

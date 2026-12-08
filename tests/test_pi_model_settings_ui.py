@@ -31,7 +31,7 @@ def model_window(original=None):
         pi_model_row=FakeComboRow(), pi_thinking_row=FakeComboRow(),
         _pi_model_options=[], _pi_thinking_options=[],
         _original_pi_profile=original, _pending_pi_profile=original,
-        pi_model_refresh_button=FakeComboRow(),
+        pi_model_refresh_button=FakeComboRow(), profile_selector=FakeComboRow(), _editing_deep=False,
     )
     for name in ('_selected_pi_model', '_selected_pi_thinking', '_selected_pi_profile',
                  '_pi_model_is_available', '_populate_pi_thinking_row', '_update_pi_model_subtitle'):
@@ -78,7 +78,7 @@ class PiModelSettingsUiTests(unittest.TestCase):
         loop = source.split('for title, subtitle in', 1)[1].split('general = self.settings_categories', 1)[0]
         self.assertIn('categories_group.add(category)', loop)
         self.assertNotIn('Adw.PreferencesGroup()', loop)
-        self.assertIn('One model and thinking effort for all Agent tasks', loop)
+        self.assertIn('Default model and optional Deep Review assignments', loop)
 
     def test_defaults_inherit_effective_effort(self):
         window = model_window()

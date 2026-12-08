@@ -46,6 +46,47 @@ class UnifiedSettingsTests(unittest.TestCase):
                 self.assertEqual(path.read_bytes(), published)
                 self.assertEqual(old._session.baseline, baseline)
 
+    def test_deep_review_assignment_and_independent_drafts(self):
+        from pathlib import Path
+        import tempfile
+        from open_law_lens.config import load_config, save_config
+        from open_law_lens.pi_runtime import PiModel, PiRuntimeCatalog
+        model = PiModel('synthetic', 'one', 'One', supported_thinking_levels=('low', 'high'))
+        catalog = PiRuntimeCatalog((model,), model, 'low')
+        parent = SimpleNamespace(get_application=lambda: self.app, reload_settings=Mock(),
+                                 _appeal_fact_pattern_path_override=None)
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'settings.json'
+            with patch.object(ui, 'load_config', side_effect=lambda: load_config(path)), \
+                 patch.object(ui, 'save_config', side_effect=lambda c: save_config(c, path)), \
+                 patch.object(ui.SettingsWindow, '_load_pi_models'), \
+                 patch.object(ui.SettingsWindow, '_refresh_appeal_fact_pattern_entry'):
+                w = ui.SettingsWindow(parent)
+                self.addCleanup(w.destroy)
+                w._finish_pi_model_load(0, catalog, '', None)
+                self.assertFalse(any(check.get_active() for check in w.deep_task_checks.values()))
+                w.profile_selector.set_selected(1)
+                self.assertEqual(w._draft_snapshot(), w._session.baseline)
+                w.pi_model_row.set_selected(1)
+                w.pi_thinking_row.set_selected(2)
+                w.deep_task_checks[ui.TASK_SCRUTINIZE].set_active(True)
+                w.profile_selector.set_selected(0)
+                self.assertIsNone(w._selected_pi_profile())
+                w.profile_selector.set_selected(1)
+                deep = ui.PiAgentProfile('synthetic', 'one', 'high')
+                self.assertEqual(w._selected_pi_profile(), deep)
+                w._finish_pi_model_load(0, None, 'synthetic failure', deep)
+                w._on_save_clicked(None)
+                saved = load_config(path)
+                for task in ui.DEEP_REVIEW_TASKS:
+                    self.assertEqual(ui.shared_agent_profile(saved, task), deep if task == ui.TASK_SCRUTINIZE else None)
+                self.assertEqual(w._draft_snapshot(), w._session.baseline)
+                w.deep_task_checks[ui.TASK_SCRUTINIZE].set_active(False)
+                w._on_save_clicked(None)
+                saved = load_config(path)
+                self.assertFalse(saved.deep_review_tasks)
+                self.assertEqual(saved.deep_review_profile, deep)
+
     def test_save_open_repeat_failed_baseline_and_immediate_exception(self):
         config = ui.AppConfig(courtlistener_token="synthetic")
         parent = SimpleNamespace(get_application=lambda: self.app, reload_settings=Mock(),

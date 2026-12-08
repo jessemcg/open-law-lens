@@ -95,6 +95,8 @@ from .citation_links import (
 from .citation_model import bare_official_citation, official_citation_from_cluster, official_citation_parts_from_cluster
 from .config import (
     AGENT_PROFILE_ASSESS_ARGUMENT,
+    DEEP_REVIEW_TASKS,
+    TASK_SCRUTINIZE,
     AGENT_PROFILE_LAW,
     AGENT_PROFILE_PRIOR_BRIEFS,
     AGENT_PROFILE_RESEARCH_CACHE,
@@ -374,8 +376,10 @@ def _bind_pi_model_list_item(
         label.set_label(item.get_string())
 
 
-def shared_agent_profile(config: AppConfig) -> PiAgentProfile | None:
-    """Application selection for every new Agent session, independent of workflow."""
+def shared_agent_profile(config: AppConfig, task: str = AGENT_PROFILE_LAW) -> PiAgentProfile | None:
+    """Resolve once for the prerequisite check and the corresponding new session."""
+    if task in config.deep_review_tasks and config.deep_review_profile is not None:
+        return config.deep_review_profile
     return config.agent_runtime_profile
 
 
@@ -1032,6 +1036,9 @@ class SettingsWindow(Adw.ApplicationWindow):
         self._loaded_config = config
         self._original_pi_profile = config.agent_runtime_profile
         self._pending_pi_profile = self._original_pi_profile
+        self._editing_deep = False
+        self._catalog_error = ""
+        self._other_profile = config.deep_review_profile
         self._pi_model_options: list[PiModel | None] = []
         self._pi_thinking_options: list[str] = []
         self._pi_runtime_catalog: PiRuntimeCatalog | None = None
@@ -1071,7 +1078,7 @@ class SettingsWindow(Adw.ApplicationWindow):
             ("General", "CourtListener and source locations"),
             ("Display", "Case view font and size"),
             ("Highlights", "Search matches and linked text"),
-            ("Agent Model", "One model and thinking effort for all Agent tasks"),
+            ("Agent Model", "Default model and optional Deep Review assignments"),
         ):
             category = Adw.ExpanderRow(title=title, subtitle=subtitle)
             category.set_expanded(False)
@@ -1232,6 +1239,16 @@ class SettingsWindow(Adw.ApplicationWindow):
         header.append(self.pi_model_refresh_button)
         page_box.append(header)
 
+        self.profile_selector = Gtk.DropDown.new_from_strings(["Default", "Deep Review"])
+        self.profile_selector.set_tooltip_text("Choose the profile to edit")
+        self.profile_selector.connect("notify::selected", self._switch_profile_editor)
+        profile_header = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        profile_label = Gtk.Label(label="Edit profile", xalign=0)
+        profile_label.set_mnemonic_widget(self.profile_selector)
+        profile_header.append(profile_label)
+        profile_header.append(self.profile_selector)
+        page_box.append(profile_header)
+
         self.pi_model_row = Adw.ComboRow(
             title="Model", subtitle="Loading models authorized in Pi...",
         )
@@ -1255,14 +1272,33 @@ class SettingsWindow(Adw.ApplicationWindow):
         controls.append(self.pi_model_row)
         controls.append(self.pi_thinking_row)
         page_box.append(controls)
+        page_box.append(Gtk.Label(label="Use Deep Review for", xalign=0))
+        self.deep_task_checks = {}
+        for task, label in DEEP_REVIEW_TASKS.items():
+            check = Gtk.CheckButton(label=label, active=task in self._loaded_config.deep_review_tasks)
+            self.deep_task_checks[task] = check
+            page_box.append(check)
         return page_box
+
+    def _profile_draft(self) -> tuple[PiAgentProfile | None, PiAgentProfile | None, frozenset[str]]:
+        active = self._selected_pi_profile() if self._pi_profiles_ready else self._pending_pi_profile
+        default, deep = (self._other_profile, active) if self._editing_deep else (active, self._other_profile)
+        return default, deep, frozenset(key for key, check in self.deep_task_checks.items() if check.get_active())
+
+    def _switch_profile_editor(self, selector: Gtk.DropDown, _param: object) -> None:
+        active = self._selected_pi_profile() if self._pi_profiles_ready else self._pending_pi_profile
+        desired, self._other_profile = self._other_profile, active
+        self._editing_deep = bool(selector.get_selected())
+        self._pi_profile_edited = False
+        self._finish_pi_model_load(self._pi_model_generation, self._pi_runtime_catalog,
+                                   self._catalog_error, desired)
 
     def _draft_snapshot(self):
         return (self.token_row.get_text(), self.concordance_row.get_text(), self.prior_briefs_folder_row.get_text(),
                 self.reader_font_size_row.get_value(), int(self.reader_font_family_row.get_selected()),
                 self._search_color_value(self.search_match_color_control, DEFAULT_SEARCH_MATCH_COLOR),
                 self._search_color_value(self.linked_text_color_control, DEFAULT_LINKED_TEXT_COLOR),
-                self._selected_pi_profile() if self._pi_profiles_ready else self._pending_pi_profile)
+                self._profile_draft())
 
     def _update_blocked(self):
         if settings_draft(self) or self._open_update_choosers:
@@ -1318,10 +1354,11 @@ class SettingsWindow(Adw.ApplicationWindow):
             if model is None:
                 default = catalog.default_thinking_level if catalog is not None else "medium"
                 self._pi_thinking_options = [""]
-                row.set_model(Gtk.StringList.new([f"Use Pi default ({default.title()})"]))
+                label = "Use app default" if self._editing_deep else f"Use Pi default ({default.title()})"
+                row.set_model(Gtk.StringList.new([label]))
                 row.set_selected(0)
                 row.set_sensitive(False)
-                row.set_subtitle("Inherited together with the Pi default model.")
+                row.set_subtitle("Inherited together with the model.")
                 return
             if not self._pi_model_is_available(model):
                 configured = preferred or ""
@@ -1348,7 +1385,8 @@ class SettingsWindow(Adw.ApplicationWindow):
     def _update_pi_model_subtitle(self) -> None:
         model = self._selected_pi_model()
         if model is None:
-            self.pi_model_row.set_subtitle("Uses the current Pi project and user defaults.")
+            self.pi_model_row.set_subtitle("Uses the Default profile until you select a model." if self._editing_deep
+                                           else "Uses the current Pi project and user defaults.")
         elif self._pi_model_is_available(model):
             self.pi_model_row.set_subtitle(f"{model.provider} / {model.model_id}")
         else:
@@ -1367,8 +1405,8 @@ class SettingsWindow(Adw.ApplicationWindow):
             return
         self._pi_profile_edited = True
         thinking = self._selected_pi_thinking()
-        if thinking:
-            self.pi_thinking_row.set_subtitle(f"Passed to Pi as --thinking {thinking}.")
+        self.pi_thinking_row.set_subtitle(f"Passed to Pi as --thinking {thinking}." if thinking
+                                          else "Inherit Pi reasoning; no app effort override.")
 
     def _on_refresh_pi_models(self, _button: Gtk.Button) -> None:
         self._load_pi_models()
@@ -1389,6 +1427,7 @@ class SettingsWindow(Adw.ApplicationWindow):
         self.pi_thinking_row.set_sensitive(False)
         self.pi_thinking_row.set_subtitle("Loading thinking capabilities...")
         self.pi_model_refresh_button.set_sensitive(False)
+        self.profile_selector.set_sensitive(False)
 
         def worker() -> None:
             try:
@@ -1421,6 +1460,8 @@ class SettingsWindow(Adw.ApplicationWindow):
         if self._pi_model_closed or generation != self._pi_model_generation:
             return False
         self.pi_model_refresh_button.set_sensitive(True)
+        self.profile_selector.set_sensitive(True)
+        self._catalog_error = error
         self._pending_pi_profile = desired_profile
         self._pi_runtime_catalog = catalog if not error else None
         self._pi_profiles_ready = catalog is not None and not error
@@ -1433,7 +1474,8 @@ class SettingsWindow(Adw.ApplicationWindow):
                     if desired is not None else None
                 )
                 self._pi_model_options = [model]
-                label = f"{model.label} (configured; unavailable)" if model else "Use Pi defaults"
+                fallback = "Use app default" if self._editing_deep else "Use Pi defaults"
+                label = f"{model.label} (configured; unavailable)" if model else fallback
                 self.pi_model_row.set_model(Gtk.StringList.new([label]))
                 self.pi_model_row.set_selected(0)
                 self.pi_model_row.set_sensitive(False)
@@ -1441,12 +1483,12 @@ class SettingsWindow(Adw.ApplicationWindow):
                 thinking = desired.thinking if desired else ""
                 self._pi_thinking_options = [thinking]
                 self.pi_thinking_row.set_model(Gtk.StringList.new(
-                    [thinking.title()] if thinking else ["Use Pi default (unavailable)"]
+                    [thinking.title()] if thinking else ["Inherited (unavailable)"]
                 ))
                 self.pi_thinking_row.set_selected(0)
                 self.pi_thinking_row.set_sensitive(False)
                 self.pi_thinking_row.set_subtitle(
-                    "The configured value is preserved." if desired else "Pi defaults will be used."
+                    "The configured value is preserved." if desired else "Inherited together with the model."
                 )
             finally:
                 self._pi_model_applying = False
@@ -1458,6 +1500,8 @@ class SettingsWindow(Adw.ApplicationWindow):
             f"Use Pi defaults ({catalog.default_model.label})"
             if catalog.default_model else "Use Pi defaults"
         ]
+        if self._editing_deep:
+            labels[0] = "Use app default"
         if desired is not None and (desired.provider, desired.model) not in available_keys:
             unavailable = PiModel(provider=desired.provider, model_id=desired.model, name=desired.model)
             options.append(unavailable)
@@ -1598,12 +1642,9 @@ class SettingsWindow(Adw.ApplicationWindow):
             reader_font_family = previous_config.reader_font_family
         # Preserve retired settings during round trips without exposing them.
         bare_statute_law_code = previous_config.default_bare_statute_law_code
-        agent_runtime_profile = (
-            self._selected_pi_profile()
-            if self._pi_profiles_ready
-            else self._pending_pi_profile
-        )
-        profile_changed = agent_runtime_profile != self._original_pi_profile
+        agent_runtime_profile, deep_profile, deep_tasks = self._profile_draft()
+        profile_changed = (agent_runtime_profile, deep_profile, deep_tasks) != (
+            previous_config.agent_runtime_profile, previous_config.deep_review_profile, previous_config.deep_review_tasks)
         config = AppConfig(
             courtlistener_token=token,
             concordance_file_path=concordance_path,
@@ -1612,6 +1653,8 @@ class SettingsWindow(Adw.ApplicationWindow):
             appeal_issue_presets=previous_config.appeal_issue_presets,
             appeal_issue_labels=previous_config.appeal_issue_labels,
             agent_runtime_profile=agent_runtime_profile,
+            deep_review_profile=deep_profile,
+            deep_review_tasks=deep_tasks,
             legacy_agent_settings=previous_config.legacy_agent_settings,
             extra_settings=previous_config.extra_settings,
             _settings_revision=previous_config._settings_revision,
@@ -1636,7 +1679,7 @@ class SettingsWindow(Adw.ApplicationWindow):
             return
         self._loaded_config = config
         self._original_pi_profile = agent_runtime_profile
-        self._pending_pi_profile = agent_runtime_profile
+        self._pending_pi_profile = deep_profile if self._editing_deep else agent_runtime_profile
         self._pi_profile_edited = False
         self.prior_briefs_folder_row.set_text(folder or str(DEFAULT_PRIOR_BRIEFS_DIR))
         self._session.accept()
@@ -5086,7 +5129,7 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
     ) -> None:
         if _AGENT_REQUEST.get() is None:
             self._begin_agent_request(True, lambda: self._start_later_treatment_agent(
-                cluster, cluster_id, target_citation))
+                cluster, cluster_id, target_citation), AGENT_PROFILE_SUBSEQUENT_TREATMENT)
             return
         prompt = OpenLawLensWindow._compose_later_treatment_agent_prompt(
             self,
@@ -5318,7 +5361,8 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
         _button: Gtk.Button,
     ) -> None:
         if _AGENT_REQUEST.get() is None:
-            self._begin_agent_request(True, lambda: self._on_later_treatment_clicked(_button))
+            self._begin_agent_request(True, lambda: self._on_later_treatment_clicked(_button),
+                                      AGENT_PROFILE_SUBSEQUENT_TREATMENT)
             return
         cluster = (
             getattr(self, "_reader_display_cluster", None)
@@ -6828,7 +6872,7 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
             return False
         if _AGENT_REQUEST.get() is None:
             return self._begin_agent_request(
-                True, lambda: self._start_custom_appeal_issue_assessment(issue))
+                True, lambda: self._start_custom_appeal_issue_assessment(issue), AGENT_PROFILE_ASSESS_ARGUMENT)
         fact_pattern_path = self._appeal_fact_pattern_path()
         if fact_pattern_path is None:
             return False
@@ -9925,7 +9969,7 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
             return False
         if _AGENT_REQUEST.get() is None:
             return self._begin_agent_request(
-                True, lambda: self.start_appeal_issue_assessment(issue, fact_pattern_path))
+                True, lambda: self.start_appeal_issue_assessment(issue, fact_pattern_path), AGENT_PROFILE_ASSESS_ARGUMENT)
         self._agent_last_question = issue
         try:
             workspace = self._create_agent_workspace()
@@ -10029,7 +10073,7 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
         self._agent_request_generation += 1
         # Browsing is local: do not require an installed/authenticated model or
         # a CourtListener token until the attorney asks to analyze a filing.
-        request = self._capture_agent_request()
+        request = self._capture_agent_request(TASK_SCRUTINIZE)
         self._scan_argument_analysis_catalog(request, case)
 
     def _scan_argument_analysis_catalog(self, request: AgentRequest, case: argument_analysis.CaseRoot,
@@ -10087,7 +10131,7 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
             self._set_composer_error(str(exc))
             return False
         accepted = self._begin_agent_request(True, lambda: self._start_argument_analysis_worker(
-            case, kind, False, legacy_dismissal))
+            case, kind, False, legacy_dismissal), TASK_SCRUTINIZE)
         if accepted:
             self._set_composer_busy(f"Starting {variant.label} for {case.path.name}… "
                                     "Filing and record text may be sent to your model provider.")
@@ -10555,7 +10599,7 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
             return
         self._begin_agent_request(
             mode == AGENT_MODE_GENERAL,
-            lambda: self._prepare_agent_question(mode, question),
+            lambda: self._prepare_agent_question(mode, question), AGENT_PROFILE_BY_MODE[mode],
         )
 
     def _prepare_agent_question(self, mode: str, question: str) -> None:
@@ -10913,14 +10957,14 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
             return False
         return True
 
-    def _capture_agent_request(self) -> AgentRequest:
+    def _capture_agent_request(self, task: str) -> AgentRequest:
         config = load_config()
         return AgentRequest(
-            self._agent_request_generation, config, courtlistener_token(), shared_agent_profile(config),
+            self._agent_request_generation, config, courtlistener_token(), shared_agent_profile(config, task),
             getattr(self, "_appeal_fact_pattern_path_override", None),
         )
 
-    def _begin_agent_request(self, research: bool, continuation: Callable) -> bool:
+    def _begin_agent_request(self, research: bool, continuation: Callable, task: str = AGENT_PROFILE_LAW) -> bool:
         self._agent_request_generation = getattr(self, "_agent_request_generation", 0) + 1
         self._agent_request_pending = False
         if getattr(self, "_argument_analysis_filing_choice", None) is not None:
@@ -10936,7 +10980,7 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
             self._set_status(result.message)
             return False
         request = AgentRequest(
-            self._agent_request_generation, config, token, shared_agent_profile(config),
+            self._agent_request_generation, config, token, shared_agent_profile(config, task),
             getattr(self, "_appeal_fact_pattern_path_override", None),
         )
         self._agent_request_pending = True

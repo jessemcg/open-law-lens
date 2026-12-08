@@ -245,7 +245,7 @@ def activate(application):
                 assert not settings._app_update.button.get_sensitive()
                 assert category_list.get_row_at_index(5) is None
                 agent = settings.settings_categories['Agent Model']
-                assert agent.get_subtitle() == 'One model and thinking effort for all Agent tasks'
+                assert agent.get_subtitle() == 'Default model and optional Deep Review assignments'
                 combos = [w for w in walk(agent) if isinstance(w, ui.Adw.ComboRow)]
                 assert [w.get_title() for w in combos] == ['Model', 'Thinking Effort']
                 assert isinstance(settings.pi_model_row.get_parent(), ui.Gtk.ListBox)

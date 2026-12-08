@@ -40,6 +40,15 @@ AGENT_PROFILE_RESEARCH_CACHE = "research_cache"
 AGENT_PROFILE_PRIOR_BRIEFS = "prior_briefs"
 AGENT_PROFILE_ASSESS_ARGUMENT = "assess_argument"
 AGENT_PROFILE_SUBSEQUENT_TREATMENT = "subsequent_treatment"
+TASK_SCRUTINIZE = "scrutinize_arguments"
+DEEP_REVIEW_TASKS = {
+    AGENT_PROFILE_ASSESS_ARGUMENT: "Case Question",
+    TASK_SCRUTINIZE: "Scrutinize Arguments",
+    AGENT_PROFILE_LAW: "Law",
+    AGENT_PROFILE_RESEARCH_CACHE: "Research Cache",
+    AGENT_PROFILE_PRIOR_BRIEFS: "Prior Briefs",
+    AGENT_PROFILE_SUBSEQUENT_TREATMENT: "Subsequent Treatment",
+}
 AGENT_PROFILE_KEYS: tuple[str, ...] = (
     AGENT_PROFILE_LAW,
     AGENT_PROFILE_RESEARCH_CACHE,
@@ -184,6 +193,8 @@ class AppConfig:
     appeal_issue_presets: list[str] = field(default_factory=lambda: list(DEFAULT_APPEAL_ISSUE_PRESETS))
     appeal_issue_labels: list[str] = field(default_factory=lambda: list(DEFAULT_APPEAL_ISSUE_LABELS))
     agent_runtime_profile: PiAgentProfile | None = None
+    deep_review_profile: PiAgentProfile | None = None
+    deep_review_tasks: frozenset[str] = frozenset()
     # Opaque inactive JSON, preserving values and presence (including the version).
     legacy_agent_settings: dict[str, Any] = field(default_factory=dict, repr=False)
     extra_settings: dict[str, Any] = field(default_factory=dict, repr=False)
@@ -320,6 +331,10 @@ def load_config(path: Path = CONFIG_PATH) -> AppConfig:
             raw.get(CONFIG_KEY_APPEAL_ISSUE_LABELS), appeal_issue_presets,
         ),
         agent_runtime_profile=shared_profile_from_json(raw),
+        deep_review_profile=normalize_agent_runtime_profile(raw.get("deep_review_profile")),
+        deep_review_tasks=frozenset(task for task in DEEP_REVIEW_TASKS
+                                    if task in raw["deep_review_tasks"])
+            if isinstance(raw.get("deep_review_tasks"), list) else frozenset(),
         legacy_agent_settings={key: raw[key] for key in (
             CONFIG_KEY_AGENT_RUNTIME_PROFILES, CONFIG_KEY_AGENT_RUNTIME_PROFILES_VERSION,
         ) if key in raw},
@@ -341,19 +356,21 @@ def save_config(config: AppConfig, path: Path = CONFIG_PATH) -> None:
         and appeal_issue_presets != list(DEFAULT_APPEAL_ISSUE_PRESETS)
     ):
         appeal_issue_labels = []
+    def profile_json(profile: PiAgentProfile | None):
+        if profile is None:
+            return None
+        return {"provider": profile.provider, "model": profile.model,
+                **({"thinking": profile.thinking} if profile.thinking else {})}
+
     data: dict[str, Any] = {
         CONFIG_KEY_COURTLISTENER_TOKEN: config.courtlistener_token.strip(),
         CONFIG_KEY_CONCORDANCE_FILE_PATH: config.concordance_file_path.strip(),
         CONFIG_KEY_PRIOR_BRIEFS_FOLDER: config.prior_briefs_folder.strip(),
         CONFIG_KEY_APPEAL_ISSUE_PRESETS: appeal_issue_presets,
         CONFIG_KEY_APPEAL_ISSUE_LABELS: normalize_appeal_issue_labels(appeal_issue_labels, appeal_issue_presets),
-        CONFIG_KEY_AGENT_RUNTIME_PROFILE: (
-            {"provider": config.agent_runtime_profile.provider,
-             "model": config.agent_runtime_profile.model,
-             **({"thinking": config.agent_runtime_profile.thinking}
-                if config.agent_runtime_profile.thinking else {})}
-            if config.agent_runtime_profile is not None else None
-        ),
+        CONFIG_KEY_AGENT_RUNTIME_PROFILE: profile_json(config.agent_runtime_profile),
+        "deep_review_profile": profile_json(config.deep_review_profile),
+        "deep_review_tasks": sorted(config.deep_review_tasks),
         CONFIG_KEY_READER_FONT_SIZE_PT: coerce_reader_font_size(config.reader_font_size_pt),
         CONFIG_KEY_READER_FONT_FAMILY: normalize_reader_font_family(config.reader_font_family),
         CONFIG_KEY_SEARCH_MATCH_COLOR: normalize_search_color(config.search_match_color, DEFAULT_SEARCH_MATCH_COLOR),

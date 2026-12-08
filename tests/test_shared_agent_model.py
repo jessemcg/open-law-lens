@@ -61,6 +61,26 @@ class SharedAgentModelTests(unittest.TestCase):
                     else:
                         self.assertEqual([env[name] for name in ui.PI_SELECTION_ENV_KEYS], ['law', 'law-model', 'high'])
 
+    def test_preflight_and_launch_snapshot_agree_on_assigned_profile(self):
+        default = PiAgentProfile('synthetic', 'fast', 'low')
+        deep = PiAgentProfile('synthetic', 'careful', 'high')
+        assigned = frozenset((ui.TASK_SCRUTINIZE, ui.AGENT_PROFILE_ASSESS_ARGUMENT))
+        config = AppConfig(agent_runtime_profile=default, deep_review_profile=deep, deep_review_tasks=assigned)
+        for task in ui.DEEP_REVIEW_TASKS:
+            with self.subTest(task=task):
+                owner = SimpleNamespace(_agent_terminal=object(), _update_thread=InlineThread,
+                                        _agent_request_current=lambda _: True)
+                launched = []
+                with patch.object(ui, 'load_config', return_value=config), \
+                     patch.object(ui, 'courtlistener_token', return_value='synthetic'), \
+                     patch.object(ui.task_prerequisites, 'cheap_check', return_value=ui.task_prerequisites.Result()), \
+                     patch.object(ui.task_prerequisites, 'model_check', return_value=ui.task_prerequisites.Result()) as check, \
+                     patch.object(ui.GLib, 'idle_add', side_effect=lambda callback: callback()):
+                    ui.OpenLawLensWindow._begin_agent_request(owner, True, lambda: launched.append(ui._AGENT_REQUEST.get().profile), task)
+                expected = deep if task in assigned else default
+                check.assert_called_once_with(expected)
+                self.assertEqual(launched, [expected])
+
     def test_standalone_selection_changes_during_catalog_check_are_rejected(self):
         model = PiModel('chosen', 'available', 'Synthetic')
         catalog = PiRuntimeCatalog((model,), model, 'medium')
@@ -73,7 +93,7 @@ class SharedAgentModelTests(unittest.TestCase):
                                     (replace(original, agent_runtime_profile=None), 'Settings changed')):
                 with self.subTest(workflow=key, expected=expected):
                     parent = SimpleNamespace(_set_status=Mock(), _launch_agent_with_prompt_ready=Mock(),
-                                             _agent_terminal=object())
+                                             _agent_terminal=object(), _update_thread=InlineThread)
                     parent._agent_request_current = ui.OpenLawLensWindow._agent_request_current.__get__(parent)
                     continuation = lambda: parent._launch_agent_with_prompt_ready(
                         Path('/synthetic/prompt'), Path('/synthetic/workspace'), mode, key)
@@ -84,7 +104,7 @@ class SharedAgentModelTests(unittest.TestCase):
                          patch.object(ui.task_prerequisites.pi_runtime, 'available_pi_runtime_catalog', return_value=catalog), \
                          patch.object(ui.threading, 'Thread', InlineThread), \
                          patch.object(ui.GLib, 'idle_add', side_effect=lambda callback: callback()):
-                        ui.OpenLawLensWindow._begin_agent_request(parent, True, continuation)
+                        ui.OpenLawLensWindow._begin_agent_request(parent, True, continuation, key)
                     if expected == 'launch':
                         self.assertEqual(parent._launch_agent_with_prompt_ready.call_args.args[-1], key)
                     else:
