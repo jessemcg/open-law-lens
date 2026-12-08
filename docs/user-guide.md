@@ -604,8 +604,8 @@ folder for one run.
 
 For an opposing brief or motion, **Answer** lists only material, verified
 weaknesses, weakest argument first. Each has a descriptive heading and a
-short paragraph explaining why the argument is vulnerable, with supporting
-legal authority or record citations as applicable.
+short narrative explanation, split into multiple paragraphs when helpful,
+with supporting legal authority or record citations as applicable.
 Supported points and unverified suspicions aren’t listed. For your own brief,
 **Answer** still gives a filing-order review of each ground. The analysis does
 not recommend arguments, concessions, or draft language. Verify it against the

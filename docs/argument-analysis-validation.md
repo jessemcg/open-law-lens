@@ -21,8 +21,8 @@ changing historical opposing IDs.
 
 For an opposing target, read the whole selected corpus but report only material,
 verified weaknesses, weakest argument first. Each weakness has an unnumbered
-heading and a short narrative paragraph with the decisive authority or record
-citation. Supported grounds and evidence gaps are not standalone items. The own-filing review retains its filing-order format.
+heading and one or more short narrative paragraphs with the decisive authority
+or record citation. Supported grounds and evidence gaps are not standalone items. The own-filing review retains its filing-order format.
 
 Existing external callers can still use Lens’s `app --argument-analysis KIND --case-dir ABSOLUTE`.
 The external selectors retain the original opposing-filing interpretation.
