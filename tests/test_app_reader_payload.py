@@ -797,8 +797,8 @@ class AppReaderPayloadTests(unittest.TestCase):
                 return OpenLawLensWindow._build_query_action_strip(self)  # type: ignore[arg-type]
 
             _build_agent_mode_button = OpenLawLensWindow._build_agent_mode_button
-            _build_argument_analysis_menu = OpenLawLensWindow._build_argument_analysis_menu
-            _on_argument_analysis_menu_choice = Mock()
+            _build_argument_analysis_button = OpenLawLensWindow._build_argument_analysis_button
+            _on_argument_analysis_clicked = Mock()
             _build_labeled_icon = staticmethod(OpenLawLensWindow._build_labeled_icon)
             _on_agent_mode_button_toggled = OpenLawLensWindow._on_agent_mode_button_toggled
             _set_agent_mode = OpenLawLensWindow._set_agent_mode
@@ -840,16 +840,14 @@ class AppReaderPayloadTests(unittest.TestCase):
         strip = strip_wrapper.get_child()
         case_workflows = question_wrapper.get_child()
         question_button = case_workflows.get_first_child()
-        analysis_menu = question_button.get_next_sibling()
-        self.assertIsInstance(analysis_menu, Gtk.MenuButton)
-        self.assertEqual(analysis_menu.get_label(), 'Argument Analysis')
-        self.assertIsNone(analysis_menu.get_next_sibling())
-        choices = analysis_menu.get_popover().get_child()
-        first, last = choices.get_first_child(), choices.get_last_child()
-        self.assertEqual([first.get_label(), first.get_next_sibling().get_label(), last.get_label()],
-                         ['Respondent’s Brief', 'Appellant’s Opening Brief', 'Opposing Motion…'])
-        last.emit('clicked')
-        window._on_argument_analysis_menu_choice.assert_called_once_with(last, analysis_menu.get_popover(), 'motion')
+        analysis_button = question_button.get_next_sibling()
+        self.assertIsInstance(analysis_button, Gtk.Button)
+        content = analysis_button.get_child()
+        self.assertEqual(content.get_last_child().get_text(), 'Argument Analysis')
+        self.assertEqual(content.get_first_child().get_icon_name(), 'argument-analysis-symbolic')
+        self.assertIsNone(analysis_button.get_next_sibling())
+        analysis_button.emit('clicked')
+        window._on_argument_analysis_clicked.assert_called_once_with(analysis_button)
         self.assertEqual(
             [strip.get_first_child().get_child().get_last_child().get_text(),
              strip.get_first_child().get_next_sibling().get_child().get_last_child().get_text()],

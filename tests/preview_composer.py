@@ -181,7 +181,9 @@ def activate(app):
         menu = controls.get_child_at_index(1).get_child()
         question = menu.get_first_child()
         analysis = question.get_next_sibling()
-        assert analysis.get_label() == 'Argument Analysis'
+        assert analysis.get_child().get_last_child().get_text() == 'Argument Analysis'
+        icon = analysis.get_child().get_first_child()
+        assert ui.Gtk.IconTheme.get_for_display(window.get_display()).has_icon(icon.get_icon_name())
         ok, qb = question.compute_bounds(composer)
         assert ok
         ok, ab = analysis.compute_bounds(composer)

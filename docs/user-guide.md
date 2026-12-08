@@ -582,21 +582,23 @@ context checkmark starts off for each case and remembers that case's choice
 across app launches. Assess Legal Question always includes its selected fact
 pattern, regardless of this ordinary-question checkmark.
 
-Open **Argument Analysis** next to **Case Question** in the Lens AI panel, or
-use **Argument Analysis** in the Current Case TUI. It checks an opponent’s grounds
-against legal authority and the available appellate record. Choose **Respondent’s Brief** (both the filed RB
-and the client’s filed AOB are required), **Appellant’s Opening Brief** (the
-opposing AOB only), or **Opposing Motion…**. Unambiguous briefs start after
-dispatch; choose the operative filing inline when there is more than one match.
-Lens never substitutes a summary or draft for a required filing.
+Click **Argument Analysis** next to **Case Question** in the Lens AI panel.
+Lens lists verified appellate briefs and motions for the current case. Select
+an actual filing, then click **Analyze selected filing**. Even a single match
+appears as a selectable row; Lens does not start the analysis for you. Opening
+the list is local and does not require a model or a CourtListener token.
 
-For an opposing motion, select the filing and confirm that the identified filer
-is opposing, then click **Analyze selected opposing motion**. Even a single
-candidate starts unselected. **Choose another PDF in this case…** uses the same
-cover, appeal and filer checks. A verified AOB may be included explicitly as
-context; it is not required. For scans, start from the Lens menu and opt in to
-local LightOnOCR if already provisioned. OCR only works on staged copies. The
-TUI never starts OCR. In standalone Lens, you can choose a case folder for one run.
+Lens selects the analysis based on the filing. A respondent’s brief is checked
+against the client’s filed opening brief (choose the comparison if more than
+one is plausible). An opposing opening brief is analyzed on its own. For a
+motion, confirm that the named filer is opposing; optionally include a verified
+opening brief as context. Lens never substitutes a summary or draft for a
+required filing.
+
+**Choose another PDF…** uses the same cover and case checks. To try already
+provisioned local LightOnOCR on scans, click **Check scanned PDFs with local
+OCR**. It only reads staged copies. In standalone Lens, you can choose a case
+folder for one run.
 
 Findings appear in **Answer**: a numbered inventory, followed by premises, law,
 record and a finding for each ground. A missing record page limits the affected
@@ -607,9 +609,8 @@ record excerpts may be sent to the configured **Agent Model** provider.
 **Save** puts the completed answer in the **Argument Analysis** Research Cache
 group. Older recommendations in that group are labeled **Legacy Brief Prep**.
 **Save Research Set** retains a restorable copy. New runs do not export reports
-or write to the case. The TUI shortcut reports dispatch only, not completion.
-Save the previous answer and exit its session before requesting another run
-from the TUI. Busy requests aren’t queued or retried.
+or write to the case. Exit the previous session before opening a new picker.
+Lens asks before replacing an unsaved answer. Busy requests aren’t queued or retried.
 
 For historical reports, Open Law Lens still searches the selected case directory recursively for
 `suggested_reply_arguments.md`,

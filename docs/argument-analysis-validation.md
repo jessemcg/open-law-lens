@@ -1,10 +1,11 @@
 # Argument Analysis: workflow and acceptance
 
-The AI-panel **Argument Analysis** menu sits beside **Case Question**. It is a
-launcher, not a sixth question scope. The paired controls wrap together below
-Law/Research Cache/Prior Briefs/Search Briefs on narrower windows. Current Case
-still displays the selected case; saved answers still live in the sidebar’s
-Research Cache. Current Case TUI is a dispatch-only shortcut to Lens.
+The AI-panel **Argument Analysis** button sits beside **Case Question** and
+uses a symbolic document with a magnifier. It opens one local filing picker,
+not a workflow dropdown or a new question scope. Show actual verified filings,
+deduplicate copies, and require an explicit selection even for a single match.
+The analysis variant follows the selected filing. Browsing needs no provider
+or research token. Current Case TUI does not launch Argument Analysis.
 
 | App selector | Embedded identity | Selected evidence |
 |---|---|---|
@@ -12,7 +13,7 @@ Research Cache. Current Case TUI is a dispatch-only shortcut to Lens.
 | `aob` | `analyze_aob` | Opposing AOB target only |
 | `motion` | `analyze_motion` | Explicitly selected motion with confirmed opposing filer; optional, explicitly selected AOB by an identified filer |
 
-Dispatch uses `open-law-lens app --argument-analysis KIND --case-dir ABSOLUTE`.
+Existing external callers can still use Lens’s `app --argument-analysis KIND --case-dir ABSOLUTE`.
 A `requested` receipt confirms dispatch, not a model launch or answer. The
 hidden `--brief-prep` selector retains its own receipt and compatibility
 mapping (`reply` → `rb`, `respondent` → `aob`, `opposition` → `motion` limited to
@@ -28,7 +29,7 @@ and does not export any candidate. Selected source files are re-opened through
 the pinned case root and checked against the verified identity and SHA-256.
 When a PDF cannot be verified or completely read, Lens stops before starting
 Pi. An incomplete record is not fatal. OCR on a staged copy is opt-in from the
-Lens menu, not the TUI shortcut. A title/cover format Lens cannot corroborate
+Lens filing picker. A title/cover format Lens cannot corroborate
 may need a searchable copy; the manual picker does not bypass verification.
 
 ## Offline acceptance
@@ -57,18 +58,18 @@ cases, credentials or model calls. For a private desktop test bus use a distinct
   open, and checks metrics for content leaks. PiRunMetrics tests registry parity.
 - `tests/preview_composer.py --auto` and `tests/preview_argument_analysis.py`:
   responsive composer placement and real GTK/Vte with fake Pi for cold/warm
-  dispatch, motion selection/confirmation, busy/unsaved guards, cancellation,
+  compatibility dispatch, the mixed and single-filing catalog, motion selection/
+  confirmation, busy/unsaved guards, cancellation,
   pinned follow-ups, interrupted-answer refusal, Save and mixed Research Sets.
-- `CurrentCaseTui/tests/argument_analysis_launch.py`: synthetic PTY Enter and
-  double-click dispatch, exact argv and receipt, missing runtime, continued
-  dashboard input and no local Pi fallback.
+- Current Case TUI’s synthetic mouse/PTY checks use the existing Calendar Due
+  Dates submenu; the obsolete Lens dispatcher and shortcut test were removed.
 
 Local acceptance passed the focused Lens unit, wrapper/SDK, diagnostics,
-sidebar and composer checks, both native GTK dispatch scenarios (unambiguous
-and ambiguous briefs), metrics-registry parity, and the Current Case shortcut
-unit and PTY tests. The live document-portal mount ID was unchanged. One broader
-portability test fails on both the previous and new revisions because its mock
-window does not implement `_update_thread`; that test is unchanged.
+sidebar and composer checks, native GTK dispatch and picker scenarios, and
+metrics-registry parity. The Current Case binary unit and synthetic PTY checks
+passed after removing the shortcut. The live document-portal mount ID was
+unchanged. Broader model-prerequisite tests have pre-existing failures on both
+revisions because their mock windows do not implement `_update_thread`.
 
 A real-model quality run remains a separate approval decision. No paid model
 or real case was used for these checks. The older

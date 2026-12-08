@@ -137,10 +137,12 @@ def primary(root: Path, original: Path, other: Path, *, ambiguous: bool, hold_ch
         assert window._agent_analysis.case_number == 'B123456'
         assert window._agent_last_answer_text == ANSWER
         assert window._agent_save_answer_button.get_sensitive()
+        generation = window._agent_request_generation
+        workspace = window._agent_workspace_path
         busy = send(other)
         yield lambda: busy.poll() is not None
         check_receipt(busy, accepted=False)  # warm command rejected, not queued
-        assert 'use /exit' in window._active_toast.get_title()
+        assert window._agent_request_generation == generation and window._agent_workspace_path == workspace
         assert window._agent_analysis.case_number == 'B123456'
         window._agent_followup_entry.set_text('interrupt this synthetic turn')
         window._on_agent_followup_activate(window._agent_followup_entry)
@@ -214,17 +216,24 @@ def primary(root: Path, original: Path, other: Path, *, ambiguous: bool, hold_ch
         panel, _ = window._argument_analysis_filing_choice
         motion = panel.get_first_child().get_child().get_child().get_first_child()
         assert motion.get_next_sibling() is None  # old selector cannot widen to judicial notice
+        panel.get_last_child().get_last_child().get_prev_sibling().emit('clicked')
+        window._argument_analysis_button.emit('clicked')
+        yield lambda: window._argument_analysis_filing_choice is not None
+        panel, _ = window._argument_analysis_filing_choice
+        listing = panel.get_first_child().get_child().get_child()
+        motion = listing.get_first_child()
+        assert motion.get_next_sibling() is listing.get_last_child()
         assert 'Fixture People (respondent)' in motion.get_child().get_text()
-        confirm = panel.get_last_child().get_prev_sibling()
+        confirm = panel.get_first_child().get_next_sibling().get_next_sibling()
         proceed = panel.get_last_child().get_last_child()
-        assert not motion.get_active() and not confirm.get_sensitive() and not proceed.get_sensitive()
+        assert not motion.get_active() and not confirm.get_visible() and not proceed.get_sensitive()
         if '--hold-motion' in sys.argv:
             print('READY synthetic motion picker', flush=True)
             resume_at = time.monotonic() + 18
             yield lambda: time.monotonic() >= resume_at
         if not motion.get_active():
             motion.set_active(True)
-        assert confirm.get_sensitive() and not proceed.get_sensitive()
+        assert confirm.get_visible() and confirm.get_sensitive() and not proceed.get_sensitive()
         confirm.set_active(True)
         assert proceed.get_sensitive()
         proceed.emit('clicked')
@@ -244,17 +253,52 @@ def primary(root: Path, original: Path, other: Path, *, ambiguous: bool, hold_ch
         assert window._agent_analysis.case_number == 'D234567'
         assert window._agent_last_answer_text == ANSWER
         assert window._current_case_socf_path is None
-        controls = window._argument_analysis_choice_slot.get_prev_sibling().get_prev_sibling()
-        case_workflows = controls.get_child_at_index(1).get_child()
-        menu = case_workflows.get_last_child()
-        assert menu.get_label() == 'Argument Analysis'
-        assert case_workflows.get_first_child().get_child().get_last_child().get_text() == 'Case Question'
-        choices = menu.get_popover().get_child()
-        choices.get_first_child().get_next_sibling().emit('clicked')
-        assert window._argument_analysis_dialog.get_heading() == 'Appellant’s Opening Brief'
-        assert 'any unsaved answer' in window._argument_analysis_dialog.get_body()
+        # A single real filing still appears as one row and never auto-launches.
+        # Browsing works even when Lens has no configured CourtListener token.
+        token = os.environ.pop('COURTLISTENER_TOKEN')
+        (root / 'selection').write_text('C555555 Single Filing')
+        window._argument_analysis_button.emit('clicked')
+        yield lambda: window._argument_analysis_filing_choice is not None
+        panel, _ = window._argument_analysis_filing_choice
+        row = panel.get_first_child().get_child().get_child().get_first_child()
+        assert row.get_next_sibling() is None and 'Unusual Name.pdf' in row.get_child().get_text()
+        assert not window._agent_active and not row.get_active()
+        proceed = panel.get_last_child().get_last_child()
+        assert not proceed.get_sensitive()
+        row.set_active(True)
+        proceed.emit('clicked')
+        assert window._composer_message_is_error and not window._agent_active
+        panel.get_last_child().get_last_child().get_prev_sibling().emit('clicked')
+        os.environ['COURTLISTENER_TOKEN'] = token
+        (root / 'selection').write_text(original.name)
+        window._argument_analysis_button.emit('clicked')
+        yield lambda: window._argument_analysis_filing_choice is not None
+        panel, _ = window._argument_analysis_filing_choice
+        listing = panel.get_first_child().get_child().get_child()
+        labels = []
+        row = listing.get_first_child()
+        while row is not None:
+            label = row.get_child().get_text()
+            labels.append(label)
+            if 'nested/RB.pdf' in label:
+                row.set_active(True)
+            row = row.get_next_sibling()
+        assert any('Opening Brief' in label for label in labels)
+        assert any('Motion for Judicial Notice' in label for label in labels)
+        context_box = panel.get_first_child().get_next_sibling()
+        proceed = panel.get_last_child().get_last_child()
+        if ambiguous:
+            assert not proceed.get_sensitive()
+            context_box.get_first_child().set_selected(1)
+        else:
+            assert 'AOB-two.pdf' in context_box.get_first_child().get_text()
+        assert proceed.get_sensitive()
+        proceed.emit('clicked')
+        assert window._argument_analysis_dialog.get_heading() == 'Replace the unsaved answer?'
         window._argument_analysis_dialog.response('cancel')
-        print(f'PASS cold ({"inline choice" if ambiguous else "direct"}), warm direct, inline error/cancel, busy/unsaved guards, case pin, Answer, follow-up, Save and Research Set', flush=True)
+        assert window._agent_last_answer_text == ANSWER and not window._agent_active
+        panel.get_last_child().get_last_child().get_prev_sibling().emit('clicked')
+        print(f'PASS cold ({"inline choice" if ambiguous else "direct"}), unified catalog (one and mixed), warm motion, busy/unsaved guards, case pin, Answer, follow-up, Save and Research Set', flush=True)
 
     checks = steps()
 
@@ -334,6 +378,11 @@ if __name__ == '__main__':
                 ['The respondent moves to dismiss.'])
             pdf(other / 'Other Motion.pdf', ['Court of Appeal', 'D234567', 'Motion for Judicial Notice',
                                              'Attorney for Fixture Co-Party, Respondent'], ['Motion text.'])
+            pdf(original / 'Request.pdf', ['Court of Appeal', 'B123456', 'Motion for Judicial Notice',
+                                          'Counsel for Fixture Party, Respondent'],
+                ['The identified party moves for judicial notice.'])
+            pdf(root / 'cases/C555555 Single Filing/Unusual Name.pdf',
+                ['Court of Appeal', 'C555555', TITLE['AOB']], ['A single synthetic opening brief.'])
             (root / 'selection').write_text(original.name)
             raise SystemExit(primary(root, original, other, ambiguous=ambiguous,
                                      hold_choice='--hold-choice' in sys.argv, hold='--hold' in sys.argv))

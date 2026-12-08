@@ -28,7 +28,7 @@ class Variant:
 VARIANTS = {
     "rb": Variant("Respondent’s Brief", "aob"),
     "aob": Variant("Appellant’s Opening Brief"),
-    "motion": Variant("Opposing Motion…"),
+    "motion": Variant("Opposing Motion"),
 }
 LEGACY_SELECTORS = {"reply": "rb", "respondent": "aob", "opposition": "motion"}
 LEGACY_LABELS = {"reply": "Reply Brief Prep", "respondent": "Respondent’s Brief Prep",
@@ -536,11 +536,8 @@ def _failure(exc: Exception) -> str:
     return str(exc) if isinstance(exc, AnalysisError) else "Unreadable PDF or text extraction failed."
 
 
-def discover(case: CaseRoot, kind: str, workspace: Path, *, allow_ocr: bool = False,
-             legacy_dismissal: bool = False) -> Discovery:
-    variant = VARIANTS[kind]
-    required = (kind,) + ((variant.comparison,) if variant.comparison else ())
-    roles = {"motion", "aob"} if kind == "motion" else set(required)
+def _scan_filings(case: CaseRoot, workspace: Path, roles: set[str], allow_ocr: bool
+                  ) -> tuple[str | None, list[Filing], dict[str, list[str]]]:
     root_numbers = {n.upper() for n in CASE_NUMBER.findall(case.path.name.replace("_", " "))}
     if len(root_numbers) > 1:
         raise AnalysisError("The selected folder names more than one appeal. Choose a single case folder.")
@@ -565,18 +562,99 @@ def discover(case: CaseRoot, kind: str, workspace: Path, *, allow_ocr: bool = Fa
                 try:
                     filing = _inspect(fd, relative, workspace, roles, allow_ocr, expected)
                     if filing is not None:
-                        if not (filing.role == "motion" and legacy_dismissal and not filing.legacy_dismissal):
-                            filings.append(filing)
+                        filings.append(filing)
                     elif hints:
                         raise AnalysisError("The cover does not corroborate the appeal, filing title and filer.")
                 except _FILE_ERRORS as exc:
                     for role in hints:
                         issues[role].append(f"{relative}: {_failure(exc)}")
+    return expected, filings, issues
+
+
+def _case_number(expected: str | None, filings: list[Filing], anchor_roles: set[str]) -> str | None:
     # A motion alone is not an independent anchor for its own appeal number.
-    anchors = {f.case_number for f in filings if f.role in (required if kind != "motion" else ("aob",))}
+    anchors = {f.case_number for f in filings if f.role in anchor_roles}
     if expected is None and len(anchors) > 1:
         raise AnalysisError("Filing covers identify different appeals. Choose a folder for one appeal.")
-    number = expected or next(iter(anchors), None)
+    return expected or next(iter(anchors), None)
+
+
+def _unique_filings(candidates: list[Filing]) -> tuple[Filing, ...]:
+    unique: dict[str, Filing] = {}
+    for filing in sorted(candidates, key=lambda f: (not f.rank[0], not f.rank[1], len(f.path.parts),
+                                                   f.path.as_posix().casefold())):
+        unique.setdefault(filing.sha256, filing)
+    return tuple(unique.values())
+
+
+@dataclass(frozen=True)
+class FilingCatalog:
+    case_number: str | None
+    targets: tuple[Filing, ...]
+    openings: tuple[Filing, ...]
+    allow_ocr: bool = False
+    motion_only: bool = False
+    legacy_dismissal: bool = False
+    notice: str = ""
+
+    @classmethod
+    def for_motion_request(cls, discovery: Discovery) -> FilingCatalog:
+        return cls(discovery.case_number, discovery.choices.get("motion", ()), discovery.choices.get("aob", ()),
+                   discovery.allow_ocr, True, discovery.legacy_dismissal, discovery.notice)
+
+    def with_filing(self, filing: Filing) -> FilingCatalog:
+        targets = _unique_filings([filing, *(f for f in self.targets if f.sha256 != filing.sha256)])
+        openings = self.openings
+        if filing.role == "aob":
+            openings = _unique_filings([filing, *(f for f in self.openings if f.sha256 != filing.sha256)])
+        return replace(self, targets=targets, openings=openings, notice="")
+
+    def contexts_for(self, target: Filing) -> tuple[Filing, ...]:
+        if target.role == "rb":
+            return self.openings
+        if target.role == "motion":
+            return tuple(f for f in self.openings if f.filer)
+        return ()
+
+    def selection(self, target: Filing, opening: Filing | None) -> tuple[Discovery, dict[str, Filing]]:
+        if not any(target is f for f in self.targets):
+            raise AnalysisError("Choose a verified filing from this list.")
+        contexts = self.contexts_for(target)
+        if ((target.role == "rb" and opening is None)
+                or (opening is not None and not any(opening is f for f in contexts))):
+            raise AnalysisError("Choose the verified opening brief for comparison.")
+        chosen = {target.role: target}
+        if opening is not None:
+            chosen["aob"] = opening
+        return (Discovery(target.role, self.case_number, {role: (f,) for role, f in chosen.items()},
+                          self.allow_ocr, self.legacy_dismissal), chosen)
+
+
+def discover_catalog(case: CaseRoot, workspace: Path, *, allow_ocr: bool = False) -> FilingCatalog:
+    expected, filings, issues = _scan_filings(case, workspace, set(VARIANTS), allow_ocr)
+    number = _case_number(expected, filings, {"aob", "rb"})
+    targets = _unique_filings([f for f in filings if f.case_number == number])
+    notice = ""
+    if not targets:
+        notice = "No verified appellate briefs or motions found."
+        if number is None:
+            notice += " The case folder or a verified brief must identify the appeal."
+    details = tuple(dict.fromkeys(line for role in ("motion", "rb", "aob") for line in issues[role]
+                                  if not targets or (allow_ocr and "OCR" in line)))[:2]
+    if details:
+        notice = (notice or "Choose the filing to analyze.") + "\n" + "\n".join(details)
+    return FilingCatalog(number, targets, tuple(f for f in targets if f.role == "aob"), allow_ocr, notice=notice)
+
+
+def discover(case: CaseRoot, kind: str, workspace: Path, *, allow_ocr: bool = False,
+             legacy_dismissal: bool = False) -> Discovery:
+    variant = VARIANTS[kind]
+    required = (kind,) + ((variant.comparison,) if variant.comparison else ())
+    roles = {"motion", "aob"} if kind == "motion" else set(required)
+    expected, filings, issues = _scan_filings(case, workspace, roles, allow_ocr)
+    if legacy_dismissal:
+        filings = [f for f in filings if f.role != "motion" or f.legacy_dismissal]
+    number = _case_number(expected, filings, set(required) if kind != "motion" else {"aob"})
     choices: dict[str, tuple[Filing, ...]] = {}
     notice = ""
     for role in (*required, *(("aob",) if kind == "motion" else ())):
@@ -595,32 +673,37 @@ def discover(case: CaseRoot, kind: str, workspace: Path, *, allow_ocr: bool = Fa
         if role != "motion" and role in required:
             best = max(f.rank for f in candidates)
             candidates = [f for f in candidates if f.rank == best]
-        unique: dict[str, Filing] = {}
-        for f in sorted(candidates, key=lambda f: (not f.rank[0], not f.rank[1], len(f.path.parts),
-                                                    f.path.as_posix().casefold())):
-            unique.setdefault(f.sha256, f)
-        choices[role] = tuple(unique.values())
+        choices[role] = _unique_filings(candidates)
     return Discovery(kind, number, choices, allow_ocr, legacy_dismissal, notice)
 
 
 def inspect_motion(case: CaseRoot, discovery: Discovery, path: Path, workspace: Path) -> Filing:
-    if discovery.kind != "motion" or discovery.case_number is None:
-        raise AnalysisError("Cannot verify the motion without a corroborated case appeal number.")
+    return _inspect_selected(case, FilingCatalog.for_motion_request(discovery), path, workspace)
+
+
+def inspect_filing(case: CaseRoot, catalog: FilingCatalog, path: Path, workspace: Path) -> Filing:
+    return _inspect_selected(case, catalog, path, workspace)
+
+
+def _inspect_selected(case: CaseRoot, catalog: FilingCatalog, path: Path, workspace: Path) -> Filing:
+    if catalog.case_number is None:
+        raise AnalysisError("Cannot verify the filing without a corroborated case appeal number.")
+    roles = {"motion"} if catalog.motion_only else set(VARIANTS)
     try:
         relative = _confined(path.relative_to(case.path).as_posix())
     except ValueError as exc:
         raise AnalysisError("Choose a PDF inside the pinned case folder.") from exc
     if relative.suffix.lower() != ".pdf" or _draft(relative) or any(p.startswith(".") for p in relative.parts):
-        raise AnalysisError("Choose an operative appellate motion PDF, not a draft or hidden file.")
+        raise AnalysisError("Choose an operative appellate filing PDF, not a draft or hidden file.")
     with case.open() as root:
         try:
-            filing = _inspect(root, relative, workspace, {"motion"}, discovery.allow_ocr,
-                              discovery.case_number, manual=True)
+            filing = _inspect(root, relative, workspace, roles, catalog.allow_ocr,
+                              catalog.case_number, manual=True)
         except _FILE_ERRORS as exc:
             raise AnalysisError(_failure(exc)) from exc
     if filing is None:
-        raise AnalysisError("Could not verify an initiating appellate motion title, appeal number and identified filer on the cover.")
-    if discovery.legacy_dismissal and not filing.legacy_dismissal:
+        raise AnalysisError("Could not verify an appellate filing title, appeal number and (for a motion) the filer on the cover.")
+    if catalog.legacy_dismissal and not filing.legacy_dismissal:
         raise AnalysisError("This legacy request is limited to a respondent’s motion to dismiss the appeal.")
     return filing
 

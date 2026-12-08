@@ -210,6 +210,34 @@ class SourceTests(unittest.TestCase):
         return pdf(self.root / name, ['California Court of Appeal', f'No. {number}', title, *cover_lines],
                    ['The identified party moves this court to grant the stated relief.'])
 
+    def test_unified_catalog_lists_actual_filings_and_derives_method_from_selection(self):
+        self.assertEqual(analysis.discover_catalog(self.case, self.work).targets, ())
+        rb = self.filing('RB.pdf', 'RB')
+        catalog = analysis.discover_catalog(self.case, self.work)
+        self.assertEqual([f.path for f in catalog.targets], [rb.relative_to(self.root)])
+        with self.assertRaisesRegex(analysis.AnalysisError, 'opening brief for comparison'):
+            catalog.selection(catalog.targets[0], None)
+        aob = self.filing('AOB.pdf', 'AOB')
+        shutil.copyfile(aob, aob.with_name('AOB-extra-copy.pdf'))
+        motion = self.motion('Filing.pdf', 'Motion for Judicial Notice', 'Attorney for Alpha, Appellant')
+        self.motion('Wrong appeal.pdf', 'Motion for Judicial Notice', 'Attorney for Alpha, Appellant', number='D222222')
+        catalog = analysis.discover_catalog(self.case, self.work)
+        self.assertEqual(len(catalog.targets), 3)
+        targets = {f.role: f for f in catalog.targets}
+        self.assertEqual(set(targets), {'aob', 'rb', 'motion'})
+        self.assertEqual(targets['motion'].path, motion.relative_to(self.root))
+        self.assertEqual(targets['aob'].sha256, hashlib.sha256(aob.read_bytes()).hexdigest())
+        opening = targets['aob']
+        self.assertEqual(catalog.contexts_for(targets['rb']), (opening,))
+        self.assertEqual(catalog.contexts_for(targets['motion']), (opening,))
+        self.assertEqual(catalog.contexts_for(opening), ())
+        for role, context in (('rb', opening), ('aob', None), ('motion', None), ('motion', opening)):
+            discovery, selected = catalog.selection(targets[role], context)
+            self.assertEqual(discovery.kind, role)
+            self.assertEqual(set(selected), {role} if context is None else {role, 'aob'})
+        self.assertEqual(analysis.inspect_filing(self.case, catalog, aob, self.work).role, 'aob')
+        self.assertEqual(list(self.work.iterdir()), [])  # Browsing does not stage model evidence.
+
     def test_distinct_motions_ranked_not_eliminated_and_legacy_restricted(self):
         first = self.motion('motions/filed.pdf', "Respondent's Motion to Dismiss Appeal", 'Alpha, Respondent')
         second = self.motion('archive/other.pdf', 'Motion for Judicial Notice', 'Attorney for Beta, Respondent')

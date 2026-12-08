@@ -19,7 +19,7 @@ RESOURCES = (
     "open-law-lens-icon.png", "open-law-lens-icon.svg", "open-law-lens-icon-symbolic.svg",
     "scripts/open-law-lens.desktop.in",
     *[f"open_law_lens/icons/hicolor/scalable/actions/{name}-symbolic.svg" for name in (
-        "cafe", "clipboard", "file-cabinet", "highlighter", "library", "license")],
+        "argument-analysis", "cafe", "clipboard", "file-cabinet", "highlighter", "library", "license")],
 )
 
 
