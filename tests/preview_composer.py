@@ -179,6 +179,15 @@ def activate(app):
         controls = composer.get_first_child()
         strip = controls.get_child_at_index(0).get_child()
         menu = controls.get_child_at_index(1).get_child()
+        question = menu.get_first_child()
+        analysis = question.get_next_sibling()
+        assert analysis.get_label() == 'Argument Analysis'
+        ok, qb = question.compute_bounds(composer)
+        assert ok
+        ok, ab = analysis.compute_bounds(composer)
+        assert ok
+        assert abs(ab.get_x() - qb.get_x() - qb.get_width() - menu.get_spacing()) <= 1
+        assert abs(ab.get_y() - qb.get_y()) <= 1
         ok, sb = strip.compute_bounds(composer)
         assert ok
         ok, mb = menu.compute_bounds(composer)

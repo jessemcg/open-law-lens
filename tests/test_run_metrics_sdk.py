@@ -25,7 +25,7 @@ class RunMetricsSDKTests(unittest.TestCase):
         helper = wrapper_tests.AgentVteWrapperTests()
         for mode, workflow in [('general', 'law'), ('case', 'research_cache'), ('brief', 'prior_briefs'),
                                ('appeal', 'assess_argument'), ('general', 'subsequent_treatment'),
-                               ('general', 'prep_reply'), ('general', 'prep_respondent'), ('general', 'prep_opposition')]:
+                               ('general', 'analyze_rb'), ('general', 'analyze_aob'), ('general', 'analyze_motion')]:
             with self.subTest(workflow=workflow), tempfile.TemporaryDirectory() as d:
                 root = Path(d)
                 project, workspace, prompt = helper._fixture(root)
@@ -46,9 +46,12 @@ class RunMetricsSDKTests(unittest.TestCase):
                     'assess_argument': agent_prompts.assessment_request(literal, export),
                     'subsequent_treatment': agent_prompts.treatment_request(literal, '42', '10 Cal.App.5th 25'),
                 }
-                if workflow.startswith('prep_'):
-                    literal = 'CANARY B123456 brief-prep manifest é.json'
-                    request = agent_prompts.brief_prep_request(workflow.removeprefix('prep_'), workspace / literal)
+                if workflow.startswith('analyze_'):
+                    literal = 'CANARY B123456 argument-analysis manifest é.json'
+                    kind = workflow.removeprefix('analyze_')
+                    filings = ({'use': 'target', 'role': kind, 'title': 'Private Fixture Filing',
+                                'author': 'Private Fixture Filer', 'parts': f'{kind}/manifest.json'},)
+                    request = agent_prompts.argument_analysis_request(kind, workspace / literal, filings)
                 else:
                     request = requests[workflow]
                 prompt.write_text(request)
@@ -90,7 +93,7 @@ class RunMetricsSDKTests(unittest.TestCase):
                     skill_names = {'law': 'law-question', 'research_cache': 'research-cache',
                         'prior_briefs': 'prior-briefs', 'assess_argument': 'case-assessment',
                         'subsequent_treatment': 'subsequent-treatment'}
-                    skill = 'brief-prep' if workflow.startswith('prep_') else skill_names[workflow]
+                    skill = 'argument-analysis' if workflow.startswith('analyze_') else skill_names[workflow]
                     systems = []
                     for context in data['contexts']:
                         # Current Pi normalizes systemPrompt into transcript system
@@ -125,6 +128,8 @@ class RunMetricsSDKTests(unittest.TestCase):
                     self.assertNotIn('CANARY', text)
                     self.assertNotIn('B123456', text)
                     self.assertNotIn('synthetic.txt', text)
+                    self.assertNotIn('Private Fixture Filer', text)
+                    self.assertNotIn('Private Fixture Filing', text)
                     start, end = map(json.loads, text.splitlines())
                     self.assertEqual(start['run_id'], end['run_id'])
                     self.assertEqual(end['workflow'], workflow)

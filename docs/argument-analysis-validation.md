@@ -1,0 +1,76 @@
+# Argument Analysis: workflow and acceptance
+
+The AI-panel **Argument Analysis** menu sits beside **Case Question**. It is a
+launcher, not a sixth question scope. The paired controls wrap together below
+Law/Research Cache/Prior Briefs/Search Briefs on narrower windows. Current Case
+still displays the selected case; saved answers still live in the sidebar’s
+Research Cache. Current Case TUI is a dispatch-only shortcut to Lens.
+
+| App selector | Embedded identity | Selected evidence |
+|---|---|---|
+| `rb` | `analyze_rb` | RB target; required client AOB comparison |
+| `aob` | `analyze_aob` | Opposing AOB target only |
+| `motion` | `analyze_motion` | Explicitly selected motion with confirmed opposing filer; optional, explicitly selected AOB by an identified filer |
+
+Dispatch uses `open-law-lens app --argument-analysis KIND --case-dir ABSOLUTE`.
+A `requested` receipt confirms dispatch, not a model launch or answer. The
+hidden `--brief-prep` selector retains its own receipt and compatibility
+mapping (`reply` → `rb`, `respondent` → `aob`, `opposition` → `motion` limited to
+respondent motions to dismiss). Mixed selectors and authority launch options
+are rejected before dispatch. Metrics receive the fixed new workflow identity
+only, not the case, filer, title, fingerprint, request or answer. Old `prep_*`
+identities and historical recommendations are not reclassified as analyses.
+
+The private manifest distinguishes the target, comparison/context and partial
+record availability. Filing indexes resolve beside their parts; record map
+entries resolve from `record/`. Candidate discovery uses bounded cover matter
+and does not export any candidate. Selected source files are re-opened through
+the pinned case root and checked against the verified identity and SHA-256.
+When a PDF cannot be verified or completely read, Lens stops before starting
+Pi. An incomplete record is not fatal. OCR on a staged copy is opt-in from the
+Lens menu, not the TUI shortcut. A title/cover format Lens cannot corroborate
+may need a searchable copy; the manual picker does not bypass verification.
+
+## Offline acceptance
+
+Run from tracked-source-only disposable copies with paired UvEnvironments
+source/runtime overrides, temporary HOME and XDG directories, and no real
+cases, credentials or model calls. For a private desktop test bus use a distinct
+`XDG_RUNTIME_DIR`; verify the live document-portal mount ID before and after.
+
+- `tests/test_argument_analysis.py`: full selected-filing part transport,
+  source immutability, a pinned root and re-opened files, missing/unreadable
+  briefs, OCR opt-in/unavailable, explicit motion and filer checks, exclusions,
+  multiple motions and co-parties, display rank without dropping distinct motions,
+  no unselected corpus leakage, mapping confidence/uniqueness and exact labels,
+  CLI compatibility and diagnostics resources, and legacy/new cache IDs and
+  Research Set restoration.
+- `tests/fixtures/argument_analysis.json`: synthetic briefs, motion, mapped
+  pages, authority passages and a five-ground review rubric. The fixture
+  checks contract and evidence delivery, including the distinction between a
+  foundation objection and preservation of the AOB’s issue; a fake answer
+  cannot establish legal reasoning quality.
+- `tests/test_workflow_skills.py` and `tests/test_run_metrics_sdk.py`: the real
+  wrapper preloads the base prompt, Legal Researcher and Argument Analysis
+  once, in order. The offline SDK fixture tests confinement, prompt/answer and
+  follow-up transport with the observer enabled, disabled, missing and failing
+  open, and checks metrics for content leaks. PiRunMetrics tests registry parity.
+- `tests/preview_composer.py --auto` and `tests/preview_argument_analysis.py`:
+  responsive composer placement and real GTK/Vte with fake Pi for cold/warm
+  dispatch, motion selection/confirmation, busy/unsaved guards, cancellation,
+  pinned follow-ups, interrupted-answer refusal, Save and mixed Research Sets.
+- `CurrentCaseTui/tests/argument_analysis_launch.py`: synthetic PTY Enter and
+  double-click dispatch, exact argv and receipt, missing runtime, continued
+  dashboard input and no local Pi fallback.
+
+Local acceptance passed the focused Lens unit, wrapper/SDK, diagnostics,
+sidebar and composer checks, both native GTK dispatch scenarios (unambiguous
+and ambiguous briefs), metrics-registry parity, and the Current Case shortcut
+unit and PTY tests. The live document-portal mount ID was unchanged. One broader
+portability test fails on both the previous and new revisions because its mock
+window does not implement `_update_thread`; that test is unchanged.
+
+A real-model quality run remains a separate approval decision. No paid model
+or real case was used for these checks. The older
+[Brief Prep validation](brief-prep-validation.md) describes historical behavior,
+not the current analytical contract.

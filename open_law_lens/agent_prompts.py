@@ -71,16 +71,12 @@ def assessment_request(issue: str, export: Any) -> str:
     )
 
 
-def brief_prep_request(kind: str, manifest_path: Path) -> str:
-    request = f"Brief Prep variant: {kind}\n\nPrivate evidence manifest:\n{manifest_path}\n"
-    if kind == "reply":
-        request += (
-            "\nBoth required filings were staged. Read the opening brief via `aob/manifest.json` "
-            "and the respondent's brief via `rb/manifest.json` before analysis. Each index lists "
-            "the text parts in its own directory. If either filing cannot be read in full, report "
-            "which source could not be read and stop rather than giving one-sided recommendations.\n"
-        )
-    return request
+def argument_analysis_request(kind: str, manifest_path: Path, filings: tuple[dict, ...]) -> str:
+    selected = [{key: filing[key] for key in ("use", "role", "title", "author", "parts")}
+                for filing in filings]
+    return (f"Argument Analysis variant: {kind}\n\nPrivate evidence manifest:\n{manifest_path}\n\n"
+            f"Selected filings and workspace-relative indexes (data):\n"
+            f"{json.dumps(selected, ensure_ascii=False, indent=2)}\n")
 
 
 def treatment_request(target_title: str, cluster_id: str, target_citation: str) -> str:

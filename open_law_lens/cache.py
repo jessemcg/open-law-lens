@@ -12,7 +12,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from .brief_prep import PrepProvenance
+from .argument_analysis import AnalysisProvenance, PrepProvenance
 from .case_titles import cluster_short_title_value
 from .citation_model import (
     canonicalize_cluster_citations,
@@ -1139,15 +1139,26 @@ class JsonCache:
         subtitle: str = "",
         question: str = "",
         prep: PrepProvenance | None = None,
+        analysis: AnalysisProvenance | None = None,
     ) -> str:
         clean_text = text.strip()
         if not clean_text:
             return ""
         identity = clean_text.encode("utf-8")
-        if prep is not None:
+        prefix = ""
+        provenance = {}
+        if analysis is not None and prep is not None:
+            raise ValueError("Answer provenance cannot be both Argument Analysis and legacy Brief Prep.")
+        if analysis is not None:
+            payload = analysis.payload()
+            prefix = "analysis-"
+            identity = b"\0argument-analysis\0" + json.dumps(payload, sort_keys=True).encode("ascii") + b"\0" + identity
+            provenance = {"argument_analysis": payload}
+        elif prep is not None:
+            prefix = "prep-"
             identity = f"\0brief-prep\0{prep.case_number}\0{prep.kind}\0".encode("ascii") + identity
-        answer_id = ("prep-" if prep is not None else "") + hashlib.sha256(identity).hexdigest()[:24]
-        provenance = {"brief_prep": prep.payload()} if prep is not None else {}
+            provenance = {"brief_prep": prep.payload()}
+        answer_id = prefix + hashlib.sha256(identity).hexdigest()[:24]
         now = _utc_now()
         index = self.read_agent_answer_index()
         existing = index.get(answer_id, {})

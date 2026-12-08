@@ -44,9 +44,9 @@ means `~/.config/open-law-lens/config.json`.
   autocomplete appears before the slower saved-case index finishes loading;
   submitting a statute never synchronously scans the case library on GTK.
 - California statute and California Rules of Court lookup.
-- Pinned Current Case SOCF and brief-prep Markdown reports above the Research Cache, with per-case SOCF agent-context selection.
+- Pinned Current Case SOCF and historical suggested-argument Markdown reports above the Research Cache, with per-case SOCF agent-context selection.
 - Research Cache sidebar grouped as **Statutes**, **Case Law**, **Prior Briefing**,
-  **Saved Answers**, and **Brief Prep**, in that order. Statutes includes all supported court
+  **Saved Answers**, and **Argument Analysis**, in that order. Statutes includes all supported court
   rules; saved answers from every workflow remain answers, not legal authority.
   Statute rows match the reader masthead: full code name with just `§ number`
   beneath it, rather than repeating the code in an abbreviated citation.
@@ -582,30 +582,34 @@ context checkmark starts off for each case and remembers that case's choice
 across app launches. Assess Legal Question always includes its selected fact
 pattern, regardless of this ordinary-question checkmark.
 
-Use **Brief Prep** in Current Case TUI to start reply recommendations,
-respondent’s brief recommendations, or opposition to dismissal directly in
-Open Law Lens for the selected case. There is no confirmation popup. Lens shows
-progress and errors in the main window. If more than one operative filing
-matches, choose the filing inline and select **Continue**. Lens uses the same
-**Agent Model** setting as its other workflows; filing text and relevant record
-excerpts may be sent to that model provider.
+Open **Argument Analysis** next to **Case Question** in the Lens AI panel, or
+use **Argument Analysis** in the Current Case TUI. It checks an opponent’s grounds
+against legal authority and the available appellate record. Choose **Respondent’s Brief** (both the filed RB
+and the client’s filed AOB are required), **Appellant’s Opening Brief** (the
+opposing AOB only), or **Opposing Motion…**. Unambiguous briefs start after
+dispatch; choose the operative filing inline when there is more than one match.
+Lens never substitutes a summary or draft for a required filing.
 
-The TUI shortcut uses searchable PDFs. For scanned filings, start from Lens’s
-**Current Case → Brief Prep** menu and opt in to local LightOnOCR on a supported,
-already provisioned machine. OCR never edits originals. Reply Brief Prep
-requires both the filed opening brief and the respondent’s brief. It does not
-include the sidebar’s Statement of Case and Facts or use it as a substitute.
-Standalone installations without a configured Current Case can choose a folder
-for one run from the Lens menu.
+For an opposing motion, select the filing and confirm that the identified filer
+is opposing, then click **Analyze selected opposing motion**. Even a single
+candidate starts unselected. **Choose another PDF in this case…** uses the same
+cover, appeal and filer checks. A verified AOB may be included explicitly as
+context; it is not required. For scans, start from the Lens menu and opt in to
+local LightOnOCR if already provisioned. OCR only works on staged copies. The
+TUI never starts OCR. In standalone Lens, you can choose a case folder for one run.
 
-Recommendations appear in **Answer**. **Save** adds the current completed answer
-to **Brief Prep** in the Research Cache, with its verified appeal number and type.
-A checked report is past analysis, not authority. Use **Save Research Set** to keep
-a restorable copy before clearing the active Research Cache in the maintained
-installation. Standalone clearing still preserves saved answers. New runs create
-no case-folder reports and there is no report export feature. The TUI shortcut
-won’t replace an active session or an unsaved answer. Save the answer and exit
-the session before requesting another run. Busy requests aren’t queued.
+Findings appear in **Answer**: a numbered inventory, followed by premises, law,
+record and a finding for each ground. A missing record page limits the affected
+finding, not the whole analysis. The analysis does not recommend arguments,
+concessions, or draft language. Verify it against the sources. Filing text and
+record excerpts may be sent to the configured **Agent Model** provider.
+
+**Save** puts the completed answer in the **Argument Analysis** Research Cache
+group. Older recommendations in that group are labeled **Legacy Brief Prep**.
+**Save Research Set** retains a restorable copy. New runs do not export reports
+or write to the case. The TUI shortcut reports dispatch only, not completion.
+Save the previous answer and exit its session before requesting another run
+from the TUI. Busy requests aren’t queued or retried.
 
 For historical reports, Open Law Lens still searches the selected case directory recursively for
 `suggested_reply_arguments.md`,
@@ -619,8 +623,7 @@ OmniVoice `.txt` companions are not listed.
 Clicking a suggested-arguments row renders its Markdown in the main reader.
 Recognized case citations, California statutes, and California Rules of Court
 use the same automatic authority links as other reader content. These reports
-are display-only and are not added to Law, Cache, Prior Brief, or Appeal agent
-context.
+are display-only and are not added to any agent corpus.
 
 When the Current Case SOCF is open, a collapsible Outline appears beneath its
 sidebar row. The outline preserves the ODT heading hierarchy and each entry

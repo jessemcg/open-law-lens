@@ -1,6 +1,7 @@
-"""Private-bus native Brief Prep acceptance. Real GTK, wrapper and Save; fake Pi.
+"""Private-bus native Argument Analysis acceptance. Real GTK, wrapper and Save; fake Pi.
 
-Run with dbus-run-session -- python tests/preview_brief_prep.py
+Use a disposable HOME/XDG and a private bus with a separate XDG_RUNTIME_DIR.
+Run with dbus-run-session -- python tests/preview_argument_analysis.py
 [--unambiguous] [--hold-choice] [--hold].
 """
 from __future__ import annotations
@@ -17,7 +18,7 @@ from types import SimpleNamespace
 import traceback
 from unittest.mock import patch
 
-from test_brief_prep import odt, pdf, TITLE
+from test_argument_analysis import odt, pdf, TITLE
 
 ANSWER = '# Synthetic Notice Issue\n*Check the waiver*\n\nRead Welf. & Inst. Code, § 300.'
 
@@ -26,20 +27,20 @@ def fake_pi():
     workspace = Path.cwd()
     args = sys.argv[2:]
     assert args[args.index('--tools') + 1] == 'read,bash,grep,find,ls'
-    evidence = json.loads((workspace / 'brief-prep-manifest.json').read_text())
+    evidence = json.loads((workspace / 'argument-analysis-manifest.json').read_text())
     profile = os.environ['OPEN_LAW_LENS_AGENT_PROFILE_KEY']
-    if profile == 'prep_reply':
-        assert 'Brief Prep variant: reply' in args[-1]
+    if profile == 'analyze_rb':
+        assert 'Argument Analysis variant: rb' in args[-1]
         assert evidence['case_number'] == 'B123456'
-        assert [s['role'] for s in evidence['filings']] == ['aob', 'rb']
-        assert evidence['filings'][0]['source'] == 'AOB/AOB-two.pdf'
+        assert [s['role'] for s in evidence['filings']] == ['rb', 'aob']
+        assert evidence['filings'][1]['source'] == 'AOB/AOB-two.pdf'
         assert 'aob/manifest.json' in args[-1] and 'rb/manifest.json' in args[-1]
         assert 'socf' not in evidence and not (workspace / 'fact_pattern').exists()
     else:
-        assert profile == 'prep_opposition'
-        assert 'Brief Prep variant: opposition' in args[-1]
+        assert profile == 'analyze_motion'
+        assert 'Argument Analysis variant: motion' in args[-1]
         assert evidence['case_number'] == 'D234567'
-        assert [s['role'] for s in evidence['filings']] == ['mtd']
+        assert [s['role'] for s in evidence['filings']] == ['motion']
     log = Path(os.environ['PI_CODING_AGENT_SESSION_DIR']) / 'synthetic.jsonl'
     token = os.environ['OPEN_LAW_LENS_AGENT_FOLLOWUP_TOKEN']
     log.write_text(json.dumps({'type': 'session', 'cwd': str(workspace)}) + '\n')
@@ -78,7 +79,7 @@ def primary(root: Path, original: Path, other: Path, *, ambiguous: bool, hold_ch
     from open_law_lens.library import CaseLibrary
     from test_research_cache_sidebar import rows
 
-    ui.APP_ID += '.BriefPrepPreview'
+    ui.APP_ID += '.ArgumentAnalysisPreview'
     app = ui.OpenLawLensApp()
     error = []
     window = None
@@ -87,36 +88,37 @@ def primary(root: Path, original: Path, other: Path, *, ambiguous: bool, hold_ch
     attempts = []
     fake_db = CaseLibrary(root / 'library.sqlite3')
 
-    def send(case: Path, kind: str = 'opposition'):
+    def send(case: Path, kind: str = 'motion'):
         process = subprocess.Popen([sys.executable, __file__, '--send', kind, str(case)], stdout=subprocess.PIPE)
         attempts.append(process)
         return process
 
-    def check_receipt(process, *, accepted: bool):
+    def check_receipt(process, *, accepted: bool, legacy: bool = False):
         assert process.returncode == (0 if accepted else 2)
-        assert process.communicate(timeout=2)[0] == (b'brief-prep: requested\n' if accepted else b'brief-prep: rejected\n')
-        assert not getattr(window, '_brief_prep_dialog', None)
+        selector = 'brief-prep' if legacy else 'argument-analysis'
+        assert process.communicate(timeout=2)[0] == f"{selector}: {'requested' if accepted else 'rejected'}\n".encode()
+        assert not getattr(window, '_argument_analysis_dialog', None)
         assert app.get_windows() == [window]
 
     def steps():
         nonlocal window
         window = app._main_window()
-        window.set_title('Synthetic Open Law Lens — Brief Prep')
-        assert not getattr(window, '_brief_prep_dialog', None)
+        window.set_title('Synthetic Open Law Lens — Argument Analysis')
+        assert not getattr(window, '_argument_analysis_dialog', None)
         # Changing Current Case after dispatch must not retarget the active request.
         (root / 'selection').write_text(other.name)
         window._refresh_current_case_context()
         if ambiguous:
-            yield lambda: window._brief_prep_filing_choice is not None
-            panel, _ = window._brief_prep_filing_choice
-            assert not getattr(window, '_brief_prep_dialog', None)
-            assert window._brief_prep_choice_slot.get_visible()
+            yield lambda: window._argument_analysis_filing_choice is not None
+            panel, _ = window._argument_analysis_filing_choice
+            assert not getattr(window, '_argument_analysis_dialog', None)
+            assert window._argument_analysis_choice_slot.get_visible()
             assert window._agent_request_pending and not window._agent_active
             assert 'B123456' in window._composer_message_label.get_text()
             choice_busy = send(other)
             yield lambda: choice_busy.poll() is not None
             check_receipt(choice_busy, accepted=False)
-            assert window._brief_prep_filing_choice[0] is panel
+            assert window._argument_analysis_filing_choice[0] is panel
             proceed = panel.get_last_child().get_last_child()
             assert not proceed.get_sensitive()
             if hold_choice:
@@ -128,18 +130,18 @@ def primary(root: Path, original: Path, other: Path, *, ambiguous: bool, hold_ch
             assert proceed.get_sensitive()
             proceed.emit('clicked')
         yield lambda: window._agent_answer_eligible and not window._agent_answer_working
-        assert window._brief_prep_filing_choice is None
-        assert not window._brief_prep_choice_slot.get_visible()
+        assert window._argument_analysis_filing_choice is None
+        assert not window._argument_analysis_choice_slot.get_visible()
         assert app.get_windows() == [window]
         assert window._agent_subview_name == 'answer'
-        assert window._agent_prep.case_number == 'B123456'
+        assert window._agent_analysis.case_number == 'B123456'
         assert window._agent_last_answer_text == ANSWER
         assert window._agent_save_answer_button.get_sensitive()
         busy = send(other)
         yield lambda: busy.poll() is not None
         check_receipt(busy, accepted=False)  # warm command rejected, not queued
-        assert 'use /exit' in window._composer_message_label.get_text()
-        assert window._agent_prep.case_number == 'B123456'
+        assert 'use /exit' in window._active_toast.get_title()
+        assert window._agent_analysis.case_number == 'B123456'
         window._agent_followup_entry.set_text('interrupt this synthetic turn')
         window._on_agent_followup_activate(window._agent_followup_entry)
         yield lambda: (not window._agent_followup_pending and not window._agent_answer_working
@@ -153,19 +155,25 @@ def primary(root: Path, original: Path, other: Path, *, ambiguous: bool, hold_ch
         window._on_save_agent_answer_clicked(None)
         cache = window.client.cache
         answer_id = cache.list_agent_answer_entries()[0]['answer_id']
-        assert cache.read_agent_answer(answer_id)['brief_prep'] == {'kind': 'reply', 'case_number': 'B123456'}
+        assert answer_id.startswith('analysis-')
+        assert cache.read_agent_answer(answer_id)['argument_analysis'] == window._agent_analysis.payload()
+        from open_law_lens.argument_analysis import PrepProvenance
+        legacy_id = cache.save_agent_answer('# Legacy Advice\n*Historical subtitle*\n\nSynthetic.',
+                                            prep=PrepProvenance('reply', 'B123456'))
+        cache.set_agent_answer_selected(legacy_id, True)
         cache.save_agent_answer('# A Regular Answer\n*Regular disposition*\n\nSynthetic.', mode='general')
         cache.set_agent_answer_selected(answer_id, True)
-        fake_db.save_research_set('Synthetic Prep', cache)
+        fake_db.save_research_set('Synthetic Analysis', cache)
         cache.clear()
-        fake_db.load_research_set_into_cache('Synthetic Prep', cache)
+        fake_db.load_research_set_into_cache('Synthetic Analysis', cache)
+        assert cache.is_agent_answer_selected(legacy_id)
         assert cache.is_agent_answer_selected(answer_id)
         window._set_sidebar_authorities([], [], [], select_agent_answer_id=answer_id)
         groups = {r._open_law_lens_cache_section for r in rows(window)}
-        assert {'brief_prep_header', 'agent_answer_header'} <= groups
+        assert {'argument_analysis_header', 'agent_answer_header'} <= groups
         row = window.case_list.get_selected_row()
         assert row._open_law_lens_authority_id == answer_id
-        assert row.has_css_class('cache-brief-prep')
+        assert row.has_css_class('cache-argument-analysis')
         window._open_agent_answer(cache.read_agent_answer_index()[answer_id])
         assert window._selected_agent_answer['answer_id'] == answer_id
         assert window._selected_agent_answer['text'].endswith('Synthetic follow-up.')
@@ -174,42 +182,78 @@ def primary(root: Path, original: Path, other: Path, *, ambiguous: bool, hold_ch
         os.kill(window._agent_pid, 15)
         yield lambda: not (window._agent_active or window._agent_answer_working or window._agent_answer_finishing)
         assert not window._has_unsaved_agent_answer()
-        missing = send(other, 'respondent')
+        missing = send(other, 'aob')
         yield lambda: missing.poll() is not None and not window._agent_request_pending
         check_receipt(missing, accepted=True)
         assert window._composer_message_is_error
         assert 'opening brief' in window._composer_message_label.get_text()
-        assert window._agent_prep.case_number == 'B123456'
+        assert window._agent_analysis.case_number == 'B123456'
         if ambiguous:
-            cancel = send(original, 'reply')
-            yield lambda: cancel.poll() is not None and window._brief_prep_filing_choice is not None
+            cancel = send(original, 'rb')
+            yield lambda: cancel.poll() is not None and window._argument_analysis_filing_choice is not None
             check_receipt(cancel, accepted=True)
-            panel, scratch = window._brief_prep_filing_choice
+            panel, scratch = window._argument_analysis_filing_choice
             panel.get_last_child().get_first_child().emit('clicked')
-            assert not scratch.exists() and window._brief_prep_filing_choice is None
+            assert not scratch.exists() and window._argument_analysis_filing_choice is None
             assert not window._agent_request_pending and not window._agent_active
-        warm = send(other)
-        yield lambda: warm.poll() is not None and window._agent_active
-        check_receipt(warm, accepted=True)
+        canceled = send(other)
+        yield lambda: canceled.poll() is not None and window._argument_analysis_filing_choice is not None
+        check_receipt(canceled, accepted=True)
+        used_answer = window._agent_last_answer_text
+        panel, scratch = window._argument_analysis_filing_choice
+        actions = panel.get_last_child()
+        listing = panel.get_first_child().get_child().get_child()
+        assert listing.get_first_child().get_next_sibling() is listing.get_last_child()
+        assert not actions.get_last_child().get_sensitive()
+        actions.get_last_child().get_prev_sibling().emit('clicked')
+        assert not scratch.exists() and window._argument_analysis_filing_choice is None
+        assert window._agent_last_answer_text == used_answer
+        warm = send(other, 'legacy-opposition')
+        yield lambda: warm.poll() is not None and window._argument_analysis_filing_choice is not None
+        check_receipt(warm, accepted=True, legacy=True)
+        panel, _ = window._argument_analysis_filing_choice
+        motion = panel.get_first_child().get_child().get_child().get_first_child()
+        assert motion.get_next_sibling() is None  # old selector cannot widen to judicial notice
+        assert 'Fixture People (respondent)' in motion.get_child().get_text()
+        confirm = panel.get_last_child().get_prev_sibling()
+        proceed = panel.get_last_child().get_last_child()
+        assert not motion.get_active() and not confirm.get_sensitive() and not proceed.get_sensitive()
+        if '--hold-motion' in sys.argv:
+            print('READY synthetic motion picker', flush=True)
+            resume_at = time.monotonic() + 18
+            yield lambda: time.monotonic() >= resume_at
+        if not motion.get_active():
+            motion.set_active(True)
+        assert confirm.get_sensitive() and not proceed.get_sensitive()
+        confirm.set_active(True)
+        assert proceed.get_sensitive()
+        proceed.emit('clicked')
+        yield lambda: window._agent_active
         assert app._main_window() is window
-        assert window._agent_prep.case_number == 'D234567'
+        assert window._agent_analysis.case_number == 'D234567'
         yield lambda: window._agent_answer_eligible and not window._agent_answer_working
         assert window._agent_subview_name == 'answer'
         assert window._agent_last_answer_text == ANSWER
         os.kill(window._agent_pid, 15)
         yield lambda: not (window._agent_active or window._agent_answer_working or window._agent_answer_finishing)
         assert window._has_unsaved_agent_answer()
-        unsaved = send(original, 'reply')
+        unsaved = send(original, 'rb')
         yield lambda: unsaved.poll() is not None
         check_receipt(unsaved, accepted=False)
         assert 'Save the previous answer first' in window._composer_message_label.get_text()
-        assert window._agent_prep.case_number == 'D234567'
+        assert window._agent_analysis.case_number == 'D234567'
         assert window._agent_last_answer_text == ANSWER
         assert window._current_case_socf_path is None
-        window._on_brief_prep_menu_choice(None, SimpleNamespace(popdown=lambda: None), 'respondent')
-        assert window._brief_prep_dialog.get_heading() == 'Respondent’s Brief Prep'
-        assert 'any unsaved answer' in window._brief_prep_dialog.get_body()
-        window._brief_prep_dialog.response('cancel')
+        controls = window._argument_analysis_choice_slot.get_prev_sibling().get_prev_sibling()
+        case_workflows = controls.get_child_at_index(1).get_child()
+        menu = case_workflows.get_last_child()
+        assert menu.get_label() == 'Argument Analysis'
+        assert case_workflows.get_first_child().get_child().get_last_child().get_text() == 'Case Question'
+        choices = menu.get_popover().get_child()
+        choices.get_first_child().get_next_sibling().emit('clicked')
+        assert window._argument_analysis_dialog.get_heading() == 'Appellant’s Opening Brief'
+        assert 'any unsaved answer' in window._argument_analysis_dialog.get_body()
+        window._argument_analysis_dialog.response('cancel')
         print(f'PASS cold ({"inline choice" if ambiguous else "direct"}), warm direct, inline error/cancel, busy/unsaved guards, case pin, Answer, follow-up, Save and Research Set', flush=True)
 
     checks = steps()
@@ -217,7 +261,7 @@ def primary(root: Path, original: Path, other: Path, *, ambiguous: bool, hold_ch
     def tick():
         nonlocal next_check, successful
         try:
-            if time.monotonic() - start > (50 if hold_choice else 32):
+            if time.monotonic() - start > (60 if hold_choice or '--hold-motion' in sys.argv else 32):
                 raise AssertionError(f'timed out at step {next_check}')
             if next_check():
                 next_check = next(checks)
@@ -240,7 +284,7 @@ def primary(root: Path, original: Path, other: Path, *, ambiguous: bool, hold_ch
     next_check = lambda: True
     ui.GLib.timeout_add(150, tick)
     with patch.object(ui.task_prerequisites, 'model_check', return_value=SimpleNamespace(reason=None)):
-        app.run([__file__, '--brief-prep', 'reply', '--case-dir', str(original)])
+        app.run([__file__, '--argument-analysis', 'rb', '--case-dir', str(original)])
     for process in attempts:
         process.wait(timeout=4)
     return 0 if successful and not error else 1
@@ -251,23 +295,24 @@ if __name__ == '__main__':
         fake_pi()
     elif '--send' in sys.argv:
         from open_law_lens import app as ui
-        ui.APP_ID += '.BriefPrepPreview'
-        raise SystemExit(ui.main(['--brief-prep', sys.argv[-2], '--case-dir', sys.argv[-1]]))
+        ui.APP_ID += '.ArgumentAnalysisPreview'
+        kind = sys.argv[-2]
+        selector = ['--brief-prep', 'opposition'] if kind == 'legacy-opposition' else ['--argument-analysis', kind]
+        raise SystemExit(ui.main([*selector, '--case-dir', sys.argv[-1]]))
     else:
-        with tempfile.TemporaryDirectory(prefix='oll-prep-', dir='/tmp') as td:
+        with tempfile.TemporaryDirectory(prefix='oll-analysis-', dir='/tmp') as td:
             root = Path(td)
             for key, leaf in {
                 'OPEN_LAW_LENS_CONFIG': 'config.json', 'OPEN_LAW_LENS_CACHE_DIR': 'cache',
                 'OPEN_LAW_LENS_LIBRARY_DB': 'library.sqlite3', 'OPEN_LAW_LENS_PRIOR_BRIEFS_DB': 'briefs.sqlite3',
                 'OPEN_LAW_LENS_PRIOR_BRIEFS_DIR': 'archive', 'OPEN_LAW_LENS_PI_SETTINGS': 'pi-settings.json',
                 'OPEN_LAW_LENS_CURRENT_CASE_FILE': 'selection', 'OPEN_LAW_LENS_CASE_ROOTS': 'cases',
-                'PI_CODING_AGENT_DIR': 'agent-home', 'XDG_STATE_HOME': 'state', 'XDG_RUNTIME_DIR': 'rt',
+                'PI_CODING_AGENT_DIR': 'agent-home', 'XDG_STATE_HOME': 'state',
                 'OPEN_LAW_LENS_PI_BIN': 'fake-pi',
             }.items():
                 os.environ[key] = str(root / leaf)
             os.environ.update(COURTLISTENER_TOKEN='synthetic-not-a-token', PI_RUN_METRICS_ENABLED='0',
                               OPEN_LAW_LENS_STORAGE='legacy', OPEN_LAW_LENS_PI_NODE_BIN='/usr/bin/node')
-            (root / 'rt').mkdir(mode=0o700)
             (root / 'config.json').write_text('{}')
             import shlex
             (root / 'fake-pi').write_text('#!/bin/sh\nexec ' + shlex.join([sys.executable, __file__, '--pi']) + ' "$@"\n')
@@ -284,8 +329,11 @@ if __name__ == '__main__':
                     ['Court of Appeal', 'B123456', TITLE[role]], [body])
             pdf(original / 'Notice.pdf', ['Court of Appeal', 'B123456', 'Electronically Filed',
                                           "The Appellant's Opening Brief was received."], ['Notice text.'])
-            odt(original / 'SOCF/B123456_SOCF_Preview.odt', 'Synthetic SOCF not supplied to Reply Brief Prep.')
-            pdf(other / 'MTD.pdf', ['Court of Appeal', 'D234567', TITLE['MTD']], ['Motion text.'])
+            odt(original / 'SOCF/B123456_SOCF_Preview.odt', 'Synthetic SOCF not supplied to Argument Analysis.')
+            pdf(other / 'MTD.pdf', ['Court of Appeal', 'D234567', TITLE['MTD'], 'Fixture People, Respondent'],
+                ['The respondent moves to dismiss.'])
+            pdf(other / 'Other Motion.pdf', ['Court of Appeal', 'D234567', 'Motion for Judicial Notice',
+                                             'Attorney for Fixture Co-Party, Respondent'], ['Motion text.'])
             (root / 'selection').write_text(original.name)
             raise SystemExit(primary(root, original, other, ambiguous=ambiguous,
                                      hold_choice='--hold-choice' in sys.argv, hold='--hold' in sys.argv))

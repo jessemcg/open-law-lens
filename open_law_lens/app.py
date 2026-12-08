@@ -111,7 +111,7 @@ from .config import (
     READER_FONT_FAMILY_OPTIONS,
     save_config,
 )
-from . import agent_prompts, brief_prep, task_prerequisites
+from . import agent_prompts, argument_analysis, task_prerequisites
 from .current_case import (
     CurrentCaseDocument,
     CurrentCaseError,
@@ -594,11 +594,12 @@ def saved_answer_reader_masthead(
     answer: dict[str, Any],
     answer_entry: dict[str, Any],
 ) -> ReaderMasthead:
-    prep = brief_prep.PrepProvenance.from_payload(answer.get("brief_prep"))
+    workflow = (argument_analysis.AnalysisProvenance.from_payload(answer.get("argument_analysis"))
+                or argument_analysis.PrepProvenance.from_payload(answer.get("brief_prep")))
     subtitle = answer.get("subtitle") or answer_entry.get("subtitle") or ""
     return reader_masthead(
         answer.get("title") or answer_entry.get("title") or "Saved agent answer",
-        " · ".join(filter(None, (prep.label, subtitle))) if prep else subtitle,
+        " · ".join(filter(None, (workflow.label, subtitle))) if workflow else subtitle,
     )
 
 
@@ -1731,7 +1732,8 @@ RESEARCH_CACHE_GROUPS = (
     ResearchCacheGroup("case_law", "Case Law", ("case",), "cache-case-law", "#3F6696", "#8EB3D8"),
     ResearchCacheGroup("prior_brief", "Prior Briefing", ("prior_brief",), "cache-prior-brief", "#8A6944", "#C8AC84"),
     ResearchCacheGroup("agent_answer", "Saved Answers", ("agent_answer",), "cache-answers", "#78618F", "#B6A1CD"),
-    ResearchCacheGroup("brief_prep", "Brief Prep", ("brief_prep",), "cache-brief-prep", "#A43E60", "#F0A0B9"),
+    ResearchCacheGroup("argument_analysis", "Argument Analysis", ("argument_analysis", "brief_prep"),
+                       "cache-argument-analysis", "#A43E60", "#F0A0B9"),
 )
 
 
@@ -1950,7 +1952,7 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
         self._agent_answer_failure_status = ""
         self._composer_spinner: Gtk.Spinner | None = None
         self._composer_message_label: Gtk.Label | None = None
-        self._brief_prep_filing_choice: tuple[Gtk.Box, Path] | None = None
+        self._argument_analysis_filing_choice: tuple[Gtk.Box, Path] | None = None
         self._composer_message_is_error = False
         self._brief_search_summary_box: Gtk.Widget | None = None
         self._brief_search_previous_button: Gtk.Button | None = None
@@ -2286,7 +2288,8 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
               border: none;
               box-shadow: none;
             }}
-            flowbox.composer-controls button.composer-scope-button {{
+            flowbox.composer-controls button.composer-scope-button,
+            flowbox.composer-controls menubutton.composer-analysis-menu > button {{
               min-height: 28px;
               padding: 4px 8px;
               margin: 0;
@@ -2296,7 +2299,8 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
               font-weight: normal;
             }}
             /* Keep keyboard focus distinct from the selected-mode fill. */
-            flowbox.composer-controls button.composer-scope-button:focus:focus-visible {{
+            flowbox.composer-controls button.composer-scope-button:focus:focus-visible,
+            flowbox.composer-controls menubutton.composer-analysis-menu > button:focus:focus-visible {{
               outline: 2px solid @accent_color;
               outline-offset: -2px;
             }}
@@ -2621,20 +2625,6 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
         heading.add_css_class("heading")
         heading.set_hexpand(True)
         header.append(heading)
-
-        prep_menu = Gtk.MenuButton(label="Brief Prep")
-        prep_menu.add_css_class("flat")
-        prep_menu.set_tooltip_text("Recommend arguments from this appeal’s filings")
-        popover = Gtk.Popover()
-        choices = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
-        for kind, variant in brief_prep.VARIANTS.items():
-            button = Gtk.Button(label=variant.label)
-            button.add_css_class("flat")
-            button.connect("clicked", self._on_brief_prep_menu_choice, popover, kind)
-            choices.append(button)
-        popover.set_child(choices)
-        prep_menu.set_popover(popover)
-        header.append(prep_menu)
 
         refresh_button = Gtk.Button(icon_name="view-refresh-symbolic")
         refresh_button.add_css_class("flat")
@@ -3617,9 +3607,11 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
         controls.set_halign(Gtk.Align.START)
         controls.set_focusable(False)
         strip = self._build_query_action_strip()
-        case_question = self._build_agent_mode_button(AGENT_MODE_APPEAL)
+        case_workflows = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=2)
+        case_workflows.append(self._build_agent_mode_button(AGENT_MODE_APPEAL))
+        case_workflows.append(self._build_argument_analysis_menu())
         controls.insert(strip, -1)
-        controls.insert(case_question, -1)
+        controls.insert(case_workflows, -1)
         for index in range(2):
             child = controls.get_child_at_index(index)
             child.set_focusable(False)
@@ -3663,8 +3655,8 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
         search_summary.append(next_button)
         message_row.append(search_summary)
         composer.append(message_row)
-        self._brief_prep_choice_slot = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, visible=False)
-        composer.append(self._brief_prep_choice_slot)
+        self._argument_analysis_choice_slot = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, visible=False)
+        composer.append(self._argument_analysis_choice_slot)
         self._composer_spinner = spinner
         self._composer_message_label = message
         self._brief_search_summary_box = search_summary
@@ -3759,6 +3751,22 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
         content.append(icon)
         content.append(Gtk.Label(label=label))
         return content
+
+    def _build_argument_analysis_menu(self) -> Gtk.MenuButton:
+        menu = Gtk.MenuButton(label="Argument Analysis")
+        menu.add_css_class("flat")
+        menu.add_css_class("composer-analysis-menu")
+        menu.set_tooltip_text("Check the opponent’s arguments against authority and the available record")
+        popover = Gtk.Popover()
+        choices = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+        for kind, variant in argument_analysis.VARIANTS.items():
+            button = Gtk.Button(label=variant.label)
+            button.add_css_class("flat")
+            button.connect("clicked", self._on_argument_analysis_menu_choice, popover, kind)
+            choices.append(button)
+        popover.set_child(choices)
+        menu.set_popover(popover)
+        return menu
 
     def _build_agent_mode_button(self, mode: str) -> Gtk.ToggleButton:
         button = Gtk.ToggleButton()
@@ -4150,9 +4158,9 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
                 or self._browser_recovery_running
                 or self._case_suggestion_refresh_pending or getattr(self, "_agent_request_pending", False)
                 or self._agent_active or self._agent_followup_pending or self._agent_answer_finishing
-                or self._agent_answer_working or getattr(self, "_brief_prep_dialog", None) is not None
-                or getattr(self, "_brief_prep_filing_choice", None) is not None):
-            return "Wait for Agent, Brief Prep, browser recovery, and background work to finish before restarting."
+                or self._agent_answer_working or getattr(self, "_argument_analysis_dialog", None) is not None
+                or getattr(self, "_argument_analysis_filing_choice", None) is not None):
+            return "Wait for Agent, Argument Analysis, browser recovery, and background work to finish before restarting."
         if self._has_unsaved_agent_answer() or self._agent_followup_draft or any(
             entry is not None and entry.get_text() for entry in (self.agent_question_entry, self._agent_followup_entry)
         ):
@@ -4167,8 +4175,8 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
     def _on_window_close_request(self, _window: Gtk.Window) -> bool:
         self._agent_request_generation = getattr(self, "_agent_request_generation", 0) + 1
         self._agent_request_pending = False
-        if getattr(self, "_brief_prep_filing_choice", None) is not None:
-            self._discard_brief_prep_filing_choice()
+        if getattr(self, "_argument_analysis_filing_choice", None) is not None:
+            self._discard_argument_analysis_filing_choice()
         if close_settings_before_parent(self.get_application()):
             return True
         self._agent_requests_closed = True
@@ -6272,12 +6280,12 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
             self._set_status("No agent final answer to save.")
             return
         self._agent_last_answer_text = text
-        prep = getattr(self, "_agent_prep", None)
+        analysis = getattr(self, "_agent_analysis", None)
         answer_id = self.client.cache.save_agent_answer(
             text,
-            mode=AGENT_MODE_GENERAL if prep else self._agent_mode,
-            question=brief_prep.VARIANTS[prep.kind].label if prep else getattr(self, "_agent_last_question", ""),
-            **({"prep": prep} if prep else {}),
+            mode=AGENT_MODE_GENERAL if analysis else self._agent_mode,
+            question=argument_analysis.VARIANTS[analysis.kind].label if analysis else getattr(self, "_agent_last_question", ""),
+            **({"analysis": analysis} if analysis else {}),
         )
         if not answer_id:
             self._set_status("No agent final answer to save.")
@@ -6337,9 +6345,9 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
         )
 
     def _live_agent_workflow_label(self) -> str:
-        prep = getattr(self, "_agent_prep", None)
-        if prep is not None:
-            return prep.label
+        analysis = getattr(self, "_agent_analysis", None)
+        if analysis is not None:
+            return analysis.label
         mode = getattr(self, "_agent_followup_live_mode", "") or self._agent_mode
         return QUERY_MODE_LABELS.get(mode, "Agent")
 
@@ -6751,8 +6759,8 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
         pending = getattr(self, "_agent_request_pending", False)
         self._agent_request_generation = getattr(self, "_agent_request_generation", 0) + 1
         self._agent_request_pending = False
-        if getattr(self, "_brief_prep_filing_choice", None) is not None:
-            self._discard_brief_prep_filing_choice()
+        if getattr(self, "_argument_analysis_filing_choice", None) is not None:
+            self._discard_argument_analysis_filing_choice()
         self.client = CourtListenerClient.default()
         previous_briefs = getattr(self, "prior_briefs", None)
         folder_changed = (
@@ -8990,9 +8998,10 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
             remove_button.set_sensitive(bool(answer_id))
             remove_button.connect("clicked", self._on_remove_agent_answer_clicked, answer_id, answer_entry)
             title_text = str(answer_entry.get("title") or "Saved agent answer")
-            prep = brief_prep.PrepProvenance.from_payload(answer_entry.get("brief_prep"))
+            workflow = (argument_analysis.AnalysisProvenance.from_payload(answer_entry.get("argument_analysis"))
+                        or argument_analysis.PrepProvenance.from_payload(answer_entry.get("brief_prep")))
             mode_text = (
-                prep.label if prep else str(answer_entry.get("subtitle") or "").strip()
+                workflow.label if workflow else str(answer_entry.get("subtitle") or "").strip()
                 or self._agent_answer_mode_label(str(answer_entry.get("mode") or ""))
             )
             check = Gtk.CheckButton()
@@ -9010,7 +9019,7 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
             row._open_law_lens_agent_answer_index = index
             row._open_law_lens_authority_type = "agent_answer"
             row._open_law_lens_authority_id = answer_id
-            row._open_law_lens_cache_section = "brief_prep" if prep else "agent_answer"
+            row._open_law_lens_cache_section = "argument_analysis" if workflow else "agent_answer"
             row._open_law_lens_cache_sort_key = self._research_cache_row_sort_key(
                 answer_entries.get(answer_id, {}),
                 title_text,
@@ -9026,7 +9035,7 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
         index = 0
         while row := self.case_list.get_row_at_index(index):
             group = research_cache_group(
-                "brief_prep" if row._open_law_lens_cache_section == "brief_prep"
+                "argument_analysis" if row._open_law_lens_cache_section == "argument_analysis"
                 else row._open_law_lens_authority_type
             )
             row._open_law_lens_cache_section = group.key
@@ -9924,74 +9933,78 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
         )
         return False
 
-    def _brief_prep_busy(self) -> bool:
+    def _argument_analysis_busy(self) -> bool:
         if getattr(self, "_agent_active", False):
-            self._set_composer_error("Brief Prep not started. Save any answer and use /exit in Session first.")
+            message = "Argument Analysis not started. Save any answer and use /exit in Session first."
+            self._set_composer_error(message)
+            self._show_toast(message, error=True)  # Answer polling can refresh the composer status.
             return True
         if (getattr(self, "_agent_request_pending", False)
                 or getattr(self, "_agent_answer_working", False)
                 or getattr(self, "_agent_answer_finishing", False)
-                or getattr(self, "_brief_prep_dialog", None) is not None):
+                or getattr(self, "_argument_analysis_dialog", None) is not None):
             # Don't replace the instructions for an already pending filing choice.
-            if getattr(self, "_brief_prep_filing_choice", None) is None:
-                self._set_composer_error("Brief Prep not started. Open Law Lens is busy; request it again when ready.")
+            if getattr(self, "_argument_analysis_filing_choice", None) is None:
+                self._set_composer_error("Argument Analysis not started. Open Law Lens is busy; request it again when ready.")
             return True
         return False
 
-    def _on_brief_prep_menu_choice(self, _button: Gtk.Button, popover: Gtk.Popover, kind: str) -> None:
+    def _on_argument_analysis_menu_choice(self, _button: Gtk.Button, popover: Gtk.Popover, kind: str) -> None:
         popover.popdown()
-        if self._brief_prep_busy():
+        if self._argument_analysis_busy():
             return
         try:
             root = resolve_case_dir(read_current_case(), resolve_links=False)
         except (CurrentCaseError, OSError, UnicodeError):
             if not standalone():
-                self._set_status("Select a Current Case before requesting Brief Prep.")
+                self._set_status("Select a Current Case before requesting Argument Analysis.")
                 return
             chooser = Gtk.FileChooserNative.new(
                 "Choose the case folder for this run", self, Gtk.FileChooserAction.SELECT_FOLDER,
                 "Choose", "Cancel",
             )
-            self._brief_prep_dialog = chooser
+            self._argument_analysis_dialog = chooser
             generation = getattr(self, "_agent_request_generation", 0)
 
             def response(dialog: Gtk.FileChooserNative, result: int) -> None:
-                self._brief_prep_dialog = None
+                self._argument_analysis_dialog = None
                 folder = dialog.get_file() if result == Gtk.ResponseType.ACCEPT else None
                 dialog.destroy()
                 if folder is None or generation != getattr(self, "_agent_request_generation", 0):
                     return
                 path = folder.get_path()
                 if path is not None:
-                    self.request_brief_prep(kind, path)
+                    self.request_argument_analysis(kind, path)
                 else:
                     self._set_status("Choose a local case folder.")
 
             chooser.connect("response", response)
             chooser.show()
             return
-        self.request_brief_prep(kind, root)
+        self.request_argument_analysis(kind, root)
 
-    def request_brief_prep(self, kind: str, case_dir: str | Path, *, direct: bool = False) -> bool:
-        variant = brief_prep.VARIANTS.get(kind)
+    def request_argument_analysis(self, kind: str, case_dir: str | Path, *, direct: bool = False,
+                                  legacy_dismissal: bool = False) -> bool:
+        variant = argument_analysis.VARIANTS.get(kind)
         if variant is None:
-            self._set_composer_error("Unknown Brief Prep action.")
+            self._set_composer_error("Unknown Argument Analysis action.")
             return False
-        if self._brief_prep_busy():
+        if self._argument_analysis_busy():
             return False
         if direct and self._has_unsaved_agent_answer():
             self._set_composer_error(
-                "Brief Prep not started. Save the previous answer first, or use Current Case → Brief Prep "
-                "in Lens to explicitly replace it."
+                "Argument Analysis not started. Save the previous answer first, or use Argument Analysis "
+                "in the Lens AI panel to explicitly replace it."
             )
             return False
         try:
-            case = brief_prep.validate_case_root(case_dir)
-        except brief_prep.PrepError as exc:
+            case = argument_analysis.validate_case_root(case_dir)
+        except argument_analysis.AnalysisError as exc:
             self._set_composer_error(str(exc))
             return False
         if direct:
-            accepted = self._begin_agent_request(True, lambda: self._start_brief_prep_worker(case, kind, False))
+            accepted = self._begin_agent_request(True, lambda: self._start_argument_analysis_worker(
+                case, kind, False, legacy_dismissal))
             if accepted:
                 self._set_composer_busy(f"Starting {variant.label} for {case.path.name}… "
                                         "Filing and record text may be sent to your model provider.")
@@ -10001,23 +10014,23 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
             body += "\n\nStarting replaces the previous Agent conversation and any unsaved answer in this window."
         dialog = Adw.MessageDialog.new(self, variant.label, body)
         dialog.add_response("cancel", "Cancel")
-        dialog.add_response("start", "Start Brief Prep")
+        dialog.add_response("start", "Choose Motion" if kind == "motion" else "Start Argument Analysis")
         dialog.set_default_response("cancel")
         dialog.set_close_response("cancel")
         allow_ocr = Gtk.CheckButton(label="Use local OCR for scanned filings")
         allow_ocr.set_tooltip_text("Try LightOnOCR on a staged copy if provisioned; no remote OCR")
         dialog.set_extra_child(allow_ocr)
-        self._brief_prep_dialog = dialog
+        self._argument_analysis_dialog = dialog
         generation = getattr(self, "_agent_request_generation", 0)
 
         def response(dialog: Adw.MessageDialog, result: str) -> None:
-            self._brief_prep_dialog = None
+            self._argument_analysis_dialog = None
             try_ocr = allow_ocr.get_active()
             dialog.destroy()
             if (result == "start" and not getattr(self, "_agent_requests_closed", False)
                     and generation == getattr(self, "_agent_request_generation", 0)
-                    and not self._brief_prep_busy()):
-                self._begin_agent_request(True, lambda: self._start_brief_prep_worker(
+                    and not self._argument_analysis_busy()):
+                self._begin_agent_request(True, lambda: self._start_argument_analysis_worker(
                     case, kind, try_ocr))
 
         dialog.connect("response", response)
@@ -10028,7 +10041,8 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
         text = self._agent_last_answer_text.strip()
         return bool(text and text != self._agent_saved_answer_text)
 
-    def _start_brief_prep_worker(self, case: brief_prep.CaseRoot, kind: str, allow_ocr: bool) -> None:
+    def _start_argument_analysis_worker(self, case: argument_analysis.CaseRoot, kind: str, allow_ocr: bool,
+                                        legacy_dismissal: bool = False) -> None:
         self._set_composer_busy(f"Checking filings for {case.path.name}… "
                                 "Filing and record text may be sent to your model provider.")
         request = _AGENT_REQUEST.get()
@@ -10037,28 +10051,32 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
             workspace = None
             try:
                 workspace = self._create_agent_workspace()
-                discovery = brief_prep.discover(case, kind, workspace, allow_ocr=allow_ocr)
+                discovery = argument_analysis.discover(case, kind, workspace, allow_ocr=allow_ocr,
+                                                       legacy_dismissal=legacy_dismissal)
             except (OSError, ValueError) as exc:
                 if workspace is not None:
                     shutil.rmtree(workspace, ignore_errors=True)
-                message = str(exc) if isinstance(exc, brief_prep.PrepError) else "Could not read the case or create private Brief Prep evidence."
+                message = str(exc) if isinstance(exc, argument_analysis.AnalysisError) else "Could not read the case or create private Argument Analysis evidence."
                 self._agent_prepare_idle(self._set_composer_error, message)
                 return
-            GLib.idle_add(self._choose_brief_prep_filings, request, case, workspace, discovery)
+            GLib.idle_add(self._choose_argument_analysis_filings, request, case, workspace, discovery)
 
         self._update_thread(target=self._agent_worker(work), daemon=True).start()
 
-    def _choose_brief_prep_filings(self, request: AgentRequest, case: brief_prep.CaseRoot,
-                                   workspace: Path, discovery: brief_prep.Discovery) -> bool:
+    def _choose_argument_analysis_filings(self, request: AgentRequest, case: argument_analysis.CaseRoot,
+                                   workspace: Path, discovery: argument_analysis.Discovery) -> bool:
         if not self._agent_request_current(request):
             shutil.rmtree(workspace, ignore_errors=True)
+            return False
+        if discovery.kind == "motion":
+            self._choose_argument_analysis_motion(request, case, workspace, discovery)
             return False
         selected = {role: options[0] for role, options in discovery.choices.items() if len(options) == 1}
         ambiguous = {role: options for role, options in discovery.choices.items() if len(options) > 1}
         if not ambiguous:
-            self._stage_brief_prep(request, case, workspace, discovery, selected)
+            self._stage_argument_analysis(request, case, workspace, discovery, selected)
             return False
-        self._set_composer_message(f"{discovery.provenance.label}: Choose the operative filings to continue. "
+        self._set_composer_message(f"Case: {case.path.name} · Choose the operative filings to continue. "
                                    "Filing and record text may be sent to your model provider.")
         panel = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
         options_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
@@ -10076,9 +10094,9 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
         actions.append(cancel)
         actions.append(proceed)
         panel.append(actions)
-        chosen: dict[str, brief_prep.Filing] = {}
+        chosen: dict[str, argument_analysis.Filing] = {}
 
-        def toggled(button: Gtk.CheckButton, role: str, filing: brief_prep.Filing) -> None:
+        def toggled(button: Gtk.CheckButton, role: str, filing: argument_analysis.Filing) -> None:
             if button.get_active():
                 chosen[role] = filing
             elif chosen.get(role) == filing:
@@ -10086,7 +10104,7 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
             proceed.set_sensitive(chosen.keys() == ambiguous.keys())
 
         for role, options in ambiguous.items():
-            heading = Gtk.Label(label=brief_prep.ROLES[role].capitalize(), xalign=0)
+            heading = Gtk.Label(label=argument_analysis.ROLES[role].capitalize(), xalign=0)
             heading.add_css_class("heading")
             options_box.append(heading)
             group = None
@@ -10104,51 +10122,213 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
                 options_box.append(button)
 
         def respond(_button: Gtk.Button, start: bool) -> None:
-            current = self._brief_prep_filing_choice
+            current = self._argument_analysis_filing_choice
             if current is None or current[1] != workspace:
                 return
             if not self._agent_request_current(request):
-                self._discard_brief_prep_filing_choice()
+                self._discard_argument_analysis_filing_choice()
             elif not start:
-                self._discard_brief_prep_filing_choice()
+                self._discard_argument_analysis_filing_choice()
                 self._agent_request_pending = False
-                self._set_composer_message("Brief Prep canceled.")
+                self._set_composer_message("Argument Analysis canceled.")
             elif chosen.keys() == ambiguous.keys():
-                self._discard_brief_prep_filing_choice(keep_workspace=True)
-                self._stage_brief_prep(request, case, workspace, discovery, selected | chosen)
+                self._discard_argument_analysis_filing_choice(keep_workspace=True)
+                self._stage_argument_analysis(request, case, workspace, discovery, selected | chosen)
 
         cancel.connect("clicked", respond, False)
         proceed.connect("clicked", respond, True)
-        self._brief_prep_filing_choice = (panel, workspace)
-        self._brief_prep_choice_slot.append(panel)
-        self._brief_prep_choice_slot.set_visible(True)
+        self._argument_analysis_filing_choice = (panel, workspace)
+        self._argument_analysis_choice_slot.append(panel)
+        self._argument_analysis_choice_slot.set_visible(True)
         return False
 
-    def _discard_brief_prep_filing_choice(self, *, keep_workspace: bool = False) -> None:
-        choice = getattr(self, "_brief_prep_filing_choice", None)
+    def _choose_argument_analysis_motion(self, request: AgentRequest, case: argument_analysis.CaseRoot,
+                                         workspace: Path, discovery: argument_analysis.Discovery) -> None:
+        self._set_composer_message(f"Case: {case.path.name} · " + (discovery.notice or
+            "Select the opposing motion and confirm its filer. Filing and record text may be sent to your model provider."
+        ))
+        panel = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        listing = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+        scroller = Gtk.ScrolledWindow()
+        scroller.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        scroller.set_max_content_height(170)
+        scroller.set_propagate_natural_height(True)
+        scroller.set_child(listing)
+        panel.append(scroller)
+        contexts = discovery.choices.get("aob", ())
+        context = None
+        if contexts:
+            context = Gtk.DropDown.new_from_strings([
+                "No opening brief context",
+                *(f"Include AOB by {f.filer} — {f.path.as_posix()}" for f in contexts),
+            ])
+            context.update_property([Gtk.AccessibleProperty.LABEL], ["Optional opening brief context"])
+            panel.append(context)
+        confirm = Gtk.CheckButton(label="Confirm the selected filer is opposing")
+        confirm.set_sensitive(False)
+        panel.append(confirm)
+        actions = Gtk.Box(spacing=6, halign=Gtk.Align.END)
+        another = Gtk.Button(label="Choose another PDF in this case…")
+        cancel = Gtk.Button(label="Cancel")
+        proceed = Gtk.Button(label="Analyze selected opposing motion")
+        proceed.add_css_class("suggested-action")
+        proceed.set_sensitive(False)
+        for button in (another, cancel, proceed):
+            actions.append(button)
+        panel.append(actions)
+        selected = None
+        group = None
+
+        def toggled(button: Gtk.CheckButton, filing: argument_analysis.Filing) -> None:
+            nonlocal selected
+            if button.get_active():
+                selected = filing
+            elif selected is filing:
+                selected = None
+            confirm.set_active(False)
+            confirm.set_sensitive(selected is not None)
+            confirm.set_label(f"Confirm {selected.filer} is an opposing filer" if selected else
+                              "Confirm the selected filer is opposing")
+            proceed.set_sensitive(False)
+
+        for filing in discovery.choices.get("motion", ()):
+            text = f"{filing.title} — {filing.filer}\n{filing.path.as_posix()}"
+            button = Gtk.CheckButton()
+            button.set_child(Gtk.Label(label=text, xalign=0, wrap=True, wrap_mode=Pango.WrapMode.WORD_CHAR))
+            button.update_property([Gtk.AccessibleProperty.LABEL], [text])
+            if group is None:
+                group = button
+            else:
+                button.set_group(group)
+            button.connect("toggled", toggled, filing)
+            listing.append(button)
+
+        def owned() -> bool:
+            choice = self._argument_analysis_filing_choice
+            return choice is not None and choice[0] is panel
+
+        def current() -> bool:
+            if not owned():
+                return False
+            if not self._agent_request_current(request):
+                self._discard_argument_analysis_filing_choice()
+                return False
+            return True
+
+        def dismiss(_button: Gtk.Button) -> None:
+            if current():
+                self._discard_argument_analysis_filing_choice()
+                self._agent_request_generation += 1
+                self._agent_request_pending = False
+                self._set_composer_message("Argument Analysis canceled.")
+
+        def analyze(_button: Gtk.Button) -> None:
+            if not current() or selected is None or not confirm.get_active():
+                return
+            filings = {"motion": selected}
+            index = context.get_selected() if context is not None else 0
+            if 0 < index <= len(contexts):
+                filings["aob"] = contexts[index - 1]
+            self._discard_argument_analysis_filing_choice(keep_workspace=True)
+            self._stage_argument_analysis(request, case, workspace, discovery, filings, opposing_filer=selected.filer)
+
+        def browse(_button: Gtk.Button) -> None:
+            if not current() or getattr(self, "_argument_analysis_dialog", None) is not None:
+                return
+            chooser = Gtk.FileChooserNative.new("Choose another PDF in this case", self, Gtk.FileChooserAction.OPEN,
+                                                "Check PDF", "Cancel")
+            chooser.set_current_folder(Gio.File.new_for_path(str(case.path)))
+            pdf_filter = Gtk.FileFilter()
+            pdf_filter.set_name("PDFs")
+            pdf_filter.add_suffix("pdf")
+            chooser.add_filter(pdf_filter)
+            self._argument_analysis_dialog = chooser
+
+            def response(dialog: Gtk.FileChooserNative, result: int) -> None:
+                self._argument_analysis_dialog = None
+                file = dialog.get_file() if result == Gtk.ResponseType.ACCEPT else None
+                dialog.destroy()
+                if file is None or not current():
+                    return
+                path = file.get_path()
+                if not path:
+                    self._set_composer_error("Choose a local PDF inside the pinned case folder.")
+                    return
+                for child in (scroller, confirm, another, proceed, context):
+                    if child is not None:
+                        child.set_sensitive(False)
+                self._set_composer_busy("Checking the selected PDF’s cover and filer…")
+
+                def work() -> None:
+                    filing = None
+                    message = ""
+                    try:
+                        # Not owned by the picker: cancellation can clean the
+                        # launch workspace without racing its inspection worker.
+                        with tempfile.TemporaryDirectory(prefix="lens-motion-check-") as temp:
+                            filing = argument_analysis.inspect_motion(case, discovery, Path(path), Path(temp))
+                    except (OSError, ValueError) as exc:
+                        message = str(exc) if isinstance(exc, argument_analysis.AnalysisError) else "Could not read the selected PDF."
+
+                    def finish() -> bool:
+                        if not current():
+                            return False
+                        if filing is not None:
+                            self._discard_argument_analysis_filing_choice(keep_workspace=True)
+                            self._choose_argument_analysis_motion(request, case, workspace, discovery.with_motion(filing))
+                        else:
+                            scroller.set_sensitive(True)
+                            another.set_sensitive(True)
+                            if context is not None:
+                                context.set_sensitive(True)
+                            confirm.set_sensitive(selected is not None)
+                            proceed.set_sensitive(selected is not None and confirm.get_active())
+                            self._set_composer_error(message)
+                        return False
+
+                    GLib.idle_add(finish)
+
+                self._update_thread(target=work, daemon=True).start()
+
+            chooser.connect("response", response)
+            chooser.show()
+
+        confirm.connect("toggled", lambda button: proceed.set_sensitive(selected is not None and button.get_active()))
+        another.connect("clicked", browse)
+        cancel.connect("clicked", dismiss)
+        proceed.connect("clicked", analyze)
+        self._argument_analysis_filing_choice = (panel, workspace)
+        self._argument_analysis_choice_slot.append(panel)
+        self._argument_analysis_choice_slot.set_visible(True)
+
+    def _discard_argument_analysis_filing_choice(self, *, keep_workspace: bool = False) -> None:
+        choice = getattr(self, "_argument_analysis_filing_choice", None)
         if choice is None:
             return
-        self._brief_prep_filing_choice = None
+        self._argument_analysis_filing_choice = None
         panel, workspace = choice
-        self._brief_prep_choice_slot.remove(panel)
-        self._brief_prep_choice_slot.set_visible(False)
+        self._argument_analysis_choice_slot.remove(panel)
+        self._argument_analysis_choice_slot.set_visible(False)
         if not keep_workspace:
             shutil.rmtree(workspace, ignore_errors=True)
 
-    def _stage_brief_prep(self, request: AgentRequest, case: brief_prep.CaseRoot, workspace: Path,
-                         discovery: brief_prep.Discovery, selected: dict[str, brief_prep.Filing]) -> None:
+    def _stage_argument_analysis(self, request: AgentRequest, case: argument_analysis.CaseRoot, workspace: Path,
+                                 discovery: argument_analysis.Discovery, selected: dict[str, argument_analysis.Filing],
+                                 *, opposing_filer: str | None = None) -> None:
         self._set_composer_busy("Preparing private filing and record text… "
                                 "Filing and record text may be sent to your model provider.")
         self._agent_request_pending = True
 
         def work() -> None:
             try:
-                manifest = brief_prep.stage_evidence(case, discovery, selected, workspace)
+                staged = argument_analysis.stage_evidence(case, discovery, selected, workspace,
+                                                          opposing_filer=opposing_filer)
                 prompt = workspace / "request.txt"
-                prompt.write_text(agent_prompts.brief_prep_request(discovery.provenance.kind, manifest), encoding="utf-8")
+                prompt.write_text(agent_prompts.argument_analysis_request(discovery.kind, staged.manifest, staged.filings),
+                                  encoding="utf-8")
             except (OSError, ValueError) as exc:
                 shutil.rmtree(workspace, ignore_errors=True)
-                message = str(exc) if isinstance(exc, brief_prep.PrepError) else "Could not prepare private Brief Prep evidence."
+                message = str(exc) if isinstance(exc, argument_analysis.AnalysisError) else "Could not prepare private Argument Analysis evidence."
                 prompt = None
             else:
                 message = ""
@@ -10161,12 +10341,12 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
                 if prompt is None:
                     self._set_composer_error(message)
                     return False
-                prep = discovery.provenance
+                analysis = staged.provenance
                 context = _AGENT_REQUEST.set(request)
                 try:
                     self._launch_agent_with_prompt_ready(
-                        prompt, workspace, AGENT_MODE_GENERAL, f"Started {prep.label}.",
-                        profile_key=f"prep_{prep.kind}", prep=prep,
+                        prompt, workspace, AGENT_MODE_GENERAL, f"Started Argument Analysis: {analysis.label}.",
+                        profile_key=f"analyze_{analysis.kind}", analysis=analysis,
                     )
                 finally:
                     _AGENT_REQUEST.reset(context)
@@ -10193,8 +10373,8 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
     def _on_agent_launch(self, _widget: Gtk.Widget) -> None:
         self._agent_request_generation = getattr(self, "_agent_request_generation", 0) + 1
         self._agent_request_pending = False
-        if getattr(self, "_brief_prep_filing_choice", None) is not None:
-            self._discard_brief_prep_filing_choice()
+        if getattr(self, "_argument_analysis_filing_choice", None) is not None:
+            self._discard_argument_analysis_filing_choice()
         mode = self._selected_agent_mode
         question = self.agent_question_entry.get_text().strip()
         if not question:
@@ -10577,8 +10757,8 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
     def _begin_agent_request(self, research: bool, continuation: Callable) -> bool:
         self._agent_request_generation = getattr(self, "_agent_request_generation", 0) + 1
         self._agent_request_pending = False
-        if getattr(self, "_brief_prep_filing_choice", None) is not None:
-            self._discard_brief_prep_filing_choice()
+        if getattr(self, "_argument_analysis_filing_choice", None) is not None:
+            self._discard_argument_analysis_filing_choice()
         config = load_config()
         token = courtlistener_token()
         result = task_prerequisites.cheap_check(
@@ -10660,7 +10840,7 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
         success_status: str = "Started embedded Pi agent.",
         profile_key: str | None = None,
         *,
-        prep: brief_prep.PrepProvenance | None = None,
+        analysis: argument_analysis.AnalysisProvenance | None = None,
     ) -> None:
         request = _AGENT_REQUEST.get()
         if request is None or not self._agent_request_current(request):
@@ -10676,8 +10856,8 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
         self._agent_failure_visible = False
         self._agent_output_collapsed = False
         self._agent_followup_live_mode = mode
-        self._agent_prep = prep
-        if prep is not None:
+        self._agent_analysis = analysis
+        if analysis is not None:
             self._case_agent_text_sources = []
             self._agent_mode = mode
             self._set_agent_mode(mode)  # expose the normal live follow-up composer
@@ -10755,7 +10935,7 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
             self._agent_last_answer_text = ""
             self._set_agent_subview(AGENT_SUBVIEW_SESSION)
             self._start_agent_answer_polling()
-            if prep is not None:
+            if analysis is not None:
                 self._set_composer_busy(success_status)
             else:
                 self._set_status(success_status)
@@ -12399,10 +12579,12 @@ class OpenLawLensApp(Adw.Application):
             "TEXT",
         )
         for name, help_text in (
-            ("brief-prep", "Request reply, respondent, or opposition Brief Prep"),
-            ("case-dir", "Absolute case folder for Brief Prep"),
+            ("argument-analysis", "Request Argument Analysis: rb, aob, or motion"),
+            ("brief-prep", "Legacy analysis selector"),
+            ("case-dir", "Absolute case folder for Argument Analysis"),
         ):
-            self.add_main_option(name, 0, GLib.OptionFlags.NONE, GLib.OptionArg.STRING, help_text, "TEXT")
+            flags = GLib.OptionFlags.HIDDEN if name == "brief-prep" else GLib.OptionFlags.NONE
+            self.add_main_option(name, 0, flags, GLib.OptionArg.STRING, help_text, "TEXT")
         self._install_actions()
         self.set_accels_for_action("win.focus_citation", ["<Primary>l"])
         self.set_accels_for_action("win.focus_law_question", ["<Primary>q"])
@@ -12482,25 +12664,29 @@ class OpenLawLensApp(Adw.Application):
         command_line: Gio.ApplicationCommandLine,
     ) -> int:
         options = command_line.get_options_dict()
-        open_text_variant = options.lookup_value("open-authority", GLib.VariantType.new("s"))
-        open_text = open_text_variant.get_string().strip() if open_text_variant is not None else ""
+        def option(name: str) -> str | None:
+            value = options.lookup_value(name, GLib.VariantType.new("s"))
+            return value.get_string() if value is not None else None
+
+        authority = option("open-authority")
+        open_text = (authority or "").strip()
         install_bundled_icons = getattr(self, "_install_bundled_icon_path", None)
         if install_bundled_icons is not None:
             install_bundled_icons()
         window = self._main_window()
-        kind = options.lookup_value("brief-prep", GLib.VariantType.new("s"))
-        case_dir = options.lookup_value("case-dir", GLib.VariantType.new("s"))
-        if kind is not None or case_dir is not None:
+        kind, legacy, case_dir = (option(name) for name in ("argument-analysis", "brief-prep", "case-dir"))
+        if any(value is not None for value in (kind, legacy, case_dir)):
             window.present()
             accepted = False
-            if kind is None or case_dir is None or open_text:
-                window._set_composer_error("Use --brief-prep and --case-dir together, without --open-authority.")
+            try:
+                variant, path, restricted = argument_analysis.parse_selection(kind, legacy, case_dir, authority)
+            except argument_analysis.AnalysisError as exc:
+                window._set_composer_error(str(exc))
             else:
-                accepted = window.request_brief_prep(kind.get_string(), case_dir.get_string(), direct=True)
-            # The content-free receipt distinguishes a cold app that remains
-            # alive, or a warm app that knows this request, from an older app
-            # that ignores the forwarded options and exits the CLI with zero.
-            receipt = "brief-prep: requested" if accepted else "brief-prep: rejected"
+                accepted = window.request_argument_analysis(variant, path, direct=True, legacy_dismissal=restricted)
+            # Reports dispatch only, never completion or model launch.
+            selector = "brief-prep" if legacy is not None and kind is None else "argument-analysis"
+            receipt = f"{selector}: {'requested' if accepted else 'rejected'}"
             if command_line.get_is_remote():
                 remote_print = getattr(command_line, "print_literal", None)
                 if remote_print is not None:

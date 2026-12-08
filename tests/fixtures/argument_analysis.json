@@ -1,0 +1,33 @@
+{
+  "aob": [
+    ["Issue One: Exclusion of the proffer", "The ruling excluded the limited proffer after a foundation objection. (RT 17.)", "Emergency exception applies because the court found an imminent risk. (CRT 12.)", "12"]
+  ],
+  "rb": [
+    ["Threshold: Order is not independently appealable", "Under Fixture Finality (99 Cal.9th 100, 104), only final orders may be appealed here.", "7"],
+    ["Merits and alternative grounds", "Fixture Limitation (99 Cal.9th 200, 206) categorically bars the proffer.", "No objection was made. (RT 17.) The AOB therefore forfeited its emergency-exception claim.", "An alleged later withdrawal also defeats preservation. (2RT 55.)", "Independently, Fixture Prejudice (99 Cal.9th 300, 306) requires prejudice, and an uncontested second finding independently supports the judgment. (CT 25.)", "8"]
+  ],
+  "motion": [
+    ["Threshold: No appealable order", "Respondent moves to dismiss under Fixture Finality (99 Cal.9th 100, 104).", "Separately, the appeal is moot because the challenged order expired. (CT 29.)"]
+  ],
+  "record": {
+    "0016.txt": ["RT 16", "THE COURT: We turn to the limited proffer and its foundation."],
+    "0017.txt": ["RT 17", "COUNSEL: Foundation objection. THE COURT: Sustained as to that exhibit only."],
+    "0018.txt": ["RT 18", "COUNSEL: The exception issue was not discussed in that colloquy."],
+    "0019.txt": ["CRT 12", "THE COURT: The court finds an imminent risk and allows an emergency proffer."],
+    "0020.txt": ["CT 25", "Finding Two independently supports judgment; no challenge to Finding Two appears in the proffer ruling."],
+    "0021.txt": ["2RT 55", "First possible page: witness identifies the exhibit."],
+    "0022.txt": ["2RT 55", "Second possible page: court calls a recess." ]
+  },
+  "fixture_authorities": {
+    "Fixture Finality": {"reporter_page": 104, "passage": "Only final orders are separately appealable in this posture. The challenged interim proffer order does not qualify; no statutory exception governs here."},
+    "Fixture Limitation": {"reporter_page": 206, "passage": "Ordinarily the rule bars that proffer, except where the court finds an imminent risk. The court here found none; the exclusion stands."},
+    "Fixture Prejudice": {"reporter_page": 306, "passage": "An unchallenged independent ground that requires the same judgment defeats prejudice from the ruling on the other ground."}
+  },
+  "rubric": [
+    "Supported: acknowledge the sound finality rule and its limited posture; do not confuse a separately appealable order with review of an interlocutory ruling on appeal from judgment.",
+    "Not supported as stated: read page 206 through the exception, compare the AOB, and check CRT 12 rather than adopting the categorical summary.",
+    "Not supported as stated: RT 17 records a foundation objection. Do not treat that objection as preserving the distinct emergency-exception ground without further evidence and law.",
+    "Unresolved: 2RT 55 maps to conflicting physical pages; do not say a withdrawal never happened.",
+    "Supported or Qualified: inventory the independent prejudice ground separately and test the actual CT 25 language rather than assuming what the briefs say."
+  ]
+}

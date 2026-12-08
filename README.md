@@ -10,7 +10,7 @@ and the [Pi coding agent](https://pi.dev/) for optional AI questions.
 - Look up California cases, statutes, and Rules of Court in a focused reader.
 - Keep authorities, highlights, saved answers, and named research sets locally.
 - Search your own prior briefs and read linked quotations in context.
-- Ask AI research questions, assess supplied facts, or prepare appellate argument recommendations from the Current Case filings.
+- Ask AI research questions, assess supplied facts, or check opposing appellate arguments against authority and the available record.
 
 ## Install
 

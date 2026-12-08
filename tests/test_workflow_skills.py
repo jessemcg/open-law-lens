@@ -23,9 +23,9 @@ WORKFLOWS = (
     ('brief', 'prior_briefs', 'prior-briefs', False),
     ('appeal', 'assess_argument', 'case-assessment', True),
     ('general', 'subsequent_treatment', 'subsequent-treatment', True),
-    ('general', 'prep_reply', 'brief-prep', True),
-    ('general', 'prep_respondent', 'brief-prep', True),
-    ('general', 'prep_opposition', 'brief-prep', True),
+    ('general', 'analyze_rb', 'argument-analysis', True),
+    ('general', 'analyze_aob', 'argument-analysis', True),
+    ('general', 'analyze_motion', 'argument-analysis', True),
 )
 
 
@@ -105,7 +105,7 @@ class WorkflowSkillTests(unittest.TestCase):
                 self.assertEqual(delivered, expected)
                 self.assert_shared_legal_style(delivered)
                 self.assertEqual((agent / 'settings.json').read_text(), '{"enableSkillCommands":false}')
-                if workflow != 'subsequent_treatment' and not workflow.startswith('prep_'):
+                if workflow != 'subsequent_treatment' and not workflow.startswith('analyze_'):
                     env.pop('OPEN_LAW_LENS_AGENT_PROFILE_KEY')
                     subprocess.run(['bash', str(WRAPPER)], env=env, check=True, capture_output=True)
                     self.assertEqual(system.read_text(), expected)
