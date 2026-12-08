@@ -402,6 +402,8 @@ class SourceTests(unittest.TestCase):
         skill = (Path(__file__).parents[1] / '.pi/skills/argument-analysis/SKILL.md').read_text()
         for clause in ('all** listed parts in index order', 'each material record-dependent premise',
                        'published-case floor', 'alternative grounds', 'weakest opposing argument first',
+                       'unnumbered `##` heading that states the flaw', 'short narrative paragraph, not bullets',
+                       'weave in the supporting legal authority and verified pinpoint',
                        'Do not include an inventory or a section on supported or unresolved arguments',
                        'Do not turn a missing or ambiguously mapped page into a weakness',
                        'If no material weakness was verified', 'Own filing — keep the filing-order review',
