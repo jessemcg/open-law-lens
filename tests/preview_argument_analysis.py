@@ -2,7 +2,8 @@
 
 Use a disposable HOME/XDG and a private bus with a separate XDG_RUNTIME_DIR.
 Run with dbus-run-session -- python tests/preview_argument_analysis.py
-[--unambiguous] [--hold-choice] [--hold].
+[--unambiguous] [--hold-choice] [--hold]. Use --cold-button to test a fresh
+window with no preceding Agent or CLI request.
 """
 from __future__ import annotations
 
@@ -72,6 +73,55 @@ def fake_pi():
                 if request['type'] == 'submit':
                     text = request['text']
                     write_turn(text, 'aborted' if 'interrupt' in text else 'stop')
+
+
+def cold_button(*, hold: bool) -> int:
+    from open_law_lens import app as ui
+
+    ui.APP_ID += '.ArgumentAnalysisColdButtonPreview'
+    os.environ.pop('COURTLISTENER_TOKEN', None)
+    app = ui.OpenLawLensApp()
+    failures = []
+    start = time.monotonic()
+    clicked = False
+    checked = False
+
+    def tick():
+        nonlocal clicked, checked
+        try:
+            window = app._main_window()
+            window.set_title('Synthetic Open Law Lens — First Click')
+            if not clicked:
+                window._argument_analysis_button.emit('clicked')
+                clicked = True
+                assert window._agent_request_pending
+            choice = window._argument_analysis_filing_choice
+            if choice is None:
+                assert time.monotonic() - start < 8, 'first click did not populate the filing picker'
+                return True
+            panel, _ = choice
+            row = panel.get_first_child().get_child().get_child().get_first_child()
+            assert row is not None and row.get_next_sibling() is None
+            assert 'Unusual Name.pdf' in row.get_child().get_text()
+            assert not row.get_active() and not window._agent_active
+            assert not panel.get_last_child().get_last_child().get_sensitive()
+            model_check.assert_not_called()
+            checked = True
+            print('PASS fresh app launch: first click shows one filing, no model check or launch', flush=True)
+            if hold:
+                ui.GLib.timeout_add_seconds(30, lambda: (app.quit(), False)[1])
+            else:
+                app.quit()
+        except Exception:
+            traceback.print_exc()
+            failures.append(True)
+            app.quit()
+        return False
+
+    ui.GLib.timeout_add(150, tick)
+    with patch.object(ui.task_prerequisites, 'model_check') as model_check:
+        app.run([__file__])
+    return 0 if checked and not failures else 1
 
 
 def primary(root: Path, original: Path, other: Path, *, ambiguous: bool, hold_choice: bool, hold: bool) -> int:
@@ -383,6 +433,9 @@ if __name__ == '__main__':
                 ['The identified party moves for judicial notice.'])
             pdf(root / 'cases/C555555 Single Filing/Unusual Name.pdf',
                 ['Court of Appeal', 'C555555', TITLE['AOB']], ['A single synthetic opening brief.'])
+            if '--cold-button' in sys.argv:
+                (root / 'selection').write_text('C555555 Single Filing')
+                raise SystemExit(cold_button(hold='--hold' in sys.argv))
             (root / 'selection').write_text(original.name)
             raise SystemExit(primary(root, original, other, ambiguous=ambiguous,
                                      hold_choice='--hold-choice' in sys.argv, hold='--hold' in sys.argv))

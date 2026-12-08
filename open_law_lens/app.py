@@ -1952,7 +1952,11 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
         self._agent_answer_failure_status = ""
         self._composer_spinner: Gtk.Spinner | None = None
         self._composer_message_label: Gtk.Label | None = None
+        self._agent_request_generation = 0
+        self._agent_request_pending = False
+        self._agent_requests_closed = False
         self._argument_analysis_filing_choice: tuple[Gtk.Box, Path] | None = None
+        self._argument_analysis_dialog: Gtk.FileChooserNative | Adw.MessageDialog | None = None
         self._composer_message_is_error = False
         self._brief_search_summary_box: Gtk.Widget | None = None
         self._brief_search_previous_button: Gtk.Button | None = None
