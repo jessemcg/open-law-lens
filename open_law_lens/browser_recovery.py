@@ -363,17 +363,21 @@ class RecoveryLock:
         lock_dir.mkdir(parents=True, exist_ok=True)
         self.path = lock_dir / LOCK_FILENAME
         self._fd: int | None = None
+        self.unavailable = False
 
     def acquire(self) -> bool:
         if self._fd is not None:
             return True
+        self.unavailable = False
         try:
             fd = os.open(self.path, os.O_RDWR | os.O_CREAT, 0o600)
         except OSError:
+            self.unavailable = True
             return False
         try:
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except OSError:
+        except OSError as exc:
+            self.unavailable = not isinstance(exc, BlockingIOError)
             os.close(fd)
             return False
         self._fd = fd
@@ -1848,8 +1852,8 @@ def opinion_identity_confirmed(
 ) -> bool:
     """Corroborate an opened opinion against the explicit recovery identity.
 
-    With a known citation, both the case name (when supplied) and the exact
-    normalized citation must appear — the historical behavior. For
+    With a known citation, the exact normalized citation, any supplied case
+    name, and any explicitly supplied year must appear. For
     citation-less recovery the free-form query is never treated as a
     citation: the bounded front-matter text must identify the exact case
     name, the official citation discovered in the selected result's primary
@@ -1865,7 +1869,8 @@ def opinion_identity_confirmed(
         return False
     citation_norm = normalize_match_token(expected_citation)
     if citation_norm:
-        return citation_norm in identity_norm
+        year = validated_filing_year(filing_year)
+        return citation_norm in identity_norm and (not year or _year_in_metadata(raw_identity, year))
     selected_norm = normalize_match_token(official_citation)
     if not selected_norm or selected_norm not in identity_norm:
         # Citation-less recovery requires the citation selected from the

@@ -10,11 +10,13 @@ PROJECT = Path(__file__).resolve().parents[1]
 
 class ResearchExecutionContractTests(unittest.TestCase):
     def test_assembled_bounds_without_weakening_routes(self):
-        for workflow in ('law', 'assess_argument', 'subsequent_treatment'):
+        for workflow in ('law', 'assess_argument', 'subsequent_treatment',
+                         'analyze_rb', 'analyze_aob', 'analyze_motion'):
             text = ' '.join(assembled(workflow).split())
             for phrase in (
-                'timeout: 180', '--recover-official --timeout 120 --progress',
-                'complete JSON stdout and separate stderr', 'One attempt per authority across',
+                'timeout: 180', 'limits recovery to 120 seconds', '--baseline-only',
+                'complete JSON stdout and separate stderr', 'one attempt across corroborated citation',
+                'final `official_recovery` status', 'Zero phrase matches is not zero opinion text',
                 'suspend further Scholar attempts for this run', 'not semantic question answering',
                 'query_accounting', 'pinpoint_status', 'resolved_input', 'identifier',
                 'Never use Computer Use', 'mandatory enactment-plus-case route',

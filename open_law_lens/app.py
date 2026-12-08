@@ -47,7 +47,10 @@ from .agent import (
     resolved_agent_quote_spans,
 )
 from .answer_rendering import PreparedAnswer, prepare_answer
-from .authority_resolver import first_authority_candidate
+from .authority_resolver import (
+    CaseIdentity, case_identity_agrees, find_durable_case_by_citation,
+    first_authority_candidate, is_known_unpublished, parse_case_identity,
+)
 from .cache import cluster_id_from_cluster
 from .cli_commands import CLI_COMMANDS
 from .client import (
@@ -89,7 +92,7 @@ from .citation_links import (
     cited_statute_links,
     cluster_citation_texts,
 )
-from .citation_model import official_citation_parts_from_cluster
+from .citation_model import bare_official_citation, official_citation_from_cluster, official_citation_parts_from_cluster
 from .config import (
     AGENT_PROFILE_ASSESS_ARGUMENT,
     AGENT_PROFILE_LAW,
@@ -2054,7 +2057,7 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
         self._browser_recovery_running = False
         self._browser_recovery_query = ""
         self._browser_recovery_citation = ""
-        self._browser_recovery_cluster_id = ""
+        self._browser_recovery_reader_generation = 0
         self._browser_recovery_case_name = ""
         self._browser_recovery_transient_notice = False
         self._browser_recovery_can_view_current = True
@@ -4845,6 +4848,7 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
             payload.opinion_source,
             payload.pagination_mode,
             payload.cache_generation,
+            cluster=payload.cluster,
         )
         return False
 
@@ -7568,34 +7572,31 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
             "cancelled": "The Scholar recovery was cancelled.",
         }.get(outcome, "Default-browser Scholar recovery stopped without an official reporter copy.")
 
-    def _recovery_identity(self) -> tuple[str, str, str, str]:
-        query = self._official_search_query().strip()
-        citation = self._default_import_official_citation()
-        cluster = self._reader_display_cluster or self._selected_cluster or {}
-        cluster_id = cluster_id_from_cluster(cluster)
-        case_name = self._default_import_case_name()
-        return query, citation, cluster_id, case_name
-
     def _start_browser_recovery(
         self,
         query: str,
         *,
-        expected_citation: str | None = None,
-        cluster_id: str | None = None,
-        case_name: str | None = None,
+        expected_citation: str,
+        cluster_id: str = "",
+        case_name: str = "",
+        existing_cluster: dict[str, Any] | None = None,
+        filing_year: str = "",
         transient_notice: bool = False,
         can_view_current: bool = True,
         cache_generation: int | None = None,
     ) -> None:
         clean_query = re.sub(r"\s+", " ", query or "").strip()
         if self._browser_recovery_running:
+            if not self._browser_recovery_is_current():
+                self._set_reader_busy(False)
+                self._set_status("The previous Scholar recovery is still stopping.")
             return
-        if expected_citation is None:
-            expected_citation = self._default_import_official_citation()
-        if case_name is None:
-            case_name = self._default_import_case_name()
-        if cluster_id is None:
-            cluster_id = cluster_id_from_cluster(self._reader_display_cluster or self._selected_cluster or {})
+        if existing_cluster is not None:
+            if is_known_unpublished(existing_cluster) or cluster_id_from_cluster(existing_cluster) != cluster_id:
+                self._set_reader_busy(False)
+                return
+            existing_cluster = dict(existing_cluster)
+        self._browser_recovery_reader_generation = self._case_load_generation
         if not clean_query and not expected_citation.strip():
             self._set_status("No search query available for browser recovery.")
             return
@@ -7604,7 +7605,6 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
         self._browser_recovery_running = True
         self._browser_recovery_query = clean_query
         self._browser_recovery_citation = expected_citation.strip()
-        self._browser_recovery_cluster_id = cluster_id.strip()
         self._browser_recovery_case_name = case_name.strip()
         self._browser_recovery_transient_notice = transient_notice
         self._browser_recovery_can_view_current = can_view_current
@@ -7620,7 +7620,7 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
         self._set_status("Recovering official pagination through Google Scholar...")
         thread = self._update_thread(
             target=self._browser_recovery_worker,
-            args=(clean_query, expected_citation, cluster_id, case_name),
+            args=(clean_query, expected_citation, cluster_id, case_name, existing_cluster, filing_year),
             daemon=True,
         )
         thread.start()
@@ -7631,8 +7631,9 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
         expected_citation: str,
         cluster_id: str,
         case_name: str,
+        existing_cluster: dict[str, Any] | None,
+        filing_year: str,
     ) -> None:
-        existing_cluster = self._reader_display_cluster or self._selected_cluster or None
         last_step = "Preparing recovery"
 
         def progress(stage: str, elapsed: float | None) -> None:
@@ -7648,6 +7649,7 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
                 cluster_id=cluster_id,
                 case_name=case_name,
                 existing_cluster=existing_cluster,
+                filing_year=filing_year,
                 progress=progress,
                 cancelled=self._browser_recovery_cancelled,
             )
@@ -7666,8 +7668,18 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
             return
         GLib.idle_add(self._finish_browser_recovery, service)
 
+    def _browser_recovery_is_current(self) -> bool:
+        return self._browser_recovery_reader_generation == self._case_load_generation and (
+            self._browser_recovery_cache_generation == self._research_cache_generation
+        )
+
     def _browser_recovery_progress(self, stage: str, elapsed: float | None) -> None:
-        GLib.idle_add(self._update_browser_recovery_stage, stage, elapsed)
+        def update() -> bool:
+            if self._browser_recovery_running and self._browser_recovery_is_current():
+                self._update_browser_recovery_stage(stage, elapsed)
+            return False
+
+        GLib.idle_add(update)
 
     def _update_browser_recovery_stage(self, stage: str, elapsed: float | None) -> None:
         text = stage if elapsed is None else f"{stage} — {elapsed:.0f}s"
@@ -7685,28 +7697,23 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
             self._reader_busy_label.set_text("Cancelling Scholar recovery...")
 
     def _browser_recovery_cancelled(self) -> bool:
-        return self._browser_recovery_cancel_requested
+        return self._browser_recovery_cancel_requested or not self._browser_recovery_is_current()
 
     def _finish_browser_recovery(self, service: Any) -> bool:
+        current = self._browser_recovery_is_current()
         self._browser_recovery_running = False
         self._browser_recovery_cancel_requested = False
         self._find_paginated_manual_retry = False
         transient_notice = self._browser_recovery_transient_notice
         self._browser_recovery_transient_notice = False
-        generation = self._browser_recovery_cache_generation
         self._browser_recovery_cache_generation = None
         self._update_find_paginated_copy_button()
         self._set_browser_recovery_cancel_visible(False)
-        if generation is not None and generation != self._research_cache_generation:
-            self._set_reader_busy(False)
+        if not current:
             return False
-        current_id = self._browser_recovery_cluster_id
-        reader_id = cluster_id_from_cluster(self._reader_display_cluster or self._selected_cluster or {})
         self._set_reader_busy(False)
-        if current_id and reader_id and current_id != reader_id:
-            return False
         imported = getattr(service, "imported", None)
-        if getattr(service, "ok", False) and imported is not None:
+        if getattr(service, "authority", None) is not None and imported is not None:
             self._refresh_after_scholar_import(imported)
             return False
         reason = getattr(service, "reason", "") or self._browser_recovery_failure_message(
@@ -7727,9 +7734,13 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
         return False
 
     def _finish_browser_recovery_unexpected_error(self, message: str) -> bool:
+        current = self._browser_recovery_is_current()
         self._browser_recovery_running = False
         self._browser_recovery_cancel_requested = False
+        self._update_find_paginated_copy_button()
         self._set_browser_recovery_cancel_visible(False)
+        if not current:
+            return False
         self._set_reader_busy(False)
         self._set_status(f"Scholar recovery failed: {message}")
         self._show_recovery_notice(
@@ -7783,15 +7794,16 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
         button.set_sensitive(visible and not self._browser_recovery_running)
 
     def _on_find_paginated_copy_clicked(self, _button: Gtk.Button) -> None:
-        query, citation, cluster_id, case_name = self._recovery_identity()
-        if not query and not citation:
+        cluster = self._reader_display_cluster or self._selected_cluster
+        if cluster is None or is_known_unpublished(cluster):
             self._set_status("No published case is selected.")
             return
+        citation = official_citation_from_cluster(cluster)
         self._start_browser_recovery(
-            query or citation,
+            citation or cluster_short_title(cluster),
             expected_citation=citation,
-            cluster_id=cluster_id,
-            case_name=case_name,
+            cluster_id=cluster_id_from_cluster(cluster),
+            existing_cluster=cluster,
             transient_notice=True,
             cache_generation=self._research_cache_generation,
         )
@@ -8485,9 +8497,14 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
         self._set_reader_busy(True, "Looking up...")
         self.reader_buffer.set_text("Loading...")
         cache_generation = self._research_cache_generation
+        self._case_load_generation += 1
+        generation = self._case_load_generation
         self._start_background_worker(
             lambda: self._lookup_worker_result(citation, link, cache_generation, populate_research_cache),
-            on_success=self._finish_lookup_worker_result,
+            on_success=lambda payload: self._finish_lookup_worker_result(payload)
+            if generation == self._case_load_generation else False,
+            on_error=lambda exc: self._apply_error(str(exc))
+            if generation == self._case_load_generation else False,
         )
 
     def _lookup_context_text(self, citation: str, link: CitedCaseLink | None = None) -> str:
@@ -8548,13 +8565,27 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
         cache_generation: int = 0,
         populate_research_cache: bool = True,
     ) -> tuple[Any, ...]:
+        identity = None
         try:
-            result = self.client.lookup_citation(
-                citation,
-                populate_research_cache=False,
-            )
+            target = self._scholar_lookup_query(citation, link)
+            identity = parse_case_identity(re.sub(r"\s+", " ", target).strip())
+            if identity is not None and link is not None and link.case_name:
+                full = parse_case_identity(re.sub(r"\s+", " ", link.full_text).strip())
+                identity = CaseIdentity(identity.citation, link.case_name, full.year if full else "")
+            durable = find_durable_case_by_citation(self.client, identity.citation) if identity else None
+            if durable is not None:
+                result = [{"status": 200, "clusters": [durable.cluster]}]
+                self.client.last_lookup_source = "Library"
+            else:
+                result = self.client.lookup_citation(
+                    identity.citation if identity else citation,
+                    populate_research_cache=False,
+                )
             raw_clusters = self.client.clusters_from_lookup(result)
-            preferred_clusters = self.client.preferred_lookup_clusters(raw_clusters)
+            matching = [c for c in raw_clusters if identity is None or case_identity_agrees(identity, c)]
+            if raw_clusters and not matching:
+                return ("error", "The supplied case identity conflicts with the lookup results.")
+            preferred_clusters = self.client.preferred_lookup_clusters(matching)
             shown_clusters = self._lookup_clusters_for_display(preferred_clusters, link)
             if link is not None and shown_clusters:
                 shown_clusters = shown_clusters[:1]
@@ -8567,19 +8598,15 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
                 self._lookup_context_text(citation, link),
                 cache_generation,
                 populate_research_cache,
-                self._scholar_lookup_query(citation, link),
+                identity.citation if identity else "",
+                identity.name if identity else "",
+                identity.year if identity else "",
             )
-        except CourtListenerAuthenticationRequired:
-            return (
-                "fallback", self._scholar_lookup_query(citation, link),
-                cache_generation, True,
-            )
-        except CourtListenerError:
-            return (
-                "fallback",
-                self._scholar_lookup_query(citation, link),
-                cache_generation,
-            )
+        except CourtListenerError as exc:
+            if identity is None or not populate_research_cache:
+                return ("error", str(exc))
+            return ("fallback", identity.citation, cache_generation,
+                    isinstance(exc, CourtListenerAuthenticationRequired), identity.name, identity.year)
         except ValueError as exc:
             return ("error", str(exc))
 
@@ -8587,14 +8614,10 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
         kind = str(payload[0] if payload else "")
         if kind == "success":
             return self._apply_lookup_result(*payload[1:])
-        if kind == "fallback" and len(payload) > 3 and payload[3] is True:
-            return self._fallback_lookup_to_scholar(
-                str(payload[1]), int(payload[2]), missing_authentication=True,
-            )
         if kind == "fallback":
             return self._fallback_lookup_to_scholar(
-                str(payload[1] if len(payload) > 1 else ""),
-                int(payload[2]) if len(payload) > 2 else None,
+                str(payload[1]), int(payload[2]), missing_authentication=bool(payload[3]),
+                case_name=str(payload[4]), filing_year=str(payload[5]),
             )
         if kind == "error":
             return self._apply_error(str(payload[1] if len(payload) > 1 else "Lookup failed."))
@@ -8619,6 +8642,8 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
         cache_generation: int | None = None,
         *,
         missing_authentication: bool = False,
+        case_name: str = "",
+        filing_year: str = "",
     ) -> bool:
         if cache_generation is not None and cache_generation != self._research_cache_generation:
             return False
@@ -8632,9 +8657,9 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
         )
         self._start_browser_recovery(
             citation,
-            expected_citation=normalize_official_citation(citation),
-            cluster_id="",
-            case_name="",
+            expected_citation=citation,
+            case_name=case_name,
+            filing_year=filing_year,
             transient_notice=True,
             can_view_current=False,
             cache_generation=cache_generation,
@@ -9276,7 +9301,9 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
         citation: str = "",
         cache_generation: int | None = None,
         populate_research_cache: bool = True,
-        scholar_query: str = "",
+        scholar_query: str | None = None,
+        scholar_case_name: str = "",
+        scholar_filing_year: str = "",
     ) -> bool:
         if cache_generation is not None and cache_generation != self._research_cache_generation:
             return False
@@ -9301,8 +9328,10 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
             thread.start()
             return False
         if clusters:
-            self._pending_auto_scholar_cluster_id = select_cluster_id
-            self._pending_auto_scholar_query = (scholar_query or citation).strip()
+            self._pending_auto_scholar_cluster_id = select_cluster_id if len(clusters) == 1 else ""
+            self._pending_auto_scholar_query = (
+                (scholar_query if scholar_query is not None else citation.strip()) or cluster_short_title(clusters[0])
+            )
             upsert_preferred = getattr(
                 self.client.cache,
                 "upsert_preferred_cluster",
@@ -9329,16 +9358,19 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
                     self.case_list.select_row(first)
         else:
             self._set_reader_header("")
-            query = (scholar_query or citation).strip()
+            query = scholar_query
+            if query is None:
+                query = bare_official_citation(citation)
             if query:
                 self.reader_buffer.set_text("")
                 self._set_reader_busy(True, "Recovering official copy in browser...")
                 self._set_status("No CourtListener match shown. Recovering through Google Scholar...")
                 self._start_browser_recovery(
                     query,
-                    expected_citation=normalize_official_citation(query),
+                    expected_citation=query,
                     cluster_id="",
-                    case_name="",
+                    case_name=scholar_case_name,
+                    filing_year=scholar_filing_year,
                     transient_notice=True,
                     can_view_current=False,
                     cache_generation=cache_generation,
@@ -9723,6 +9755,8 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
         source: str,
         pagination_mode: str = READER_PAGINATION_NONE,
         cache_generation: int | None = None,
+        *,
+        cluster: dict[str, Any],
     ) -> bool:
         self._reader_has_official_pagination = eligible
         self._reader_pagination_mode = pagination_mode
@@ -9733,11 +9767,13 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
             self._pending_auto_scholar_query = ""
         if eligible:
             self._set_status(self._official_pagination_status(source))
-        elif pending_query:
-            self._set_reader_busy(True, "Recovering official copy in browser...")
+        elif pending_query and not is_known_unpublished(cluster):
             self._set_status("Recovering official reporter text through Google Scholar...")
             self._start_browser_recovery(
                 pending_query,
+                expected_citation=official_citation_from_cluster(cluster) or bare_official_citation(pending_query) or "",
+                cluster_id=cluster_id,
+                existing_cluster=cluster,
                 transient_notice=True,
                 cache_generation=cache_generation,
             )

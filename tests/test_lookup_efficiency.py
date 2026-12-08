@@ -15,15 +15,18 @@ from open_law_lens.library import CaseLibrary
 
 
 class LookupEfficiencyTests(unittest.TestCase):
-    def test_only_bare_supported_citations_bypass_suggestions(self):
+    def test_single_parsed_supported_identity_bypasses_suggestions(self):
         for value, canonical in [(' 11 Cal. 5th 614 ', '11 Cal.5th 614'),
                                  ('499 U. S. 279', '499 U.S. 279'),
-                                 ('10 Cal.App.4th 25', '10 Cal.App.4th 25')]:
+                                 ('10 Cal.App.4th 25', '10 Cal.App.4th 25'),
+                                 ('11 Cal.5th 614, 620', '11 Cal.5th 614'),
+                                 ('In re Austin J. (2020) 47 Cal. App. 5th 870, 876–877', '47 Cal.App.5th 870')]:
             with self.subTest(value=value), patch('open_law_lens.authority_resolver._case_suggestions', side_effect=AssertionError):
                 self.assertEqual(resolve_case_input(value, object()), (canonical, []))
-        for value in ('11 Cal.5th 614 and 12 Cal.5th 1', 'name 11 Cal.5th 614',
-                      '11 Cal.5th 614x', '11 Cal.5th ___', '11 Cal.6th 1', '1 P.2d 1',
-                      '11 Cal.5th 614, 620', '0 Cal.5th 1', '1 Cal.5th 0'):
+        with self.assertRaisesRegex(ValueError, 'single case'):
+            resolve_case_input('11 Cal.5th 614 and 12 Cal.5th 1', object())
+        for value in ('name 11 Cal.5th 614', '11 Cal.5th 614x', '11 Cal.5th ___',
+                      '11 Cal.6th 1', '1 P.2d 1', '0 Cal.5th 1', '1 Cal.5th 0'):
             with self.subTest(value=value):
                 self.assertIsNone(bare_official_citation(value))
                 with patch('open_law_lens.authority_resolver._case_suggestions', return_value=[]) as suggestions:

@@ -25,6 +25,7 @@ from open_law_lens.scholar_recovery_service import (
     recovery_presentation,
 )
 from open_law_lens.browser_recovery import ScholarRecoveryOutcome
+from open_law_lens.client import CourtListenerError
 from open_law_lens.scholar_browser import ScholarClipboardImport, ScholarBrowserError
 
 
@@ -377,6 +378,8 @@ class ServiceTests(unittest.TestCase):
         client = self._client()
 
         class _ContendedLock:
+            unavailable = False
+
             def acquire(self) -> bool:
                 return False
 
@@ -395,6 +398,17 @@ class ServiceTests(unittest.TestCase):
         self.assertEqual(result.outcome, OUTCOME_BUSY)
         self.assertEqual(result.reason_code, "busy")
         run_recovery.assert_not_called()
+
+    def test_unreadable_desktop_lock_is_not_contention(self) -> None:
+        with (
+            mock.patch("open_law_lens.scholar_recovery_service.RecoveryLock", side_effect=PermissionError),
+            mock.patch("open_law_lens.scholar_recovery_service.run_scholar_recovery") as browser,
+        ):
+            result = recover_official_copy(self._client(), query="11 Cal.5th 614", citation="11 Cal.5th 614")
+        browser.assert_not_called()
+        self.assertEqual(result.official_status().to_json(), dict(
+            attempted=False, outcome="unavailable", stage="lock", reason_code="recovery_lock_unavailable",
+        ))
 
     def test_failed_readback_reports_saved_but_unverified(self) -> None:
         client = self._client()
@@ -561,7 +575,7 @@ class DocketEnrichmentTests(unittest.TestCase):
 
     def test_enrichment_failure_degrades_to_year_path(self) -> None:
         client = mock.Mock()
-        client.fetch_cluster_opinions.side_effect = RuntimeError("offline")
+        client.fetch_cluster_opinions.side_effect = CourtListenerError("offline")
         result, run_recovery = self._recover(
             client, query="q", existing_cluster=dict(self.EC_CLUSTER)
         )

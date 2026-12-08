@@ -58,6 +58,13 @@ case "$agent_mode:$workflow" in
     exit 2
     ;;
 esac
+# Do not inherit another session's policy. Only a validated research workflow
+# enables automatic recovery, including during follow-ups in this Pi process.
+case "$workflow_name" in
+  law-question|case-assessment|subsequent-treatment|argument-analysis)
+    export OPEN_LAW_LENS_CASE_RECOVERY=research ;;
+  *) export OPEN_LAW_LENS_CASE_RECOVERY=closed ;;
+esac
 workflow_skill="$project_dir/.pi/skills/$workflow_name/SKILL.md"
 if [[ ! -r "$workflow_skill" || ! -s "$workflow_skill" ]]; then
   printf 'Required Open Law Lens workflow skill unreadable or empty: %s. Restore the app resources.\n' "$workflow_skill" >&2

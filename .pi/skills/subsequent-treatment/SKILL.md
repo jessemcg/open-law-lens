@@ -48,19 +48,22 @@ CourtListener coverage. Never use unpublished cases as controlling treatment.
 
 ## Selected-case extraction
 
-- Issue `compact_extract_command` baseline extractions for independent selected
+- Issue `compact_extract_command` (`--baseline-only`) for independent selected
   cases in parallel in the same tool round.
 - Inspect `official_pagination`, `source_url`, and `warnings` in each result.
 - For each selected case still lacking official pagination, make exactly one
-  sequential `recover_official_extract_command`, letting Open Law Lens perform
-  its internal baseline and single Scholar attempt. Use the selected case's
+  sequential `recover_official_extract_command`, letting ordinary `extract-case`
+  perform its baseline and, if eligible, one Scholar attempt. Inspect the final
+  `official_recovery` result before declaring a case unavailable. Use the selected case's
   known official citation in that template. Only if no usable citation is known,
   replace the citation argument with `--cluster-id <cluster_id>`; choose one
   identity form, not two attempts. Skip recovery entirely for an already
   paginated Library reconciliation, even if its durable identifier differs from
   the requested cluster. Apply the shared execution-failure stop rule.
 - If compact passages are inadequate for a relied-on case, perform at most one
-  ordinary `full_extract_command` for it. The command creates a unique private
+  `full_extract_command` (`--baseline-only`) for it after verification. Use the same
+  case citation, or replace that argument with `--cluster-id <cluster_id>` if no
+  citation is known. The command creates a unique private
   workspace parent and exports into its previously nonexistent `source` child.
   Its bounded status JSON returns metadata and manifest paths; the manifest lists
   the lossless source-part paths. Read the metadata, manifest, and relevant source

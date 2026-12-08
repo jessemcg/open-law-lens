@@ -8,6 +8,7 @@ if _model_sys.argv[1:2] == ["model-settings"]:
 
 import argparse
 import json
+import math
 import os
 import re
 import sqlite3
@@ -26,10 +27,11 @@ from .authority_resolver import (
     AuthorityResult,
     extract_authority,
     extract_case_by_cluster_id,
+    first_authority_candidate,
     read_selected_text_from_os,
 )
 from .argument_analysis import AnalysisError, FEATURE_LABEL, LEGACY_SELECTORS, VARIANTS, parse_selection
-from .cache import JsonCache
+from .cache import JsonCache, cluster_id_from_cluster
 from .cli_commands import build_cli_commands_text
 from .client import (
     CALIFORNIA_CASE_COURT_IDS,
@@ -55,6 +57,7 @@ from .scholar_browser import (
 )
 from .external_import import normalize_official_citation
 from .browser_recovery import DEFAULT_TIMEOUT_SECONDS
+from .recovery_attempts import EMBEDDED_TIMEOUT_SECONDS, RecoveryStatus
 from .scholar_recovery_service import REASON_REEXTRACT_FAILED, recover_official_copy
 from .slip_opinions import (
     DEFAULT_SLIP_OPINION_MAX_AGE_DAYS,
@@ -217,7 +220,16 @@ def _observe_authority(result: AuthorityResult) -> None:
                            official_pagination=bool(result.official_pagination))
 
 
+def _embedded_case_policy() -> str:
+    if not os.environ.get("OPEN_LAW_LENS_AGENT_WORKSPACE"):
+        return ""
+    return os.environ.get("OPEN_LAW_LENS_CASE_RECOVERY", "")
+
+
 def _cmd_extract(args: argparse.Namespace) -> int:
+    if _embedded_case_policy() == "research" and args.value.strip():
+        if first_authority_candidate(args.value).authority_type == "case":
+            return _cmd_extract_case(args)
     return _print_authority_result(args, "auto")
 
 
@@ -262,61 +274,58 @@ def _recovery_progress_active(options: "argparse.Namespace") -> bool:
 
 def _recover_official_authority(
     result: AuthorityResult,
+    client: CourtListenerClient,
     *,
-    cluster_id: str,
-    progress: bool,
-    timeout: float | None,
+    args: argparse.Namespace,
+    workspace: Path | None,
 ) -> AuthorityResult:
-    """Apply one deterministic Scholar recovery to an unpaginated baseline.
-
-    Returns the re-extracted Library-backed authority on success, or the
-    original baseline (with an added recovery warning) otherwise. Usable
-    unpaginated baselines are never turned into a failure.
-    """
+    """Upgrade the selected case before any full, passage, or export formatting."""
     if result.official_pagination:
         observe.note_yield(recovery="not_needed")
-        return result
-    citation = normalize_official_citation(result.citation)
-    target_cluster_id = (result.identifier or cluster_id).strip()
-    if not citation and not target_cluster_id:
+        return replace(result, official_recovery=RecoveryStatus(
+            False, "not_needed", "baseline", "official_pagination_available",
+        ).to_json())
+    target = result.recovery_target
+    if result.recovery_skip or target is None or not (target.citation or target.cluster):
         observe.note_yield(recovery="no_target")
-        return result
+        return replace(result, official_recovery=RecoveryStatus(
+            False, "skipped", "identity", result.recovery_skip or "insufficient_identity",
+        ).to_json())
 
+    timeout = getattr(args, "timeout", None)
+    if workspace is not None:
+        timeout = min(timeout or EMBEDDED_TIMEOUT_SECONDS, EMBEDDED_TIMEOUT_SECONDS)
     try:
-        client = CourtListenerClient.default()
-        existing_cluster = None
-        if target_cluster_id:
-            existing_cluster = client.fetch_url(
-                f"/api/rest/v4/clusters/{target_cluster_id}/",
-                kind="clusters",
-                refresh=False,
-            )
         service = recover_official_copy(
             client,
-            query=citation or result.input,
-            citation=citation,
-            cluster_id=target_cluster_id,
-            case_name=result.title,
-            existing_cluster=existing_cluster,
+            query=target.citation or result.input,
+            citation=target.citation,
+            cluster_id=cluster_id_from_cluster(target.cluster or {}),
+            case_name=target.case_name,
+            filing_year=target.filing_year,
+            existing_cluster=target.cluster,
             timeout=timeout or DEFAULT_TIMEOUT_SECONDS,
-            progress=_stderr_progress if progress else None,
+            progress=_stderr_progress if workspace is not None or _recovery_progress_active(args) else None,
+            attempt_workspace=workspace,
         )
     except (OSError, sqlite3.Error, RuntimeError, ValueError):
-        # Recovery is optional. Its exception may include private paths or raw
-        # lookup details, and does not establish absence or successful import.
         observe.note_yield(recovery="failed")
-        warning = "Scholar recovery: failed — An operational error interrupted recovery."
+        status = RecoveryStatus(False, "unavailable", "recovery", "recovery_operational_error")
+        reason = "An operational error prevented recovery from completing."
     else:
-        _observe_recovery(service)
+        status = service.official_status()
+        if status.previous_attempt or status.stage == "attempt_record" or status.outcome == "skipped":
+            observe.note_yield(recovery="no_target")
+        else:
+            _observe_recovery(service)
         if service.ok and service.authority is not None:
-            return service.authority
-        reason = _strip_recovery_reason(service.reason)
-        warning = f"Scholar recovery: {service.outcome}"
-        if service.reason_code:
-            warning += f" [{service.reason_code}]"
-        if reason:
-            warning += f" — {reason}"
-    return replace(result, warnings=[*result.warnings, warning])
+            return replace(service.authority, input=result.input, resolved_input=result.resolved_input,
+                           official_recovery=status.to_json())
+        reason = " ".join(service.reason.split())
+    warning = f"Scholar recovery: {status.outcome} [{status.reason_code}]"
+    if reason:
+        warning += f" — {reason}"
+    return replace(result, warnings=[*result.warnings, warning], official_recovery=status.to_json())
 
 
 def _observe_recovery(service) -> None:
@@ -331,23 +340,20 @@ def _observe_recovery(service) -> None:
             observation.recovery(service.outcome)
 
 
-def _strip_recovery_reason(reason: str) -> str:
-    import re as _re
-
-    return _re.sub(r"\s+", " ", reason or "").strip()
-
-
 def _export_source_result(payload: dict[str, Any], destination: str) -> int:
     from .source_artifacts import export_source_artifacts
 
+    status = {"official_recovery": payload["official_recovery"]} if "official_recovery" in payload else {}
     try:
+        if status and not payload.get("ok"):
+            raise ValueError(payload.get("error") or "No opinion text to export.")
         exported = export_source_artifacts(
             payload, destination, workspace=os.environ.get("OPEN_LAW_LENS_AGENT_WORKSPACE") or None,
         )
     except (OSError, ValueError, RuntimeError) as exc:
-        _print_json({"ok": False, "export_status": "failed", "error": str(exc)})
+        _print_json({"ok": False, "export_status": "failed", "error": str(exc), **status})
         return 1
-    _print_json(exported)
+    _print_json({**exported, **status})
     return 0
 
 
@@ -356,64 +362,52 @@ def _cmd_extract_case(args: argparse.Namespace) -> int:
     find_queries = [query for query in find_queries if query]
     cluster_id = str(getattr(args, "cluster_id", "") or "").strip()
     text_mode = bool(getattr(args, "text", False))
-    recover = bool(getattr(args, "recover_official", False))
+    policy = _embedded_case_policy()
+    workspace = Path(os.environ["OPEN_LAW_LENS_AGENT_WORKSPACE"]) if policy == "research" else None
+    explicit = bool(getattr(args, "recover_official", False))
+    baseline_only = bool(getattr(args, "baseline_only", False))
+    recover = policy != "closed" and not baseline_only and (workspace is not None or explicit)
+    report = workspace is not None or explicit
+    value = str(getattr(args, "value", "") or "")
+    refresh = getattr(args, "refresh", False)
+    # Refresh may bypass cached upstream data, but must not hide a durable
+    # official copy before deciding whether to open the browser.
+    selection = {"prefer_durable": True} if refresh and recover else {}
 
+    code = "invalid_input"
     try:
-        if cluster_id:
-            result = extract_case_by_cluster_id(
-                cluster_id,
-                refresh=getattr(args, "refresh", False),
-            )
-        elif not str(getattr(args, "value", "") or "").strip():
-            if getattr(args, "output_dir", None):
-                _print_json({"ok": False, "export_status": "failed",
-                             "error": "Case citation, query, or --cluster-id is required."})
-            else:
+        if cluster_id and value.strip():
+            raise ValueError("Specify a case value or --cluster-id, not both.")
+        if not (cluster_id or value.strip()):
+            if not report and not getattr(args, "output_dir", None):
                 print("Case citation, query, or --cluster-id is required.", file=sys.stderr)
-            return 1
+                return 1
+            raise ValueError("Case citation, query, or --cluster-id is required.")
+        client = CourtListenerClient.default()
+        if cluster_id:
+            result = extract_case_by_cluster_id(cluster_id, refresh=refresh, client=client, **selection)
         else:
-            result = extract_authority(
-                args.value,
-                authority_type="case",
-                refresh=getattr(args, "refresh", False),
-            )
-    except (CourtListenerError, LegInfoError, CaliforniaRulesError, ValueError, RuntimeError) as exc:
-        if getattr(args, "output_dir", None):
-            _print_json({"ok": False, "export_status": "failed", "error": str(exc)})
-            return 1
-        if text_mode:
-            print(str(exc), file=sys.stderr)
-            return 1
-        _print_json(
-            {
-                "ok": False,
-                "authority_type": "case",
-                "input": cluster_id or args.value,
-                "resolved_input": cluster_id or "",
-                "source": "",
-                "title": "",
-                "citation": "",
-                "identifier": cluster_id,
-                "source_url": "",
-                "text": "",
-                "text_length": 0,
-                "warnings": [],
-                "official_pagination": False,
-                "pagination_marker_count": 0,
-                "error": str(exc),
-            }
-        )
-        return 1
-
-    if observe.current.get():
-        observe.note_yield(baseline_text=bool(result.text), baseline_pagination=bool(result.official_pagination))
-    if recover:
-        result = _recover_official_authority(
-            result,
-            cluster_id=cluster_id,
-            progress=_recovery_progress_active(args),
-            timeout=getattr(args, "timeout", None),
-        )
+            result = extract_authority(value, authority_type="case", refresh=refresh, client=client, **selection)
+    except ValueError as exc:
+        error = str(exc)
+    except (OSError, sqlite3.Error, RuntimeError):
+        code = "baseline_unavailable"
+        error = "The case baseline could not be read because of a local or unexpected error."
+    else:
+        error = ""
+        if observe.current.get():
+            observe.note_yield(baseline_text=bool(result.text), baseline_pagination=bool(result.official_pagination))
+        if recover:
+            result = _recover_official_authority(result, client, args=args, workspace=workspace)
+        elif report:
+            result = replace(result, official_recovery=RecoveryStatus(
+                False, "skipped", "policy", "closed_corpus" if policy == "closed" else "baseline_only",
+            ).to_json())
+    if error:
+        result = AuthorityResult(False, "case", cluster_id or value, resolved_input=cluster_id,
+                                 identifier=cluster_id, error=error)
+        if report:
+            result.official_recovery = RecoveryStatus(False, "skipped", "baseline", code).to_json()
 
     _observe_authority(result)
     if getattr(args, "output_dir", None):
@@ -531,7 +525,7 @@ def _cmd_case_search(args: argparse.Namespace) -> int:
                 error += "; wait before searching again."
         elif isinstance(reason, TimeoutError):
             error = "CourtListener search timed out; no search page was received."
-        elif isinstance(exc, (OSError, HTTPException)) or isinstance(cause, URLError):
+        elif isinstance(cause, (OSError, HTTPException)):
             error = "Unable to reach CourtListener; no search page was received."
         else:
             error = str(exc)
@@ -1199,7 +1193,9 @@ def build_parser() -> argparse.ArgumentParser:
     lookup_parser.add_argument("--text", action="store_true", help="print first matching opinion text")
     lookup_parser.set_defaults(func=_cmd_lookup)
 
-    extract_parser = subparsers.add_parser("extract", help="detect and extract the first authority")
+    extract_parser = subparsers.add_parser(
+        "extract", help="detect and extract an authority (selected cases can recover in Lens research)",
+    )
     extract_parser.add_argument("value")
     extract_parser.add_argument("--refresh", action="store_true", help="bypass saved lookup data where possible")
     extract_parser.add_argument("--text", action="store_true", help="print raw authority text")
@@ -1216,21 +1212,33 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="bypass saved lookup and 24-hour official-copy discovery outcomes",
     )
-    extract_case_parser.add_argument(
+    recovery_mode = extract_case_parser.add_mutually_exclusive_group()
+    recovery_mode.add_argument(
         "--recover-official",
         action="store_true",
-        help="perform one deterministic default-browser Google Scholar recovery when official pagination is missing",
+        help="allow one Scholar recovery if the case lacks official pagination (automatic in Lens research)",
+    )
+    recovery_mode.add_argument(
+        "--baseline-only",
+        action="store_true",
+        help="only check Library, CourtListener, and applicable slip opinions; safe for parallel checks",
     )
     extract_case_parser.add_argument(
         "--progress",
         action="store_true",
         help="report recovery stage progress to stderr",
     )
+    def recovery_timeout(value: str) -> float:
+        seconds = float(value)
+        if not math.isfinite(seconds) or seconds <= 0:
+            raise argparse.ArgumentTypeError("Recovery timeout must be a positive finite number.")
+        return seconds
+
     extract_case_parser.add_argument(
         "--timeout",
-        type=float,
+        type=recovery_timeout,
         default=None,
-        help="recovery timeout in seconds",
+        help="recovery timeout in seconds (at most 120 in Lens research)",
     )
     extract_case_output = extract_case_parser.add_mutually_exclusive_group()
     extract_case_output.add_argument("--text", action="store_true", help="print raw case text")

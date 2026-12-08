@@ -4120,10 +4120,12 @@ class AppReaderPayloadTests(unittest.TestCase):
                 case_name: str = "",
                 transient_notice: bool = False,
                 cache_generation: int | None = None,
+                existing_cluster: dict | None = None,
             ) -> None:
                 self.recovery_calls.append(
                     {
                         "query": query,
+                        "target": (expected_citation, cluster_id, existing_cluster),
                         "transient_notice": transient_notice,
                         "cache_generation": cache_generation,
                     }
@@ -4140,6 +4142,7 @@ class AppReaderPayloadTests(unittest.TestCase):
             False,
             "No embedded reporter page markers.",
             "Fetched",
+            cluster={"id": 42, "case_name": "In re Selected Case"},
         )
 
         self.assertFalse(result)
@@ -4152,11 +4155,36 @@ class AppReaderPayloadTests(unittest.TestCase):
             [
                 {
                     "query": "10 Cal.App.5th 25",
+                    "target": ("10 Cal.App.5th 25", "42", {"id": 42, "case_name": "In re Selected Case"}),
                     "transient_notice": True,
                     "cache_generation": None,
                 }
             ],
         )
+
+    def test_scholar_recovery_ignores_previous_case_and_stale_result(self) -> None:
+        window = SimpleNamespace(
+            client=Mock(), _reader_display_cluster={"id": 42, "case_name": "Old case"},
+            _browser_recovery_progress=Mock(), _browser_recovery_cancelled=Mock(return_value=True),
+            _finish_browser_recovery=Mock(), _browser_recovery_is_current=Mock(return_value=False),
+            _update_find_paginated_copy_button=Mock(), _set_browser_recovery_cancel_visible=Mock(),
+            _set_reader_busy=Mock(), _refresh_after_scholar_import=Mock(),
+            _browser_recovery_transient_notice=True,
+        )
+        service = SimpleNamespace(authority=object(), imported=object())
+        with (
+            patch("open_law_lens.app.recover_official_copy", return_value=service) as recover,
+            patch("open_law_lens.app.GLib.idle_add"),
+        ):
+            OpenLawLensWindow._browser_recovery_worker(
+                window, "47 Cal.App.5th 870", "47 Cal.App.5th 870", "", "In re Austin J.", None, "2020",
+            )
+        self.assertIsNone(recover.call_args.kwargs["existing_cluster"])
+        self.assertEqual(recover.call_args.kwargs["cluster_id"], "")
+        self.assertEqual(recover.call_args.kwargs["case_name"], "In re Austin J.")
+        self.assertFalse(OpenLawLensWindow._finish_browser_recovery(window, service))
+        window._set_reader_busy.assert_not_called()
+        window._refresh_after_scholar_import.assert_not_called()
 
     def test_case_worker_uses_slip_opinion_before_scholar_fallback(self) -> None:
         class DummyWindow:
@@ -6236,6 +6264,7 @@ Opinion text.
                         "expected_citation": "116 Cal.App.5th 53",
                         "cluster_id": "",
                         "case_name": "",
+                        "filing_year": "",
                         "transient_notice": True,
                         "can_view_current": False,
                         "cache_generation": 0,
@@ -7155,23 +7184,14 @@ Opinion text.
         self.assertIn(f'{prefix}case-search \'"Target Case"\' --limit 10 --compact', prompt)
         self.assertNotIn("case-search --json", prompt)
         self.assertEqual(prompt.count("case-search"), 2)
-        # Extraction templates: compact baselines, one recovery-enabled form
-        # with the 120-second timeout, and no second recovery path.
+        # Parallel compact baselines and export cannot run the browser.
         self.assertIn(
-            f'{prefix}extract-case --cluster-id <cluster_id> --find "<term>" --find "<term>"',
+            f'{prefix}extract-case --cluster-id <cluster_id> --baseline-only --find "<term>" --find "<term>"',
             prompt,
         )
-        self.assertIn(
-            f'{prefix}extract-case "<official citation>" --recover-official'
-            ' --timeout 120 --progress --find "<term>"',
-            prompt,
-        )
-        self.assertIn(
-            f"{prefix}extract-case --cluster-id <cluster_id>",
-            prompt,
-        )
-        self.assertEqual(prompt.count("--recover-official"), 1)
-        self.assertEqual(prompt.count("--timeout 120"), 1)
+        self.assertIn(f'{prefix}extract-case "<official citation>" --find "<term>"', prompt)
+        self.assertIn(f'{prefix}extract-case --baseline-only "<same selected citation>"', prompt)
+        self.assertNotIn("--recover-official", prompt)
         # Reusable instructions are preloaded resources, not request data.
         self.assertNotIn("timeout: 180", prompt)
         self.assertNotIn("Never use generic web search", prompt)

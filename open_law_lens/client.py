@@ -635,6 +635,8 @@ class CourtListenerClient:
             except HTTPError as exc:
                 try:
                     body = exc.read().decode("utf-8", errors="replace")
+                except (OSError, HTTPException):
+                    body = ""
                 finally:
                     if sample is not None:
                         observe.attempt_result(sample, logical, "http_error", exc.code, clock)
@@ -690,14 +692,16 @@ class CourtListenerClient:
                 if sample is not None:
                     observe.attempt_result(sample, logical, "decode", status, clock)
                 raise CourtListenerError("CourtListener returned invalid JSON") from exc
-            except UnicodeDecodeError:
+            except UnicodeDecodeError as exc:
                 if sample is not None:
                     observe.attempt_result(sample, logical, "decode", status, clock)
-                raise
-            except (OSError, HTTPException):
+                raise CourtListenerError("CourtListener returned invalid text encoding.") from exc
+            except (OSError, HTTPException) as exc:
                 if sample is not None:
                     observe.attempt_result(sample, logical, "transport", status, clock)
-                raise
+                # Only errors inside the request are upstream failures. Local
+                # cache and Library failures must not authorize browser work.
+                raise CourtListenerError("Unable to reach CourtListener or read its response.") from exc
             finally:
                 if sample is not None and sample["outcome"] == "incomplete":
                     observe.attempt_result(sample, logical, "incomplete", status, clock)

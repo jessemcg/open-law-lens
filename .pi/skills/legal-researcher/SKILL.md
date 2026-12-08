@@ -24,14 +24,17 @@ complete JSON, including errors and coverage diagnostics.
 
 ## Bounded execution and progress
 
-These execution rules apply to Law, Appeal Issue, and Subsequent Treatment;
-mode-specific discovery ceilings and the Route B verification floor remain intact.
+These rules apply to Law, Case Assessment, Subsequent Treatment, and all
+Scrutinize Arguments variants. Discovery ceilings and the Route B verification
+floor remain intact.
 
-- Set bash tool `timeout: 180` for each CLI call. Run recovery separately and
-  sequentially with `--recover-official --timeout 120 --progress`. The tool
-  deadline also bounds baseline lookup and launch; the CLI timeout alone does
-  not. Do not batch recoveries into shell loops or run them concurrently.
-  Independent baseline extractions can still run in the same tool round.
+- Set bash tool `timeout: 180` for each CLI call. A normal `extract-case`
+  (or `extract` when it detects a case) automatically allows one Scholar attempt
+  if the baseline has no text or lacks official pagination. The command limits
+  recovery to 120 seconds and reports progress on stderr. Run these case
+  commands sequentially, not in a shell loop or alongside another recovery.
+  Use `extract-case --baseline-only` for intentional parallel baseline checks
+  or when browser work must stop.
 - Keep complete JSON stdout and separate stderr. Never merge `2>&1` into a
   JSON parser or pipe a result through `head`/`tail`. Keep compact `--find`
   preferred for narrow propositions. When full-case inspection is needed, use
@@ -45,22 +48,20 @@ mode-specific discovery ceilings and the Route B verification floor remain intac
   reporter pinpoints. Inspect structured failures; export does not turn an
   unpaginated baseline into verified authority. For focused work retain the
   whole compact `--find` payload and diagnostics.
-  Preserve the baseline before recovery so an interrupted command cannot erase
-  usable authority. Temporary research JSON is not a final deliverable.
-- Announce the authority and the two-minute recovery budget before the call.
-  Track citation, cluster/returned identifier, saved baseline, verified
-  passages, pagination, and recovery outcome. One attempt per authority across
-  citation/name/cluster aliases, not per command spelling.
-- A plain extraction without `--recover-official` has NOT attempted Scholar,
-  even when a warning says recovery is next. Prefer a known official citation
-  for recovery even when the cluster's citation metadata is absent. Use the
-  citation-less cluster form only when no usable official citation is known.
+  Keep any separately obtained baseline in case a later command is interrupted.
+  Temporary research JSON is not a final deliverable.
+- Announce the authority and that recovery, if needed, has a two-minute budget.
+  Inspect the final `official_recovery` status before saying a case could not be
+  obtained. The command tracks one attempt across corroborated citation and
+  cluster aliases, including follow-ups and exports. A busy lock defers recovery
+  without spending the attempt. Prefer a known official citation even when the
+  cluster's citation metadata is absent; use the cluster ID if none is known.
 - Inspect JSON on nonzero exits too. `Command aborted`, timeout, empty output,
   or malformed JSON is an execution failure, not evidence of no browser,
   no display, a CAPTCHA, or no matching case. Report only observed diagnostics.
   After an unexplained abort or desktop-readiness failure, suspend further
-  Scholar attempts for this run, including other cases; continue baseline
-  verification instead of repeatedly testing broken infrastructure.
+  Scholar attempts for this run, including other cases; continue verification
+  with `extract-case --baseline-only` instead of testing broken infrastructure.
 - A pagination gap is not a reason to restart discovery. Finish the bounded
   verification sequence with the best baseline and disclosed limitations. If
   no case text can be verified, use the Route B gap response, not an unsupported
@@ -75,7 +76,7 @@ exit status survives (set `timeout: 180`; only helper stdout goes to the file):
 research_dir=$(mktemp -d "$OPEN_LAW_LENS_AGENT_WORKSPACE/research.XXXXXX") &&
 printf 'result=%s/authority.json\n' "$research_dir" &&
 "$OPEN_LAW_LENS_CLI_BIN" extract-case \
-  "13 Cal.4th 952" --recover-official --timeout 120 --progress \
+  "13 Cal.4th 952" \
   --find "presumed father" >"$research_dir/authority.json"
 ```
 
@@ -151,24 +152,11 @@ practical consequences.
    "$OPEN_LAW_LENS_CLI_BIN" extract-case "<citation>" --find "<term>" --find "<term>"
    ```
 
-   Use `extract-case --cluster-id <cluster_id>` when citation or name
-   extraction is unavailable or fails. `extract-case` supplies the
-   Library/CourtListener/slip baseline text. Check `official_pagination`,
+   Use `extract-case --cluster-id <cluster_id>` when no usable official citation
+   is known. Check the final `official_recovery`, `official_pagination`,
    `pagination_marker_count`, and `warnings`; usable unpaginated text may still
-   return `ok: true`. Use `--refresh` only when a fresh baseline refresh is
-   needed.
-
-   When a relied-on published case still lacks official reporter pagination,
-   use the recovery-enabled form so the command performs its own single
-   deterministic default-browser Scholar attempt, validation, and final
-   re-extraction:
-
-   ```bash
-   "$OPEN_LAW_LENS_CLI_BIN" extract-case "<citation>" --recover-official --timeout 120 --progress --find "<term>" --find "<term>"
-   ```
-
-   Always rely on that command's final result. Never orchestrate Scholar (or
-   any desktop/browser step) yourself.
+   return `ok: true`. Do not switch identities to replay recovery. Never
+   orchestrate Scholar (or any desktop/browser step) yourself.
 
 4. Issue independent statute/rule and known-case extractions in the same tool
    round when both are needed. Do not sequence the case extraction only after
@@ -271,17 +259,15 @@ Open Law Lens command itself**, never by the agent.
 
 Apply this source order and stop at the first point that resolves:
 
-1. **CourtListener / Library.** A CourtListener opinion that already embeds
-   qualifying `[*page]` reporter markers is the official copy.
+1. **Library / CourtListener.** A saved or CourtListener opinion that already
+   embeds qualifying `[*page]` reporter markers is the official copy.
 2. **California Courts slip opinion.** For a recent published California case,
    the slip opinion is the next best baseline; it is not an official reporter
    copy but is usable with a disclosed pagination limitation.
-3. **One recovery-enabled extraction.** When a relied-on published case still
-   lacks official pagination, run `extract-case "<citation>" --recover-official`
-   (or the equivalent `--cluster-id <id> --recover-official` form). The command
-   resolves the current default browser, opens Scholar, copies exactly one
-   corroborated opinion, runs import validation, persists a qualifying copy,
-   and re-extracts the final Library-backed result.
+3. **One automatic attempt on selection.** When no officially paginated copy
+   is available, the same extraction command uses the current default browser
+   to copy at most one corroborated Scholar opinion, validate and save it, and
+   re-read the Library copy. Discovery results alone do not open a browser.
 4. **Stop.** On no result, no qualifying reporter markers, a CAPTCHA, an
    inaccessible link, a validation rejection, or any command failure, stop and
    rely on the best baseline (slip opinion first, otherwise formatted
@@ -295,10 +281,10 @@ retrieve or copy an opinion. The recovery-enabled command already performs the
 single deterministic attempt and returns the validated final extraction; quote
 and cite that result directly.
 
-A CAPTCHA, robot check, login prompt, or missing exact-result action stops the
-command immediately with `blocked` and leaves the page visible; it never solves
-or interacts with it and never falls back to coordinates, typing, scrolling,
-screenshots, or unrelated windows.
+A CAPTCHA, robot check, or required sign-in stops the command with `blocked`.
+The browser is left visible; the app never interacts with the challenge. A
+missing action or an incomplete inspection is not evidence of a challenge or
+of no matching copy.
 
 A non-refresh cluster lookup may reconcile to a different durable Library
 `identifier` while preserving the requested ID in `resolved_input`. Trust its
@@ -307,7 +293,9 @@ refresh merely to force the requested ID or launch Scholar when pagination is
 already available. The final validated recovery payload supersedes incomplete
 baseline metadata.
 
-Ambiguous excerpt pinpoints are not missing official copies. If
+Zero phrase matches is not zero opinion text. A pinpoint supplied in the query
+only indicates where to verify the actual passage; it is not proof of the
+proposition. Ambiguous excerpt pinpoints are not missing official copies. If
 `official_pagination` is true but `pinpoint_status` is ambiguous/unavailable,
 do not trigger another recovery. Cite the verified case citation and source URL
 without guessing a page. Passage `page` describes its start only; use verified

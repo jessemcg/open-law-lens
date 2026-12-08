@@ -178,7 +178,7 @@ status must be reported truthfully in `docs/source-install-validation.md`.
 - Prefer `OPEN_LAW_LENS_CACHE_DIR` for isolated test or smoke-run caches instead of using or clearing the user’s default cache.
 - Prefer `OPEN_LAW_LENS_LIBRARY_DB` for isolated tests or experiments that should not touch the user’s durable library.
 - `COURTLISTENER_TOKEN` may be used by the app/client, but credentials should remain in environment variables or local config only.
-- Deterministic Scholar recovery drives Linux Computer Use directly through the bounded `ComputerUseMCPClient`; it never launches a Pi/model process, never exposes shell/filesystem/general-search tools, and never logs opinion, clipboard, or accessibility-tree text. Embedded legal-researcher agents merely invoke `extract-case --recover-official` and rely on the command's final result rather than orchestrating the desktop.
+- Deterministic Scholar recovery drives Linux Computer Use directly through the bounded `ComputerUseMCPClient`; it never launches a Pi/model process, never exposes shell/filesystem/general-search tools, and never logs opinion, clipboard, or accessibility-tree text. Embedded research agents invoke ordinary `extract-case` and rely on the command's final result rather than orchestrating the desktop. Parallel baseline checks use `--baseline-only`; manual calls must opt in with `--recover-official`. Keep per-run claims private and limited to canonical identity aliases and controlled outcomes. Always check the durable Library before consulting a claim.
 
 ## Desktop Launcher Notes
 - Shared desktop files live outside this repo in `/home/jesse/Dropbox/MCGLAW/config_files/Desktop_Files`.

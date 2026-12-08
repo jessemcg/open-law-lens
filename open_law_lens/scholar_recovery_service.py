@@ -33,7 +33,9 @@ from __future__ import annotations
 
 import sqlite3
 import time
-from dataclasses import dataclass
+from contextlib import ExitStack
+from dataclasses import dataclass, replace
+from pathlib import Path
 from typing import TYPE_CHECKING, Any, Mapping
 
 from .browser_readiness import STEPS
@@ -41,10 +43,14 @@ from .browser_recovery import (
     DEFAULT_TIMEOUT_SECONDS,
     CancelCallback,
     ProgressCallback,
+    REASON_AMBIGUOUS_RESULTS,
     REASON_BUSY,
     REASON_CANCELLED,
+    REASON_IDENTITY_MISMATCH,
+    REASON_PAGE_LOAD_TIMEOUT,
     REASON_COPY_FAILED,
     REASON_NO_MATCHING_RESULT,
+    STAGE_DESKTOP,
     RecoveryLock,
     ScholarRecoveryOutcome,
     ScholarRecoveryRequest,
@@ -53,6 +59,9 @@ from .browser_recovery import (
     run_scholar_recovery,
     validated_filing_year,
 )
+from .citation_model import bare_official_citation
+from .client import CourtListenerError
+from .recovery_attempts import RecoveryAttempts, RecoveryStatus, recovery_aliases
 from .scholar_browser import (
     ScholarBrowserError,
     ScholarClipboardImport,
@@ -76,6 +85,7 @@ OUTCOME_CANCELLED = "cancelled"
 # Service-level reason codes for failures detected after the browser job.
 REASON_VALIDATION_REJECTED = "validation_rejected"
 REASON_PERSISTENCE_FAILED = "persistence_failed"
+REASON_LOCK_UNAVAILABLE = "recovery_lock_unavailable"
 REASON_REEXTRACT_FAILED = "reextract_failed"
 
 # Service pipeline stages (controlled identifiers).
@@ -101,6 +111,28 @@ class ScholarRecoveryServiceResult:
     # identifier) where the outcome was reached and a stable reason code.
     stage: str = ""
     reason_code: str = ""
+    attempted: bool = False
+    status_override: RecoveryStatus | None = None
+
+    @property
+    def desktop_unavailable(self) -> bool:
+        return self.reason_code in STEPS or (self.outcome == OUTCOME_FAILED and self.stage == STAGE_DESKTOP)
+
+    def official_status(self) -> RecoveryStatus:
+        if self.status_override is not None:
+            return self.status_override
+        outcome = self.outcome
+        if self.reason_code == REASON_REEXTRACT_FAILED:
+            outcome = "saved-but-unverified"
+        elif self.desktop_unavailable:
+            outcome = "unavailable"
+        elif self.reason_code == REASON_PAGE_LOAD_TIMEOUT:
+            outcome = "timeout"
+        elif self.reason_code in {REASON_AMBIGUOUS_RESULTS, REASON_IDENTITY_MISMATCH}:
+            outcome = "rejected"
+        elif self.stage == SERVICE_STAGE_IDENTITY:
+            outcome = "skipped"
+        return RecoveryStatus(self.attempted, outcome, self.stage, self.reason_code or "recovery_failed")
 
     @property
     def ok(self) -> bool:
@@ -172,7 +204,7 @@ def _cluster_recovery_docket(client: Any, cluster: Mapping[str, Any] | None) -> 
             persist_to_library=False,
             populate_research_cache=False,
         )
-    except Exception:
+    except (AttributeError, CourtListenerError):
         opinions = []
     if isinstance(opinions, list):
         for opinion in opinions:
@@ -213,7 +245,10 @@ def _cluster_docket_number(cluster: Mapping[str, Any] | None) -> str:
 def _cluster_case_name(cluster: Mapping[str, Any] | None) -> str:
     if not isinstance(cluster, Mapping):
         return ""
-    return str(cluster.get("case_name") or cluster.get("case_name_full") or "").strip()
+    from .case_titles import cluster_short_title_value
+
+    name = cluster_short_title_value(dict(cluster))
+    return "" if bare_official_citation(name) else name
 
 
 def _recover_request(
@@ -231,6 +266,7 @@ def _recover_request(
             expected_citation=citation,
             cluster_id=cluster_id,
             case_name=case_name,
+            filing_year=filing_year,
         )
     # Citation-less recovery: the free-form search query is never substituted
     # into ``expected_citation`` and never stands in for the case name. The
@@ -274,6 +310,7 @@ def recover_official_copy(
     timeout: float = DEFAULT_TIMEOUT_SECONDS,
     progress: ProgressCallback | None = None,
     cancelled: CancelCallback | None = None,
+    attempt_workspace: Path | None = None,
 ) -> ScholarRecoveryServiceResult:
     """Perform one deterministic recovery and, on success, import and re-extract.
 
@@ -287,7 +324,10 @@ def recover_official_copy(
     they are derived from ``existing_cluster``.
     """
     started_at = time.monotonic()
-    filing_year = filing_year or _cluster_filing_year(existing_cluster)
+    # When a reporter citation is known, only a year expressly selected by
+    # the caller corroborates it; a cluster's administrative date may differ.
+    if not citation.strip():
+        filing_year = filing_year or _cluster_filing_year(existing_cluster)
     docket_number = docket_number or _cluster_docket_number(existing_cluster)
     case_name = case_name.strip() or _cluster_case_name(existing_cluster)
     if not citation.strip():
@@ -320,6 +360,7 @@ def recover_official_copy(
             recovery=recovery,
             reason=recovery.message,
             stage=SERVICE_STAGE_IDENTITY,
+            reason_code="insufficient_identity",
         )
     request = _recover_request(
         query=query,
@@ -333,8 +374,14 @@ def recover_official_copy(
     # validation, and persistence so another recovery cannot replace the
     # clipboard between the browser job and the service read. The browser job
     # reuses the already-held lock instead of double-acquiring.
-    lock = RecoveryLock()
-    if not lock.acquire():
+    try:
+        lock = RecoveryLock()
+        acquired = lock.acquire()
+    except OSError:
+        return _lock_unavailable_result(request)
+    if not acquired:
+        if lock.unavailable is True:
+            return _lock_unavailable_result(request)
         busy_recovery = ScholarRecoveryOutcome(
             version=1,
             outcome="busy",
@@ -352,21 +399,72 @@ def recover_official_copy(
             reason_code=REASON_BUSY,
         )
     try:
-        return _recover_locked(
-            client,
-            request=request,
-            citation=citation,
-            case_name=case_name,
-            docket_number=docket_number,
-            existing_cluster=existing_cluster,
-            timeout=timeout,
-            progress=progress,
-            cancelled=cancelled,
-            started_at=started_at,
-            lock=lock,
-        )
+        with ExitStack() as stack:
+            attempts = None
+            if attempt_workspace is not None:
+                try:
+                    attempts = stack.enter_context(RecoveryAttempts(attempt_workspace))
+                    previous = attempts.claim(recovery_aliases(citation, cluster_id))
+                except (OSError, ValueError, TypeError):
+                    previous = RecoveryStatus(False, "unavailable", "attempt_record", "attempt_record_unavailable")
+                if previous is not None:
+                    return _record_only_result(request, previous)
+            try:
+                result = _recover_locked(
+                    client,
+                    request=request,
+                    citation=citation,
+                    case_name=case_name,
+                    docket_number=docket_number,
+                    existing_cluster=existing_cluster,
+                    timeout=timeout,
+                    progress=progress,
+                    cancelled=cancelled,
+                    started_at=started_at,
+                    lock=lock,
+                )
+            except Exception:
+                if attempts is None:
+                    raise
+                # Leave the published claim pending. Other authorities cannot
+                # resume browser work in this run after an unexplained abort.
+                return _record_only_result(request, RecoveryStatus(
+                    True, "interrupted", SERVICE_STAGE_BROWSER, "unexpected_recovery_abort",
+                ))
+            result = replace(result, attempted=result.outcome != OUTCOME_BUSY and not result.desktop_unavailable)
+            if attempts is not None:
+                aliases = recovery_aliases(result.imported.official_citation, result.imported.cluster_id) if result.imported else set()
+                unexplained = result.outcome == OUTCOME_FAILED and not result.reason_code
+                try:
+                    attempts.finish(result.official_status(), aliases=aliases,
+                                    stop=result.desktop_unavailable or unexplained)
+                except OSError:
+                    # The pending claim fails closed on later calls. Do not lose
+                    # a verified copy because accounting could not be finalized.
+                    progress_stage(progress, "Could not finalize the recovery attempt record", time.monotonic() - started_at)
+            return result
     finally:
         lock.release()
+
+
+def _lock_unavailable_result(request: ScholarRecoveryRequest) -> ScholarRecoveryServiceResult:
+    return _record_only_result(request, RecoveryStatus(False, "unavailable", SERVICE_STAGE_LOCK,
+                                                       REASON_LOCK_UNAVAILABLE))
+
+
+def _record_only_result(request: ScholarRecoveryRequest, status: RecoveryStatus) -> ScholarRecoveryServiceResult:
+    reason = {
+        "previous_attempt_interrupted": "The earlier attempt was interrupted and will not be replayed.",
+        "unexpected_recovery_abort": "An operational error interrupted Scholar recovery.",
+        "run_recovery_stopped": "An earlier recovery stopped browser work for this research session.",
+        "attempt_record_unavailable": "The private attempt record is unavailable; no browser was opened.",
+        REASON_LOCK_UNAVAILABLE: "The desktop recovery lock could not be opened; no browser was opened.",
+        "attempt_limit": "The research session reached its recovery attempt limit.",
+    }.get(status.reason_code, "Scholar recovery was already checked for this case in this session.")
+    recovery = ScholarRecoveryOutcome(1, "failed", request.query, "", reason,
+                                      stage=status.stage, reason_code=status.reason_code)
+    return ScholarRecoveryServiceResult(OUTCOME_FAILED, recovery, reason=reason, stage=status.stage,
+                                        reason_code=status.reason_code, status_override=status)
 
 
 def _recover_locked(
@@ -452,6 +550,11 @@ def _recover_locked(
         )
 
     progress_stage(progress, "Importing opinion", time.monotonic() - started_at)
+    if cancelled is not None and cancelled():
+        return ScholarRecoveryServiceResult(
+            OUTCOME_CANCELLED, recovery, reason="Scholar recovery was cancelled before saving.",
+            stage=SERVICE_STAGE_PERSISTENCE, reason_code=REASON_CANCELLED,
+        )
     try:
         imported = import_scholar_text(
             client,
@@ -475,7 +578,7 @@ def _recover_locked(
             stage=SERVICE_STAGE_VALIDATION,
             reason_code=REASON_VALIDATION_REJECTED,
         )
-    except RuntimeError as exc:
+    except (OSError, sqlite3.Error, RuntimeError):
         # Persistence-stage failure (Library/Research Cache write, network to
         # CourtListener): the copy was captured but nothing was stored. The
         # exception payload may be arbitrary, so only a controlled message is
@@ -513,7 +616,8 @@ def _recover_locked(
         recovery=recovery,
         imported=imported,
         authority=authority,
-        reason="",
+        stage=SERVICE_STAGE_REEXTRACTION,
+        reason_code="verified_library_copy",
     )
 
 
@@ -523,9 +627,13 @@ def _re_extract_authority(client: Any, imported: ScholarClipboardImport) -> Auth
 
     citation = imported.official_citation
     try:
-        return extract_case(citation, client=client)
+        authority = extract_case(citation, client=client)
+        if (authority is not None and authority.source == "Library" and authority.official_pagination
+                and authority.identifier == imported.cluster_id):
+            return authority
     except (OSError, sqlite3.Error, RuntimeError, ValueError):
-        return None
+        pass
+    return None
 
 
 # Single presentation mapping for GUI and CLI-facing explanations. Titles

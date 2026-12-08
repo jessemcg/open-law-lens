@@ -1695,6 +1695,16 @@ class OpinionIdentityTests(unittest.TestCase):
             )
         )
 
+    def test_citation_known_respects_explicit_filing_year(self) -> None:
+        for year, expected in (("2020", True), ("2021", False)):
+            with self.subTest(year=year):
+                self.assertEqual(opinion_identity_confirmed(
+                    expected_citation="47 Cal.App.5th 870", case_name="In re Austin J.",
+                    docket_number="", filing_year=year,
+                    observed_title="In re Austin J. - Google Scholar",
+                    page_text="47 Cal.App.5th 870 (2020) OPINION",
+                ), expected)
+
     def test_citation_known_missing_citation_rejected(self) -> None:
         self.assertFalse(
             opinion_identity_confirmed(

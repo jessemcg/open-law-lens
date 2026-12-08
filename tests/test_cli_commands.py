@@ -8,11 +8,11 @@ from contextlib import redirect_stderr, redirect_stdout
 from http.client import HTTPException
 from io import BytesIO, StringIO
 from pathlib import Path
-from unittest.mock import MagicMock, patch
+from unittest.mock import ANY, MagicMock, patch
 from urllib.error import HTTPError, URLError
 
 from open_law_lens.agent_commands import AGENT_CLI_COMMAND_PREFIX
-from open_law_lens.authority_resolver import AuthorityResult
+from open_law_lens.authority_resolver import AuthorityResult, CaseRecoveryTarget
 from open_law_lens.browser_recovery import ScholarRecoveryOutcome
 from open_law_lens.cache import JsonCache
 from open_law_lens.cli import PROJECT_DIR, _activate_open_authority, build_parser, main
@@ -200,7 +200,7 @@ class CliCommandTests(unittest.TestCase):
             status = main(["extract-case", "--cluster-id", "6240402"])
 
         self.assertEqual(status, 0)
-        extract.assert_called_once_with("6240402", refresh=False)
+        extract.assert_called_once_with("6240402", refresh=False, client=ANY)
         self.assertIn('"identifier": "6240402"', output.getvalue())
 
     def test_extract_case_uses_paginated_duplicate_without_scholar(self) -> None:
@@ -560,6 +560,7 @@ class RecoverOfficialTests(unittest.TestCase):
             source_url="https://example.test/courtlistener/opinion/1",
             text="Baseline opinion: the presumption applies here.",
             warnings=["No embedded reporter page markers."],
+            recovery_target=CaseRecoveryTarget("82 Cal.App.5th 166", {"id": 7856391}, "In re S.H."),
             error="",
             official_pagination=False,
             pagination_marker_count=0,
@@ -581,10 +582,10 @@ class RecoverOfficialTests(unittest.TestCase):
 
         self.assertEqual(status, 0)
         # A reconciled result is already officially paginated: recovery is a
-        # complete no-op — no service call, no client, no lock, no browser, and
-        # no recovery progress.
+        # complete no-op beyond the original baseline client.
         recover.assert_not_called()
-        default_client.assert_not_called()
+        default_client.assert_called_once_with()
+        default_client.return_value.fetch_url.assert_not_called()
         self.assertEqual(errors.getvalue(), "")
         payload = json.loads(output.getvalue())
         self.assertTrue(payload["official_pagination"])
@@ -642,7 +643,9 @@ class RecoverOfficialTests(unittest.TestCase):
         self.assertEqual(warnings[:-1], baseline["warnings"])
         self.assertTrue(warnings[-1].startswith(warning), warnings[-1])
         self.assertNotIn("next step", warnings[-1])
-        self.assertEqual(payload, {**baseline, "warnings": warnings})
+        self.assertIn("official_recovery", payload)
+        self.assertEqual({k: v for k, v in payload.items() if k != "official_recovery"},
+                         {**baseline, "warnings": warnings})
 
     def test_optional_recovery_outcomes_preserve_or_improve_find_passage(self) -> None:
         service_module = "open_law_lens.scholar_recovery_service"
@@ -651,7 +654,7 @@ class RecoverOfficialTests(unittest.TestCase):
         for outcome, code, readback, warning in (
             ("blocked", "challenge_captcha", None, "Scholar recovery: blocked [challenge_captcha]"),
             ("not_found", "no_matching_result", None, "Scholar recovery: not_found"),
-            ("copied", "", empty, "Scholar recovery: imported [reextract_failed]"),
+            ("copied", "", empty, "Scholar recovery: saved-but-unverified [reextract_failed]"),
             ("copied", "", recovered, ""),
         ):
             with (
@@ -689,37 +692,40 @@ class RecoverOfficialTests(unittest.TestCase):
                     self.assertEqual(payload["passages"][0]["matches"][0]["start_page"], "170")
 
     def test_operational_errors_in_optional_recovery_preserve_find_passage(self) -> None:
-        for failure_stage, failure in (
-            ("setup", sqlite3.OperationalError("private database path")),
-            ("lookup", CourtListenerError("private lookup details")),
-            ("service", RuntimeError("private service details")),
-            ("service", PermissionError("private lock path")),
-        ):
+        for failure in (RuntimeError("private service details"), PermissionError("private lock path")):
             with (
-                self.subTest(stage=failure_stage, exception=type(failure)),
+                self.subTest(exception=type(failure)),
                 patch("open_law_lens.cli.extract_case_by_cluster_id",
                       side_effect=lambda *args, **kwargs: self._unpaginated_result()),
                 patch("open_law_lens.cli.CourtListenerClient.default") as default_client,
                 patch("open_law_lens.cli.recover_official_copy") as recover,
             ):
-                target = {
-                    "setup": default_client,
-                    "lookup": default_client.return_value.fetch_url,
-                    "service": recover,
-                }[failure_stage]
-                target.side_effect = failure
+                recover.side_effect = failure
                 _, baseline = self._extract_find(recover=False)
                 status, payload = self._extract_find()
                 self.assertEqual(status, 0)
                 self.assertNotIn(str(failure), str(payload))
                 self.assertNotIn("not_found", str(payload))
                 self.assertNotIn("saved", str(payload))
-                self._assert_baseline_retained(payload, baseline, "Scholar recovery: failed")
-                target.assert_called_once()
-                self.assertEqual(recover.call_count, int(failure_stage == "service"))
+                self._assert_baseline_retained(payload, baseline, "Scholar recovery: unavailable")
+                recover.assert_called_once()
+                default_client.return_value.fetch_url.assert_not_called()
+
+    def test_local_storage_error_never_authorizes_recovery(self) -> None:
+        with (
+            patch("open_law_lens.cli.extract_case_by_cluster_id", side_effect=sqlite3.OperationalError("private database path")),
+            patch("open_law_lens.cli.CourtListenerClient.default"),
+            patch("open_law_lens.cli.recover_official_copy") as recover,
+        ):
+            status, payload = self._extract_find()
+        recover.assert_not_called()
+        self.assertEqual(status, 1)
+        self.assertEqual(payload["official_recovery"]["reason_code"], "baseline_unavailable")
+        self.assertNotIn("private database path", str(payload))
 
     def test_failed_recovery_does_not_make_empty_baseline_usable(self) -> None:
-        result = AuthorityResult(False, "case", "7856391", error="No readable opinion text.")
+        result = AuthorityResult(False, "case", "7856391", error="No readable opinion text.",
+                                 recovery_target=CaseRecoveryTarget("82 Cal.App.5th 166", {"id": 7856391}))
         with (
             patch("open_law_lens.cli.extract_case_by_cluster_id", return_value=result),
             patch("open_law_lens.cli.CourtListenerClient.default"),

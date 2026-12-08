@@ -91,16 +91,15 @@ def treatment_request(target_title: str, cluster_id: str, target_citation: str) 
         "citation_search_command": exact_search(target_citation),
         "case_name_search_command": exact_search(target_title),
         "compact_extract_command": agent_cli_command(
-            'extract-case --cluster-id <cluster_id> --find "<term>" --find "<term>"'
+            'extract-case --cluster-id <cluster_id> --baseline-only --find "<term>" --find "<term>"'
         ),
         "recover_official_extract_command": agent_cli_command(
-            'extract-case "<official citation>" --recover-official --timeout 120'
-            ' --progress --find "<term>"'
+            'extract-case "<official citation>" --find "<term>"'
         ),
         "full_extract_command": (
             'full_source_parent=$(mktemp -d "$OPEN_LAW_LENS_AGENT_WORKSPACE/treatment-source.XXXXXX") && '
             + agent_cli_command(
-                'extract-case --cluster-id "<cluster_id>"'
+                'extract-case --baseline-only "<same selected citation>"'
                 ' --output-dir "$full_source_parent/source"'
             )
         ),

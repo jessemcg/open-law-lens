@@ -80,13 +80,11 @@ class RequestBuilderTests(unittest.TestCase):
             self.assertEqual(tokens[-3:], ['--limit', '10', '--compact'])
         self.assertEqual(compact[-4:], ['--find', '<term>', '--find', '<term>'])
         self.assertEqual(recovery[recovery.index('extract-case') + 1], '<official citation>')
-        self.assertIn('--recover-official', recovery)
-        self.assertEqual(full, ['$OPEN_LAW_LENS_CLI_BIN', 'extract-case', '--cluster-id',
-                                '<cluster_id>', '--output-dir', '$full_source_parent/source'])
+        self.assertEqual(full, ['$OPEN_LAW_LENS_CLI_BIN', 'extract-case', '--baseline-only',
+                                '<same selected citation>', '--output-dir', '$full_source_parent/source'])
         self.assertEqual(compact, ['$OPEN_LAW_LENS_CLI_BIN', 'extract-case', '--cluster-id',
-                                   '<cluster_id>', '--find', '<term>', '--find', '<term>'])
+                                   '<cluster_id>', '--baseline-only', '--find', '<term>', '--find', '<term>'])
         self.assertEqual(recovery, ['$OPEN_LAW_LENS_CLI_BIN', 'extract-case', '<official citation>',
-                                    '--recover-official', '--timeout', '120', '--progress',
                                     '--find', '<term>'])
 
     def test_full_extract_template_uses_one_call_and_fresh_nonexistent_child(self):
@@ -111,7 +109,7 @@ class RequestBuilderTests(unittest.TestCase):
             template = request.split('full_extract_command:\n', 1)[1]
             # Replace the entire placeholder argument with a shell-quoted value.
             cluster = 'id with spaces; $(false) `false` "quote" \' é'
-            command = template.replace('"<cluster_id>"', shlex.quote(cluster))
+            command = template.replace('"<same selected citation>"', shlex.quote(cluster))
             env = dict(os.environ, OPEN_LAW_LENS_AGENT_WORKSPACE=str(root),
                        OPEN_LAW_LENS_CLI_BIN=str(executable), CALL_LOG=str(log))
             for _ in range(2):
@@ -121,7 +119,7 @@ class RequestBuilderTests(unittest.TestCase):
             self.assertEqual(len(calls), 2)
             destinations = []
             for args in calls:
-                self.assertEqual(args[:4], ['extract-case', '--cluster-id', cluster, '--output-dir'])
+                self.assertEqual(args[:4], ['extract-case', '--baseline-only', cluster, '--output-dir'])
                 self.assertEqual(len(args), 5)
                 destination = Path(args[4])
                 self.assertEqual(destination.name, 'source')

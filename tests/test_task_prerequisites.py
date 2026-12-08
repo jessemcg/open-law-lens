@@ -156,7 +156,7 @@ class TaskPrerequisiteTests(unittest.TestCase):
             self.assertEqual(payload[:3], ('fallback', '1 Cal.5th 1', 3))
             ui.OpenLawLensWindow._finish_lookup_worker_result(parent, payload)
             self.assertEqual(parent._fallback_lookup_to_scholar.call_args.kwargs,
-                             {'missing_authentication': True} if missing else {})
+                             {'missing_authentication': missing, 'case_name': '', 'filing_year': ''})
 
     def test_classifications_and_priority(self):
         for token in ('', ' ', '\t\n'):

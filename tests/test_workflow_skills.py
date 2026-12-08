@@ -176,7 +176,7 @@ class WorkflowSkillTests(unittest.TestCase):
             if research:
                 for phrase in ('narrow enactment-only exception', 'mandatory enactment-plus-case route',
                                'least one leading published California case', 'timeout: 180',
-                               'One attempt per authority across', 'query_accounting', 'Never use Computer Use'):
+                               'one attempt across corroborated citation', 'query_accounting', 'Never use Computer Use'):
                     self.assertIn(phrase, text)
         law = ' '.join(assembled('law').split())
         self.assertIn("unless the user's question explicitly requires federal law", law)
@@ -350,7 +350,7 @@ class WorkflowSkillTests(unittest.TestCase):
 
     def test_treatment_lossless_transport_and_optional_failure_contract(self):
         treatment = ' '.join(assembled('subsequent_treatment').split())
-        for phrase in ('at most one ordinary `full_extract_command`',
+        for phrase in ('at most one `full_extract_command` (`--baseline-only`)',
                        'previously nonexistent `source` child',
                        'metadata and manifest paths', 'lossless source-part paths',
                        'surrounding qualifications under the shared source-inspection rules',
@@ -375,6 +375,6 @@ class WorkflowSkillTests(unittest.TestCase):
                                'Concision must not remove a decisive exception, contrary authority, or uncertainty',
                                'mandatory enactment-plus-case route',
                                'least one leading published California case',
-                               'One attempt per authority across',
+                               'one attempt across corroborated citation',
                                'exact, continuous text verified in the source'):
                     self.assertIn(phrase, text)

@@ -488,10 +488,12 @@ a known material case is direct-extracted with `extract-case --find` for narrow
 propositions in the same tool round as the statute extractions, and a focused
 `case-search --limit 5 --compact` is run only when no reliable citation or name is
 already known. Unresolved metadata or source gaps must be reported, not filled
-by general web search. The confined default-browser Scholar official-copy
-recovery described below remains available through the application's commands.
-Research Cache and Prior Brief runs preload only their own workflow skill, not
-Legal Researcher, and remain closed-corpus workflows.
+by general web search. In Law, Case Assessment, Subsequent Treatment, and all
+Scrutinize Arguments variants, selecting a case with `extract-case` (or `extract`
+when it detects a case) automatically allows one Scholar recovery if the
+Library/CourtListener/slip baseline has no text or lacks official reporter pages.
+Search results alone never open a browser. Research Cache and Prior Briefs
+remain closed-corpus, and statutes and rules do not gain Scholar recovery.
 
 All research-capable modes also follow the skill's bounded execution contract:
 180-second bash tool deadlines, sequential 120-second recovery with progress,
@@ -514,10 +516,10 @@ falling back to generic web search, manual `extract-slip-opinion`/`lookup-citati
 calls, Scholar orchestration, or alternate opinion sites. Three to five
 verified later cases is a ceiling and a preference — fewer verified cases plus
 a disclosed coverage caveat are preferable to open-ended searching. Compact
-`extract-case --find` baselines run in parallel; each unpaginated selected
-case gets at most one sequential `--recover-official --timeout 120 --progress`
-extraction, subject to the execution-failure stop rule above. It performs Open
-Law Lens's own single Scholar attempt. Recovery templates prefer a known
+`extract-case --baseline-only --find` baselines run in parallel; each selected
+case still lacking pagination gets sequential verification using normal
+`extract-case`, subject to the stop rule above. It performs Lens's own single
+Scholar attempt when eligible. Recovery templates prefer a known
 official citation and use the cluster-ID alternative only if none is available;
 the two fixed discovery searches now request compact results. An unpaginated
 selected case that reconciles against a durable official copy (see
@@ -876,8 +878,8 @@ order is:
 4. Stop: the best CourtListener or slip text, with an explicit pagination
    warning, if no qualifying reporter copy is found.
 
-Known unpublished cases skip the Scholar recovery and report that no official
-reporter copy exists. JSON reports `official_pagination` and
+Known unpublished cases skip Scholar, as do ambiguous or conflicting identities
+and local storage failures. JSON reports `official_pagination` and
 `pagination_marker_count`; usable unpaginated text may still return `ok: true`
 with warnings. Native Tavily discovery and direct-HTTP Scholar search were
 removed; the only non-baseline official-copy path is the deterministic
@@ -894,8 +896,9 @@ qualifying reporter page markers, and multiple surviving candidates all reject
 the match, and the bounded fallback continues unchanged. A successful
 reconciliation is reported with `source: "Library"`, `official_pagination:
 true`, the durable identifier, and the stored Scholar provenance URL when one
-exists, and it suppresses `--recover-official` entirely — no recovery lock, no
-browser, no progress output. Reconciliation is a read-time alias decision
+exists. It needs no recovery lock, browser, or progress output. A single official
+citation, including a caption/year and optional pinpoint, resolves to its first
+reporter page; the pinpoint is only a location to verify in the opinion. Reconciliation is a read-time alias decision
 between existing records: it never merges, reparents, or rewrites stored
 cluster IDs, and a future successful recovery for a genuinely unmatched case
 still persists under that CourtListener identity.
@@ -935,8 +938,17 @@ command finishes. Default HTTPS-handler selection is unchanged. When no
 CourtListener cluster exists, the resolver preserves a supplied case name but
 never treats a bare reporter citation as the expected Scholar case title.
 
-The recovery-enabled extraction performs the baseline lookup, one deterministic
-recovery attempt, import validation, and final re-extraction in one command:
+Manual CLI calls are baseline-only unless you opt in with `--recover-official`.
+`--baseline-only` explicitly turns recovery off, including in research sessions;
+it cannot be combined with `--recover-official`. Research and recovery-enabled
+JSON (including `--find` and export metadata) report `official_recovery`: whether
+this call attempted recovery, its outcome, stage, and reason code. A busy desktop
+lock defers an attempt; it does not count as an attempt. Actual attempts are not
+replayed under another spelling or in a follow-up. A later reader import is still
+available from the Library. Zero phrase matches does not mean the opinion was
+unavailable. Check the final result and verify the relied-on passage directly.
+
+Manual opt-in examples:
 
 ```bash
 open-law-lens extract-case "11 Cal.5th 614" --recover-official
