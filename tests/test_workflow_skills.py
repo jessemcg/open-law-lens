@@ -48,6 +48,7 @@ class WorkflowSkillTests(unittest.TestCase):
         self.assertEqual(system.splitlines().count('## Legal writing and citations'), 1)
         text = ' '.join(system.split())
         for rule in (
+            'Do not wrap case names or citations in Markdown links or append opinion URLs.',
             'Put one terminal period inside the outer closing parenthesis, after '
             'any bracketed explanation, and none after the parenthesis.',
             'Instead of: `The clerk reported that notice was mailed '

@@ -88,9 +88,8 @@ remains uncertain.
 
 If a recovery returns no qualifying copy, is blocked, times out, or fails
 validation, immediately rely on the best unpaginated baseline Open Law Lens
-returned, disclose the missing official pagination, and link the case name or
-citation to the `source_url` that extraction returned. When no source URL was
-returned, say so; do not search elsewhere for one.
+returned. Cite the best verified case identifier and disclose the missing
+official pagination; do not search elsewhere for a citation or substitute a URL.
 
 For each selected subsequent case, explain how it used the target case: agreed
 with it, distinguished it, limited it, extended it to a different fact pattern,

@@ -297,8 +297,8 @@ Zero phrase matches is not zero opinion text. A pinpoint supplied in the query
 only indicates where to verify the actual passage; it is not proof of the
 proposition. Ambiguous excerpt pinpoints are not missing official copies. If
 `official_pagination` is true but `pinpoint_status` is ambiguous/unavailable,
-do not trigger another recovery. Cite the verified case citation and source URL
-without guessing a page. Passage `page` describes its start only; use verified
+do not trigger another recovery. Give the verified case citation and disclose the
+pinpoint limitation without guessing a page. Passage `page` describes its start only; use verified
 match-level start/end pages for a match and never an indirect quotation's page
 as a directly verified pinpoint.
 

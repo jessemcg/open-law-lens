@@ -78,7 +78,9 @@ opening metadata.
 - **Cases, statutes, rules, and briefs.** On first use give the full verified
   California case citation (name, year, volume, reporter, and first page); use
   an unambiguous short form only afterward. Italicize case names rather than
-  putting citations in backticks. Give verified pinpoints where available and
+  putting citations in backticks. Do not wrap case names or citations in Markdown
+  links or append opinion URLs. Lens links reporter citations to the Library or
+  case lookup automatically. Give verified pinpoints where available and
   disclose material gaps. Use `section` and `subdivision` in narrative prose;
   use `§` or `§§` and `subd.` in parenthetical citations. Preserve enacted
   lettering, as in `rule 8.204(a)(1)(B)`. Use `(AOB, pp. 12–13.)` for an
