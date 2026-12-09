@@ -241,9 +241,16 @@ def activate(application):
                 category_list = rows[0].get_parent()
                 assert category_list.has_css_class('boxed-list')
                 assert all(row.get_parent() is category_list for row in rows)
-                assert category_list.get_row_at_index(4) is settings._app_update.row
+                skills_row = category_list.get_row_at_index(4)
+                assert skills_row.get_title() == 'Research Skills'
+                folder_button = next(w for w in walk(skills_row) if isinstance(w, ui.Gtk.Button))
+                assert folder_button.get_child().get_label() == 'Open Folder'
+                with patch.object(Gio.AppInfo, 'launch_default_for_uri_async') as launch:
+                    folder_button.emit('clicked')
+                    assert launch.call_args.args[0] == (ui.PROJECT_DIR / '.pi' / 'skills').as_uri()
+                assert category_list.get_row_at_index(5) is settings._app_update.row
                 assert not settings._app_update.button.get_sensitive()
-                assert category_list.get_row_at_index(5) is None
+                assert category_list.get_row_at_index(6) is None
                 agent = settings.settings_categories['Agent Model']
                 assert agent.get_subtitle() == 'Default model and optional Deep Review assignments'
                 combos = [w for w in walk(agent) if isinstance(w, ui.Adw.ComboRow)]

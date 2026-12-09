@@ -1084,6 +1084,13 @@ class SettingsWindow(Adw.ApplicationWindow):
             category.set_expanded(False)
             categories_group.add(category)
             self.settings_categories[title] = category
+        skills_row = Adw.ActionRow(title="Research Skills")
+        folder_button = Gtk.Button(valign=Gtk.Align.CENTER)
+        folder_button.set_child(Gtk.Label(label="Open Folder"))
+        folder_button.update_property([Gtk.AccessibleProperty.LABEL], ["Open Research Skills Folder"])
+        folder_button.connect("clicked", self._on_open_research_skills)
+        skills_row.add_suffix(folder_button)
+        categories_group.add(skills_row)
         self._app_update = add_update_row(self, categories_group.add, lambda: self.parent_window, self._update_blocked)
         general = self.settings_categories["General"]
         display = self.settings_categories["Display"]
@@ -1299,6 +1306,23 @@ class SettingsWindow(Adw.ApplicationWindow):
                 self._search_color_value(self.search_match_color_control, DEFAULT_SEARCH_MATCH_COLOR),
                 self._search_color_value(self.linked_text_color_control, DEFAULT_LINKED_TEXT_COLOR),
                 self._profile_draft())
+
+    def _on_open_research_skills(self, _button: Gtk.Button) -> None:
+        folder = PROJECT_DIR / ".pi" / "skills"
+        if not folder.is_dir():
+            self.status_label.set_text(f"Research Skills folder not found: {folder}")
+            return
+
+        def finished(_source, result):
+            try:
+                Gio.AppInfo.launch_default_for_uri_finish(result)
+            except GLib.Error as exc:
+                self.status_label.set_text(f"Unable to open Research Skills: {exc.message}")
+
+        try:
+            Gio.AppInfo.launch_default_for_uri_async(folder.as_uri(), None, None, finished)
+        except GLib.Error as exc:
+            self.status_label.set_text(f"Unable to open Research Skills: {exc.message}")
 
     def _update_blocked(self):
         if settings_draft(self) or self._open_update_choosers:
