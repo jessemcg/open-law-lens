@@ -196,6 +196,16 @@ class WorkflowSkillTests(unittest.TestCase):
                        'Omit any treatment characterization', 'one identity form, not two attempts'):
             self.assertIn(phrase, treatment)
 
+    def test_optional_contrast_is_specific_to_law_questions(self):
+        contrast = 'a contrasting outcome, factual boundary, or qualification'
+        for _, workflow, _, _ in WORKFLOWS:
+            with self.subTest(workflow=workflow):
+                text = ' '.join(assembled(workflow).split())
+                self.assertEqual(contrast in text, workflow == 'law')
+                if workflow == 'law':
+                    self.assertIn('even if the first case already establishes the rule', text)
+                    self.assertIn('There is no two-case minimum.', text)
+
     def test_statute_failure_guidance_preserves_normal_parallelism(self):
         skill = PROJECT / '.pi/skills/legal-researcher/SKILL.md'
         text = ' '.join(skill.read_text().split())
