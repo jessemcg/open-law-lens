@@ -13,7 +13,7 @@ from open_law_lens.authority_resolver import (
     first_authority_candidate,
 )
 from open_law_lens.authority_passages import build_authority_passages
-from open_law_lens.library import CaseLibrary
+from open_law_lens.library import CaseLibrary, opinion_display_text
 
 
 class AuthorityResolverTests(unittest.TestCase):
@@ -304,6 +304,32 @@ class DurableReconciliationTests(unittest.TestCase):
         self.assertFalse(result.official_pagination)
         self.assertIn("No official reporter citation.", result.warnings)
         self.assertNotIn("Scholar", str(result.to_json()))
+
+    def test_cold_and_durable_case_extraction_keep_html_footnote_boundaries(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            client = self._client(temp_dir)
+            cluster = {**_durable_cluster_dict(), 'id': '7856391'}
+            client.fetch_url.return_value = cluster
+            opinion = {'id': 'synthetic-html-opinion', 'cluster_id': '7856391', 'html_with_citations': '''
+                <p><page-number label="166">*166</page-number> First page of the opinion.</p>
+                <p><page-number label="167">*167</page-number> The holding is stated here.</p>
+                <footnote><p><page-number label="166">*166</page-number> The note is here.</p></footnote>
+            '''}
+            client.fetch_cluster_opinions.return_value = [opinion]
+            client.reader_opinions.side_effect = lambda opinions: opinions
+            client.opinion_display.side_effect = opinion_display_text
+            cold = extract_case_by_cluster_id('7856391', refresh=True, client=client)
+            client.library.upsert_opinion(opinion, cluster=cluster)
+            warm = extract_case('82 Cal.App.5th 166', client=client)
+            self.assertEqual(warm.source, 'Library')
+            self.assertEqual(warm.text, cold.text)
+            for result in (cold, warm):
+                self.assertTrue(result.official_pagination)
+                payload = build_authority_passages(result, ['holding is stated', 'note is here'])
+                self.assertEqual(payload['pinpoint_status'], 'available')
+                self.assertEqual([m['start_page'] for p in payload['passages'] for m in p['matches']],
+                                 ['167', '166'])
+            client.fetch_cluster_opinions.assert_called_once()
 
     def test_durable_result_passes_through_find_formatting(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:

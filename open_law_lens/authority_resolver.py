@@ -30,7 +30,7 @@ from .client import (
 from .config import concordance_file_path
 from .citation_model import OFFICIAL_CITATION_RE, bare_official_citation, official_citation_from_cluster
 from .external_import import imported_case_name_from_text
-from .library import DurableCaseMatch
+from .library import DurableCaseMatch, FootnoteSpan, join_opinion_displays
 from .quality import official_pagination_quality
 from .rules import parse_rule_citation
 from .statutes import parse_statute_citation
@@ -78,6 +78,7 @@ class AuthorityResult:
     recovery_target: CaseRecoveryTarget | None = field(default=None, repr=False)
     recovery_skip: str = field(default="", repr=False)
     official_recovery: dict[str, Any] | None = None
+    footnote_spans: tuple[FootnoteSpan, ...] = field(default=(), repr=False)
 
     def to_json(self) -> dict[str, Any]:
         value: dict[str, Any] = {
@@ -443,6 +444,7 @@ def _result_from_durable_match(
         error="" if match.text else "Durable case has no opinion text.",
         official_pagination=True,
         pagination_marker_count=match.marker_count,
+        footnote_spans=match.footnote_spans,
     )
 
 
@@ -488,7 +490,7 @@ def _extract_case_from_cluster(
     elif not upstream_error and client.last_opinion_source:
         source = client.last_opinion_source
     displays = [client.opinion_display(opinion) for opinion in opinions]
-    text = "\n\n".join(display.text for display in displays if display.text).strip()
+    text, footnote_spans = join_opinion_displays(displays)
     quality = official_pagination_quality(cluster, displays)
     if not text:
         warnings = [*warnings, "No opinion text found for first matching cluster."]
@@ -503,6 +505,7 @@ def _extract_case_from_cluster(
             text=text, warnings=warnings,
             error="" if text else "No opinion text found for first matching cluster.",
             official_pagination=True, pagination_marker_count=quality.marker_count,
+            footnote_spans=footnote_spans,
         )
 
     warnings = [*warnings, quality.reason or "Case lacks official reporter pagination."]

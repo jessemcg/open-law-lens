@@ -6,11 +6,11 @@ import os
 import re
 import sqlite3
 from contextlib import contextmanager
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from html.parser import HTMLParser
 from pathlib import Path
-from typing import Any, Iterator
+from typing import Any, Callable, Iterator
 
 from .argument_analysis import AnalysisProvenance, PrepProvenance
 from .cache import JsonCache, cluster_id_from_cluster, normalize_citation, resource_id_from_url
@@ -185,6 +185,7 @@ class DurableCaseMatch:
     text: str
     marker_count: int
     source_url: str
+    footnote_spans: tuple[FootnoteSpan, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -197,11 +198,39 @@ class PageMarker:
 
 
 @dataclass(frozen=True)
+class FootnoteSpan:
+    start_offset: int
+    end_offset: int
+    individual: bool
+
+
+@dataclass(frozen=True)
 class DisplayText:
     text: str
     source_field: str
     page_markers: list[PageMarker]
     style_spans: list[DisplayStyleSpan] = field(default_factory=list)
+    footnote_spans: tuple[FootnoteSpan, ...] = ()
+
+
+def join_opinion_displays(displays: list[DisplayText]) -> tuple[str, tuple[FootnoteSpan, ...]]:
+    """Join existing display text unchanged and carry exact footnote offsets."""
+    texts: list[str] = []
+    spans: list[FootnoteSpan] = []
+    offset = 0
+    for display in displays:
+        if not display.text:
+            continue
+        spans.extend(replace(span, start_offset=offset + span.start_offset,
+                             end_offset=offset + span.end_offset) for span in display.footnote_spans)
+        texts.append(display.text)
+        offset += len(display.text) + 2  # separator between opinions
+    combined = "\n\n".join(texts)
+    leading = len(combined) - len(combined.lstrip())
+    text = combined.strip()
+    return text, tuple(replace(span, start_offset=max(0, span.start_offset - leading),
+                               end_offset=min(len(text), span.end_offset - leading))
+                       for span in spans if span.start_offset < leading + len(text) and span.end_offset > leading)
 
 
 @dataclass(frozen=True)
@@ -306,6 +335,8 @@ class _DisplayTextExtractor(HTMLParser):
         self.page_markers: list[PageMarker] = []
         self.style_spans: list[DisplayStyleSpan] = []
         self._semantic_headings: list[tuple[str, int | None]] = []
+        self._note_tags: list[tuple[str, int | None, bool]] = []
+        self.footnote_spans: list[FootnoteSpan] = []
         self._page_label: str | None = None
         self._page_text_parts: list[str] = []
         self._pending_space = False
@@ -313,6 +344,11 @@ class _DisplayTextExtractor(HTMLParser):
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         attr_map = dict(attrs)
+        if tag in {"div", "footnote"}:
+            classes = (attr_map.get("class") or "").split()
+            individual = tag == "footnote" or "footnote" in classes
+            start = len("".join(self.parts)) if individual or "footnotes" in classes else None
+            self._note_tags.append((tag, start, individual))
         if tag == "page-number" or self._is_star_pagination(tag, attr_map):
             self._start_page_marker(attr_map)
             return
@@ -325,6 +361,11 @@ class _DisplayTextExtractor(HTMLParser):
             self._semantic_headings.append((tag, None))
 
     def handle_endtag(self, tag: str) -> None:
+        if tag in {"div", "footnote"}:
+            for index in range(len(self._note_tags) - 1, -1, -1):
+                if self._note_tags[index][0] == tag:
+                    self._finish_note_tags(index, matched=True)
+                    break
         if tag in {"page-number", "span"} and self._page_label is not None:
             self._finish_page_marker()
             return
@@ -342,13 +383,24 @@ class _DisplayTextExtractor(HTMLParser):
     def display_text(self) -> DisplayText:
         while self._semantic_headings:
             self._finish_semantic_heading(self._semantic_headings[-1][0])
+        self._finish_note_tags(0, matched=False)
         text = "".join(self.parts).strip()
         return DisplayText(
             text=text,
             source_field=self.source_field,
             page_markers=self.page_markers,
             style_spans=self.style_spans,
+            footnote_spans=tuple(self.footnote_spans),
         )
+
+    def _finish_note_tags(self, index: int, *, matched: bool) -> None:
+        tags = self._note_tags[index:]
+        del self._note_tags[index:]
+        for relative, (_, start, individual) in enumerate(tags):
+            if start is not None:
+                end = len("".join(self.parts))
+                if start < end:
+                    self.footnote_spans.append(FootnoteSpan(start, end, individual and matched and relative == 0))
 
     def _append_data(self, data: str) -> None:
         if not data:
@@ -581,7 +633,13 @@ def _normalize_raw_star_page_markers(display: DisplayText) -> DisplayText:
             )
             for span in display.style_spans
         ],
+        footnote_spans=_translate_footnote_spans(display, translated_offset),
     )
+
+
+def _translate_footnote_spans(display: DisplayText, translate: Callable[[int], int]) -> tuple[FootnoteSpan, ...]:
+    return tuple(replace(span, start_offset=translate(span.start_offset), end_offset=translate(span.end_offset))
+                 for span in display.footnote_spans)
 
 
 def normalize_display_quote_stacks(display: DisplayText) -> DisplayText:
@@ -648,6 +706,7 @@ def _replace_display_ranges(
             )
             for span in display.style_spans
         ],
+        footnote_spans=_translate_footnote_spans(display, translated_offset),
     )
 
 
@@ -669,6 +728,7 @@ def _normalize_opinion_display(
         source_field=normalized.source_field,
         page_markers=normalized.page_markers,
         style_spans=style_spans,
+        footnote_spans=normalized.footnote_spans,
     )
 
 
@@ -1639,7 +1699,7 @@ class CaseLibrary:
         quality = official_pagination_quality(cluster, displays)
         if not quality.eligible:
             return None
-        text = "\n\n".join(display.text for display in displays if display.text).strip()
+        text, footnote_spans = join_opinion_displays(displays)
         return DurableCaseMatch(
             cluster_id=cluster_id,
             title=_cluster_title(cluster),
@@ -1652,6 +1712,7 @@ class CaseLibrary:
             # imported Scholar provenance survives when an imported opinion is
             # attached to a CourtListener cluster without its own source_url.
             source_url=opinion_source_url or str(cluster.get("source_url") or "").strip(),
+            footnote_spans=footnote_spans,
         )
 
     def _reconcile_by_official_citation(self, citation: str) -> DurableCaseMatch | None:

@@ -9,6 +9,7 @@ from open_law_lens.authority_passages import (
     build_authority_passages,
 )
 from open_law_lens.authority_resolver import AuthorityResult
+from open_law_lens.library import DisplayText, join_opinion_displays, opinion_display_text
 
 
 def _result(text: str, **overrides) -> AuthorityResult:
@@ -77,6 +78,56 @@ class AuthorityPassagesTests(unittest.TestCase):
 
         self.assertEqual(len(payload["passages"]), 1)
         self.assertEqual(payload["passages"][0]["page"], "56")
+
+    def test_structured_footnotes_do_not_break_body_or_borrow_pinpoints(self) -> None:
+        display = opinion_display_text({'html_with_citations': '''
+            <p><page-number label="56">*56</page-number> The ruling ( with spacing).</p>
+            <p>*Page 57 Further analysis ends here.</p>
+            <div class="footnotes">
+              <footnote><p>Before anchor <page-number label="56">*56</page-number> verified note.</p></footnote>
+              <div class="footnote"><p>No local marker.</p></div>
+              <div class="footnote"><p><span class="star-pagination" label="57">*57</span> descends
+                <span class="star-pagination" label="56">*56</span> scrambled note.</p></div>
+              <p>Container only.</p>
+              <footnote><p><page-number label="56">*56</page-number> spanning
+                <page-number label="57">*57</page-number> note text.</p></footnote>
+            </div>
+        '''})
+        # A leading separate display shifts every subsequent character offset.
+        text, notes = join_opinion_displays([DisplayText('  Front matter. ', 'plain_text', []), display])
+        expected = {
+            'ruling (with spacing)': ('56', '56'),
+            'Further analysis': ('57', '57'),
+            'Before anchor': ('', ''),
+            'verified note': ('56', '56'),
+            'No local marker': ('', ''),
+            'scrambled note': ('', ''),
+            'Container only': ('', ''),
+            'spanning [*57] note': ('56', '57'),
+            'ends here. Before anchor': ('', ''),
+        }
+        payload = build_authority_passages(_result(text, footnote_spans=notes), list(expected))
+        self.assertEqual(payload['pinpoint_status'], 'available')
+        self.assertNotIn('footnote_spans', payload)
+        self.assertEqual(payload['unmatched_queries'], [])
+        matches = {m['query']: (m['start_page'], m['end_page'])
+                   for passage in payload['passages'] for m in passage['matches']}
+        self.assertEqual(matches, expected)
+        for passage in payload['passages']:
+            self.assertEqual(passage['text'], text[passage['start_offset']:passage['end_offset']])
+
+    def test_scrambled_body_is_ambiguous_even_with_a_structured_footnote(self) -> None:
+        display = opinion_display_text({'html_with_citations': '''
+            <p><page-number label="57">*57</page-number> body first.</p>
+            <p><page-number label="56">*56</page-number> body second.</p>
+            <footnote><p><page-number label="56">*56</page-number> note.</p></footnote>
+        '''})
+        payload = build_authority_passages(_result(display.text, footnote_spans=display.footnote_spans),
+                                           ['body first', 'body second', 'note.'])
+        self.assertEqual(payload['pinpoint_status'], 'ambiguous')
+        self.assertEqual(payload['match_count'], 3)
+        self.assertTrue(all(not (m['start_page'] or m['end_page'])
+                            for p in payload['passages'] for m in p['matches']))
 
     def test_no_matches_is_successful_with_empty_passages(self) -> None:
         result = _result("No such language appears here.")

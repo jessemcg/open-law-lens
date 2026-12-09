@@ -19,6 +19,7 @@ from typing import Any
 
 from .authority_resolver import AuthorityResult
 from .citation_model import official_citation_parts_from_text
+from .library import FootnoteSpan
 from .quality import FIRST_MARKER_TOLERANCE_PAGES, MAX_REASONABLE_CASE_PAGES
 
 # Output bounds. These are deliberate trade-offs: enough verified context to
@@ -129,8 +130,8 @@ def build_authority_passages(
     """
     payload = result.to_json()
     payload.pop("text", None)
-    markers, pinpoint_status = _pinpoint_markers(result)
-    passages, unmatched, accounting = _locate_passages(result.text, list(queries), markers)
+    pages, pinpoint_status = _pinpoint_pages(result)
+    passages, unmatched, accounting = _locate_passages(result.text, list(queries), pages)
     reasons = sorted({reason for row in accounting for reason in row["omission_reasons"]})
     payload["query_accounting"] = accounting
     payload["truncation_reasons"] = reasons
@@ -143,24 +144,72 @@ def build_authority_passages(
     return payload
 
 
-def _pinpoint_markers(result: AuthorityResult) -> tuple[list[tuple[int, str]], str]:
+@dataclass(frozen=True)
+class _PageMap:
+    body: list[tuple[int, str]]
+    notes: dict[FootnoteSpan, list[tuple[int, str]]]
+    boundaries: tuple[FootnoteSpan, ...]
+
+    def pages_for(self, start: int, end: int) -> tuple[str, str]:
+        # A match crossing a structural boundary cannot use either region's
+        # sequence. Never carry a page from the body or another note into a note.
+        if any(start < edge < end for span in self.boundaries
+               for edge in (span.start_offset, span.end_offset)):
+            return "", ""
+        containing = _containing_notes(self.boundaries, start)
+        if containing:
+            owners = [span for span in containing if span.individual]
+            markers = self.notes.get(owners[0], []) if len(owners) == 1 else []
+        else:
+            markers = self.body
+        first = _nearest_page(markers, start)
+        return (first, _nearest_page(markers, end - 1)) if first else ("", "")
+
+
+def _containing_notes(spans: tuple[FootnoteSpan, ...], offset: int) -> list[FootnoteSpan]:
+    return [span for span in spans if span.start_offset <= offset < span.end_offset]
+
+
+def _consecutive_pages(pages: list[int], lower: int, upper: int) -> bool:
+    return (bool(pages) and all(lower <= page <= upper for page in pages)
+            and all(b == a + 1 for a, b in zip(pages, pages[1:])))
+
+
+def _pinpoint_pages(result: AuthorityResult) -> tuple[_PageMap, str]:
+    empty = _PageMap([], {}, ())
     markers = _page_markers(result.text)
     parts = official_citation_parts_from_text(result.citation)
     if not markers or not parts or not result.official_pagination:
-        return [], "unavailable"
+        return empty, "unavailable"
+
+    spans = result.footnote_spans
+    body: list[tuple[int, str]] = []
+    notes: dict[FootnoteSpan, list[tuple[int, str]]] = {}
+    for offset, page in markers:
+        containing = _containing_notes(spans, offset)
+        if not containing:
+            body.append((offset, page))
+        else:
+            owners = [span for span in containing if span.individual]
+            if len(owners) == 1:
+                notes.setdefault(owners[0], []).append((offset, page))
+
     first = int(parts[2])
-    pages = [int(page) for _, page in markers]
-    if (
-        any(not first <= page <= first + MAX_REASONABLE_CASE_PAGES for page in pages)
-        or pages[0] > first + FIRST_MARKER_TOLERANCE_PAGES
-        or any(b != a + 1 for a, b in zip(pages, pages[1:]))
-    ):
-        return [], "ambiguous"
-    return markers, "available"
+    body_pages = [int(page) for _, page in body]
+    if not body_pages:
+        return empty, "unavailable"
+    if (not _consecutive_pages(body_pages, first, first + MAX_REASONABLE_CASE_PAGES)
+            or body_pages[0] > first + FIRST_MARKER_TOLERANCE_PAGES):
+        return empty, "ambiguous"
+    # End-positioned notes may revisit earlier pages, but each note needs its
+    # own coherent anchors within the independently verified body series.
+    verified_notes = {span: group for span, group in notes.items()
+                      if _consecutive_pages([int(page) for _, page in group], body_pages[0], body_pages[-1])}
+    return _PageMap(body, verified_notes, spans), "available"
 
 
 def _locate_passages(
-    text: str, queries: list[str], markers: list[tuple[int, str]]
+    text: str, queries: list[str], pages: _PageMap
 ) -> tuple[list[dict[str, Any]], list[str], list[dict[str, Any]]]:
     """Allocate whole-match windows in query rounds, then report final slices."""
     normalized, starts, ends = _normalize_text(text)
@@ -240,14 +289,14 @@ def _locate_passages(
             if match in advertised or not start <= match.start < match.end <= end:
                 continue
             advertised.add(match)
-            start_page = _nearest_page(markers, match.start)
+            start_page, end_page = pages.pages_for(match.start, match.end)
             matched.append({
                 "query": queries[match.query_index],
                 "query_index": match.query_index,
                 "start_offset": match.start,
                 "end_offset": match.end,
                 "start_page": start_page,
-                "end_page": _nearest_page(markers, match.end - 1),
+                "end_page": end_page,
                 "pinpoint_status": "available" if start_page else "unavailable",
             })
             accounting[match.query_index]["returned_matches"] += 1
@@ -255,7 +304,7 @@ def _locate_passages(
             "text": passage_text,
             "start_offset": start,
             "end_offset": end,
-            "page": _nearest_page(markers, start),
+            "page": pages.pages_for(start, start + 1)[0],
             "matches": matched,
         })
     for row in accounting:
