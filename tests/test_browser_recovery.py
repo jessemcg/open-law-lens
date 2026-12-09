@@ -639,7 +639,7 @@ class _FakeClient:
         return {"ok": True}
 
     def get_app_state(
-        self, *, window_id: int, max_nodes: int, max_depth: int
+        self, *, window_id: int, max_nodes: int | None = None, max_depth: int | None = None
     ) -> dict[str, Any]:
         if self.navigated:
             return {
@@ -705,7 +705,7 @@ class _StaleOpinionContextTitleClient(_FakeClient):
     """Keep app-state title stale after the opinion URL has loaded."""
 
     def get_app_state(
-        self, *, window_id: int, max_nodes: int, max_depth: int
+        self, *, window_id: int, max_nodes: int | None = None, max_depth: int | None = None
     ) -> dict[str, Any]:
         payload = super().get_app_state(
             window_id=window_id, max_nodes=max_nodes, max_depth=max_depth
@@ -723,7 +723,7 @@ class _InitiallyStaleClient(_FakeClient):
         self.observations = 0
 
     def get_app_state(
-        self, *, window_id: int, max_nodes: int, max_depth: int
+        self, *, window_id: int, max_nodes: int | None = None, max_depth: int | None = None
     ) -> dict[str, Any]:
         if not self.navigated:
             self.observations += 1
@@ -2287,7 +2287,7 @@ class FailurePathStateMachineTests(unittest.TestCase):
                 return {"ok": True}
 
             def get_app_state(
-                self, *, window_id: int, max_nodes: int, max_depth: int
+                self, *, window_id: int, max_nodes: int | None = None, max_depth: int | None = None
             ) -> dict[str, Any]:
                 if self.navigated and any(key == "Ctrl+A" for key, _ in self.pressed):
                     # The tab navigates away between selection and copy.

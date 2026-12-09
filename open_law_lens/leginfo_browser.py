@@ -61,7 +61,7 @@ def selected_section(payload: dict[str, Any], citation: StatuteCitation) -> list
     """Require one exact compositor frame, its address bar and selected document.
 
     Never infer navigation from a hyperlink in page content or a background tab.
-    Partial trees can establish front-matter identity, but supply no body text.
+    The shared client requires a complete snapshot before returning any nodes.
     """
     tree = payload.get('accessibility_tree') or []
     title = (payload.get('window_context') or {}).get('title', '')
@@ -139,8 +139,7 @@ def recover_leginfo_text(citation: StatuteCitation, *, timeout: float = BROWSER_
 
     def observe(window_id: int) -> list[dict]:
         remaining()
-        payload = client.get_app_state(window_id=window_id,
-                                       max_nodes=client.max_nodes, max_depth=client.max_depth)
+        payload = client.get_app_state(window_id=window_id)
         context = payload.get('window_context') or {}
         if context.get('window_id') != window_id:
             return []
@@ -232,7 +231,7 @@ def recover_leginfo_text(citation: StatuteCitation, *, timeout: float = BROWSER_
             reason = f'runtime_{source}' if source in {'disabled', 'missing'} else 'runtime_incompatible'
             message = STEPS[reason]
         elif isinstance(exc, ComputerUseInspectionError):
-            message = 'The browser accessibility snapshot could not be inspected completely.'
+            message = str(exc)
         else:
             message = 'The selected browser or clipboard became unavailable.'
         raise LegInfoError('LegInfo default-browser recovery failed: ' + message) from exc

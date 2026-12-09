@@ -108,10 +108,22 @@ class RecoveryTests(unittest.TestCase):
         result=browser.recover_leginfo_text(CITATION)
         self.assertIn('mandatory duty',result)
         self.launch.assert_called_once_with(URL)
+        self.assertTrue(self.client.get_app_state.call_args_list)
+        self.assertTrue(all(c.kwargs == {'window_id': 7} for c in self.client.get_app_state.call_args_list))
         self.assertEqual([c.kwargs for c in self.client.press_key.call_args_list],
                          [{'key':'Ctrl+A','window_id':7},{'key':'Ctrl+C','window_id':7}])
         self.lock.release.assert_called_once();self.client.close.assert_called_once()
         self.clipboard.assert_called_once_with(max_bytes=4*1024*1024)
+
+    def test_incomplete_snapshot_keeps_diagnostic_and_never_copies(self):
+        self.client.get_app_state.side_effect = browser.ComputerUseInspectionError('Try with fewer tabs.')
+        with self.assertRaisesRegex(LegInfoError, 'Try with fewer tabs'):
+            browser.recover_leginfo_text(CITATION)
+        self.client.get_app_state.assert_called_once_with(window_id=7)
+        self.client.activate_window.assert_not_called()
+        self.client.press_key.assert_not_called()
+        self.clipboard.assert_not_called()
+        self.lock.release.assert_called_once()
 
     def test_busy_does_not_launch(self):
         self.lock.acquire.return_value=False

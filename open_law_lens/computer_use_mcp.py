@@ -91,12 +91,12 @@ DEFAULT_CALL_SECONDS = 30.0
 DEFAULT_PAGE_DEADLINE_SECONDS = 120.0
 DEFAULT_JOB_DEADLINE_SECONDS = 300.0
 
-# A single Firefox window can carry several Scholar tabs (each exposing its
-# full page in the AT-SPI tree), so the node budget must cover the selected
-# tab's deepest result links even when stale tabs inflate the tree. The 0.5.0
-# server honors the requested budget; 2000 leaves headroom beyond the ~1100
-# nodes observed with six tabs while staying far under the response cap.
-DEFAULT_MAX_ACCESSIBILITY_NODES = 2000
+# The native runtime scopes to a window, not its selected browser tab. Keep
+# the usual snapshot small; allow one larger read when the native raw count
+# shows the initial node cap was actually reached. Keep the same wire budget.
+INITIAL_ACCESSIBILITY_NODES = 2000
+DEFAULT_MAX_ACCESSIBILITY_NODES = 4000
+SNAPSHOT_DEADLINE_SECONDS = 22.0
 # Firefox's active Scholar page can reach at least depth 18. Even when its
 # link is shallower, a truncated snapshot cannot establish a unique match.
 DEFAULT_MAX_TREE_DEPTH = 32
@@ -274,6 +274,7 @@ class ComputerUseMCPClient:
         self._cancelled_callback = cancelled
         self._read_buffer = bytearray()
         self._snapshot: _ActionSnapshot | None = None
+        self._expanded_window_id: int | None = None
         self.server_version = ""
         self._closed = False
         self._stderr_reader: threading.Thread | None = None
@@ -448,7 +449,7 @@ class ComputerUseMCPClient:
             )
         clean = self._enforce_call_policy(name, arguments)
         if name == "get_app_state":
-            return self._inspect_snapshot(clean, timeout)
+            return self._inspect_snapshot(clean, timeout, adaptive="max_nodes" not in arguments)
         if name == "perform_action":
             snapshot = self._snapshot
             self._snapshot = None
@@ -532,11 +533,11 @@ class ComputerUseMCPClient:
                 return {"_raw": parsed}
         return {}
 
-    def _inspect_snapshot(self, clean: dict, timeout: float | None) -> dict[str, Any]:
+    def _inspect_snapshot(self, clean: dict, timeout: float | None, *, adaptive: bool) -> dict[str, Any]:
         self._snapshot = None
         deadline = time.monotonic() + min(
             self.call_timeout if timeout is None else timeout,
-            self.page_deadline, self._remaining_job_seconds(),
+            SNAPSHOT_DEADLINE_SECONDS, self.page_deadline, self._remaining_job_seconds(),
         )
         invalid = ComputerUseInspectionError("The browser accessibility snapshot could not be inspected completely.")
         remaining_bytes = self.max_response_bytes
@@ -560,6 +561,17 @@ class ComputerUseMCPClient:
 
         try:
             result = request("get_app_state", clean)
+            expanded = False
+            context = result.get("window_context")
+            raw_count = result.get("accessibility_tree_raw_count")
+            if (adaptive and clean["max_nodes"] < self.max_nodes
+                    and result.get("accessibility_tree_truncated") is True
+                    and integer(raw_count) and raw_count == clean["max_nodes"]
+                    and result.get("tree_scoped") is True
+                    and isinstance(context, dict) and context.get("window_id") == clean["window_id"]):
+                clean["max_nodes"] = self.max_nodes
+                result = request("get_app_state", clean)
+                expanded = True
             paging = "get_tree_page" in self._tools
             snapshot = result.get("snapshot_id")
             if (paging or "snapshot_id" in self._tool_properties("perform_action")
@@ -569,11 +581,13 @@ class ComputerUseMCPClient:
             context = result.get("window_context")
             if result.get("accessibility_tree_truncated") is True:
                 raise ComputerUseInspectionError(
-                    f"Linux Computer Use returned an incomplete browser tree (limits: {clean['max_nodes']} nodes, "
-                    f"depth {clean['max_depth']}). Close unrelated tabs in that browser window and retry."
+                    "Linux Computer Use could not finish inspecting the browser window "
+                    f"(up to {clean['max_nodes']} nodes, depth {clean['max_depth']}). "
+                    "Try with fewer tabs in the default browser window."
                 )
             if (result.get("tree_scoped") is False
-                    or (paging and (not isinstance(context, dict) or context.get("window_id") != clean["window_id"]))
+                    or (expanded and result.get("tree_scoped") is not True)
+                    or ((paging or expanded) and (not isinstance(context, dict) or context.get("window_id") != clean["window_id"]))
                     or (isinstance(context, dict) and "window_id" in context and context["window_id"] != clean["window_id"])
                     or result.get("accessibility_tree_truncated", False) is not False):
                 raise invalid
@@ -604,7 +618,8 @@ class ComputerUseMCPClient:
             if spill is None:
                 # v0.7.60 reports failure to spill in the message, without
                 # setting traversal truncation or returning a spill object.
-                if "too large to return inline" in str(result.get("message", "")):
+                if (result.get("accessibility_tree_partial") is True
+                        or "too large to return inline" in str(result.get("message", ""))):
                     raise invalid
                 add(initial, clean["max_nodes"])
             else:
@@ -644,6 +659,8 @@ class ComputerUseMCPClient:
             self._snapshot = _ActionSnapshot(snapshot, clean['window_id'], indices, pid if integer(pid) else None,
                                              {n['index'] for n in nodes if n.get('role') == 'link'
                                               and isinstance(n.get('actions'), list) and n['actions'][:1] == ['jump']})
+            if expanded:
+                self._expanded_window_id = clean["window_id"]
             result["accessibility_tree"] = nodes
             return result
         except ComputerUseMCPError as exc:
@@ -705,7 +722,9 @@ class ComputerUseMCPClient:
                 raise ComputerUsePolicyError(
                     f"get_app_state argument {key!r} is not allowed."
                 )
-        max_nodes = clean.get("max_nodes", self.max_nodes)
+        default_nodes = (self.max_nodes if clean["window_id"] == self._expanded_window_id
+                         else min(self.max_nodes, INITIAL_ACCESSIBILITY_NODES))
+        max_nodes = clean.get("max_nodes", default_nodes)
         max_depth = clean.get("max_depth", self.max_depth)
         if type(max_nodes) is not int or max_nodes <= 0 or max_nodes > self.max_nodes:
             raise ComputerUsePolicyError(

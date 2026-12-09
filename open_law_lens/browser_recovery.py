@@ -1376,9 +1376,11 @@ class ScholarRecoveryJob:
                 saw_address |= bool(observed_url)
                 if scholar_search_url_matches(observed_url, expected_search_url):
                     return window_id, observed_title or title
+            # Complete the current candidate pass, but never poll an unusable
+            # snapshot until the page deadline. The caller can use its baseline.
+            if incomplete:
+                raise RecoveryOutcomeError(incomplete, REASON_INSPECTION_INCOMPLETE)
             time.sleep(0.5)
-        if incomplete:
-            raise RecoveryOutcomeError(incomplete, REASON_INSPECTION_INCOMPLETE)
         detail = ("No candidate browser window appeared after launching Scholar." if not saw_window else
                   "The browser window appeared, but Lens could not read a Scholar address from its address bar." if not saw_address else
                   "The browser showed a Scholar address, but it did not match the requested search URL.")
@@ -1410,11 +1412,7 @@ class ScholarRecoveryJob:
     # -- state 6: observe results ------------------------------------------
 
     def _observe(self, window_id: int) -> tuple[list[Mapping[str, Any]], str, str]:
-        payload = self.client.get_app_state(
-            window_id=window_id,
-            max_nodes=self.client.max_nodes,
-            max_depth=self.client.max_depth,
-        )
+        payload = self.client.get_app_state(window_id=window_id)
         tree = payload.get("accessibility_tree")
         if not isinstance(tree, list):
             tree = []

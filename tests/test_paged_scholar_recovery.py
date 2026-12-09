@@ -55,12 +55,18 @@ SERVER = textwrap.dedent('''\
                 assert args['window_id'] == 7 and args['include_screenshot'] is False
                 snapshot += 1
                 too_shallow = not navigated and any(n.get('depth', 0) > args['max_depth'] for n in body)
-                out = {'snapshot_id':str(snapshot), 'tree_scoped': True, 'accessibility_tree_truncated': mode == 'traversal' or too_shallow,
-                       'window_context': {'window_id':7,'title':title,'pid':92},
+                at_node_cap = (not navigated and mode in {'node_cap', 'node_cap_forever', 'wrong_window_cap'}
+                               and (args['max_nodes'] <= 2000 or mode == 'node_cap_forever'))
+                out = {'snapshot_id':str(snapshot), 'tree_scoped': True,
+                       'accessibility_tree_truncated': mode == 'traversal' or too_shallow or at_node_cap,
+                       'accessibility_tree_raw_count': args['max_nodes'] if at_node_cap else 250,
+                       'window_context': {'window_id':8 if mode == 'wrong_window_cap' else 7,'title':title,'pid':92},
                        'accessibility_tree': data['opinion'] if navigated else body[:cut]}
                 if not navigated:
                     if mode == 'spill_error':
                         out['message'] = 'tree too large to return inline, prototype spill failed'
+                    elif mode == 'partial_without_spill':
+                        out['accessibility_tree_partial'] = True
                     else:
                         out['accessibility_tree_spill'] = {'path': '/never/open/private.json',
                             'node_count': total, 'inline_node_count': cut, 'bytes': 40 if mode == 'wire_limit' else 1800}
@@ -178,6 +184,37 @@ class PagedRecoveryTests(unittest.TestCase):
         self.assertTrue(result.ok, result.reason)
         clipboard.assert_called_once()
 
+    def test_node_cap_expands_once_and_recovers_with_complete_snapshot(self):
+        result, _, clipboard = self.recover('node_cap')
+        self.assertTrue(result.ok, result.reason)
+        calls = self.calls()
+        budgets = [args['max_nodes'] for name, args in calls if name == 'get_app_state']
+        self.assertEqual(budgets[:2], [2000, 4000])
+        self.assertTrue(all(n == 4000 for n in budgets[2:]))
+        self.assertEqual([name for name, _ in calls].count('perform_action'), 1)
+        self.assertEqual(next(args['snapshot_id'] for name, args in calls if name == 'perform_action'), '3')
+        clipboard.assert_called_once()
+
+    def test_incomplete_search_stops_at_one_candidate_pass_without_input(self):
+        for mode, budgets in (('node_cap_forever', [2000, 4000]),
+                              ('traversal', [2000]), ('wrong_window_cap', [2000])):
+            with self.subTest(mode=mode):
+                result, _, clipboard = self.recover(mode)
+                self.assertEqual(result.reason_code, 'inspection_incomplete')
+                self.assertEqual(result.stage, 'search')
+                calls = self.calls()
+                self.assertEqual([args['max_nodes'] for name, args in calls if name == 'get_app_state'], budgets)
+                self.assertFalse({name for name, _ in calls} & {'perform_action', 'press_key', 'activate_window'})
+                clipboard.assert_not_called()
+
+    def test_explicit_snapshot_cap_is_not_widened(self):
+        with self.mcp('node_cap') as mcp:
+            with self.assertRaises(ComputerUseInspectionError):
+                mcp.get_app_state(window_id=7, max_nodes=2000)
+            with self.assertRaises(ComputerUsePolicyError):
+                mcp.perform_action(element_index=6)
+        self.assertEqual([args['max_nodes'] for name, args in self.calls() if name == 'get_app_state'], [2000])
+
     def test_conflicting_match_on_later_page_sends_no_keys_or_semantic_input(self):
         result, client, clipboard = self.recover('ambiguous')
         self.assertFalse(result.ok); self.assertEqual(result.reason_code, REASON_AMBIGUOUS_RESULTS)
@@ -224,7 +261,8 @@ class PagedRecoveryTests(unittest.TestCase):
         return result, client, clipboard
 
     def test_malformed_or_incomplete_paging_is_not_a_snapshot_for_actions(self):
-        for mode in ('stale','no_progress','short','duplicate','wrong_count','wrong_offset','too_deep','traversal','spill_error'):
+        for mode in ('stale','no_progress','short','duplicate','wrong_count','wrong_offset','too_deep',
+                     'traversal','spill_error','partial_without_spill'):
             with self.subTest(mode=mode), self.mcp(mode) as mcp:
                 with self.assertRaises(ComputerUsePolicyError): mcp.call_tool('get_tree_page', {'offset':0})
                 with self.assertRaises(ComputerUseInspectionError): mcp.get_app_state(window_id=7)
