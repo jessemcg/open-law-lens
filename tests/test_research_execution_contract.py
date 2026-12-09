@@ -31,6 +31,22 @@ class ResearchExecutionContractTests(unittest.TestCase):
         self.assertNotIn('Run at most two non-paginated', shared)
         self.assertIn("workflow skill's discovery ceiling", ' '.join(shared.split()))
 
+    def test_proposition_search_stops_at_verified_answers_not_general_doctrine(self):
+        text = ' '.join(assembled('law').split())
+        for phrase in (
+            'For a request to locate authority for a proposition, continue within the workflow limits only if '
+            'a focused lookup could resolve a material gap',
+            'Stop when the inspected sources answer the precise point and another source would only repeat it',
+            'A case reciting the general doctrine does not establish the specific proposition',
+            'For an ordinary single-issue best-argument request, target one initial discovery search '
+            'and up to two distinct gap-driven follow-ups',
+            'No case can be verified: disclose the case-law verification gap and confine the answer '
+            'to the extracted enactment',
+        ):
+            self.assertIn(phrase, text)
+        treatment = ' '.join(assembled('subsequent_treatment').split())
+        self.assertIn('That ceiling supersedes the general discovery allowance above', treatment)
+
     def test_system_has_no_obsolete_browser_permission(self):
         text = ' '.join((PROJECT / '.pi/SYSTEM.md').read_text().split())
         self.assertIn('No desktop-control tools or browser-recovery bridge', text)

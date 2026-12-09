@@ -201,13 +201,22 @@ practical consequences.
 
 6. Each additional search must resolve a named missing proposition,
    contrary-authority issue, or identity problem, not merely find more cases
-   about the topic. For an ordinary single-issue argument question, target one
-   initial discovery search and up to two distinct gap-driven follow-ups. This
-   is not a quota or a waiver of verification; complex questions may need more.
-   Inspect adverse material already retrieved before expanding research.
+   about the topic. Inspect adverse material already retrieved before expanding
+   research. Do not expand into secondary cases merely because a leading opinion
+   cites them.
+
+   For a request to locate authority for a proposition, continue within the
+   workflow limits only if a focused lookup could resolve a material gap in
+   the proposition, its application, or a consequential qualification or
+   conflict. Stop when the inspected sources answer the precise point and
+   another source would only repeat it. A case reciting the general doctrine
+   does not establish the specific proposition.
+
+   For an ordinary single-issue best-argument request, target one initial
+   discovery search and up to two distinct gap-driven follow-ups. This is not
+   a quota or a waiver of verification; complex questions may need more.
    Stop when the proposed argument, its necessary premises, and its strongest
    material objection are supported or explicitly identified as unresolved.
-   Do not expand into secondary cases merely because a leading opinion cites them.
 
 7. Verify each proposition, quotation, publication status, and pinpoint against
    the actual relied-on extracted passage before using it; a successful

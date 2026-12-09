@@ -196,6 +196,24 @@ class WorkflowSkillTests(unittest.TestCase):
                        'Omit any treatment characterization', 'one identity form, not two attempts'):
             self.assertIn(phrase, treatment)
 
+    def test_law_answers_authority_requests_as_worded(self):
+        for _, workflow, _, _ in WORKFLOWS:
+            with self.subTest(workflow=workflow):
+                text = ' '.join(assembled(workflow).split())
+                for phrase in (
+                    'test it as worded; do not assume it is true',
+                    'the precise point in the relevant legal and procedural setting',
+                    'Lead with the strongest verified authority that addresses it',
+                    'Give a verified pinpoint when available',
+                    'quote the decisive language when its wording matters',
+                    'supports only a narrower rule, provides an analogy, or cuts the other way, say so',
+                    'did not verify square support, say what you verified and what remains unresolved',
+                    'do not claim no authority exists',
+                    'Do not expand into an unasked overview or argument',
+                    'asks for both an explanation and supporting authority, answer both',
+                ):
+                    self.assertEqual(text.count(phrase), int(workflow == 'law'), phrase)
+
     def test_optional_contrast_is_specific_to_law_questions(self):
         contrast = 'a contrasting outcome, factual boundary, or qualification'
         for _, workflow, _, _ in WORKFLOWS:
