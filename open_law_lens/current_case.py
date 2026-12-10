@@ -8,9 +8,7 @@ from pathlib import Path
 from .paths import standalone
 
 
-CURRENT_CASE_FILE = Path(
-    "/home/jesse/Dropbox/MCGLAW/config_files/scripts/misc/currently_selected_case"
-)
+CURRENT_CASE_FILE = Path.home() / ".local/state/mcglaw/currently_selected_case"
 OPEN_CASES_ROOT = Path("/home/jesse/Dropbox/MCGLAW/OPEN_CASES")
 CLOSED_CASES_ROOT = Path("/home/jesse/Dropbox/MCGLAW/CLOSED_CASES")
 CASE_NUMBER_RE = re.compile(r"[BDGE]\d{6}")
@@ -68,7 +66,7 @@ def read_current_case(case_file: Path | None = None) -> str:
             raise CurrentCaseError("Current Case is not configured. Choose a fact pattern in Settings, or configure a selected-case file and case roots.")
         case_file = Path(override).expanduser() if override else CURRENT_CASE_FILE
     if not case_file.is_file():
-        raise CurrentCaseError(f"Current case file not found: {case_file}")
+        raise CurrentCaseError(f"Current case file not found: {case_file}. Select a case on this computer first.")
     return clean_case_name(case_file.read_text(encoding="utf-8"))
 
 
