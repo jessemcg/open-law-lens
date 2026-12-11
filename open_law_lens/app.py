@@ -3428,9 +3428,12 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
         self.reader_clipboard_button = self._build_reader_clipboard_button()
         self.reader_header_action_box.append(self.reader_clipboard_button)
 
-        self.reader_subsequent_treatment_button = Gtk.Button(icon_name="go-next-symbolic")
+        self.reader_subsequent_treatment_button = Gtk.Button(icon_name="citation-tree-symbolic")
         self.reader_subsequent_treatment_button.add_css_class("reader-masthead-action-button")
         self.reader_subsequent_treatment_button.set_tooltip_text("Analyze subsequent treatment")
+        self.reader_subsequent_treatment_button.update_property(
+            [Gtk.AccessibleProperty.LABEL], ["Analyze subsequent treatment"]
+        )
         self.reader_subsequent_treatment_button.set_valign(Gtk.Align.CENTER)
         self.reader_subsequent_treatment_button.set_visible(False)
         self.reader_subsequent_treatment_button.connect(
