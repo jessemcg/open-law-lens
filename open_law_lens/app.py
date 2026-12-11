@@ -40,7 +40,6 @@ from .agent import (
     QuoteTarget,
     PiSessionSnapshot,
     PiSessionSnapshotCache,
-    export_selected_authorities,
     extract_quoted_phrases,
     find_latest_pi_session_log_for_cwd,
     quote_match_spans,
@@ -51,7 +50,7 @@ from .authority_resolver import (
     CaseIdentity, case_identity_agrees, find_durable_case_by_citation,
     first_authority_candidate, is_known_unpublished, parse_case_identity,
 )
-from .cache import cluster_id_from_cluster
+from .cache import cluster_id_from_cluster, resource_id_from_url
 from .cli_commands import CLI_COMMANDS
 from .client import (
     CALIFORNIA_CASE_COURT_IDS,
@@ -117,6 +116,8 @@ from .config import (
     save_config,
 )
 from . import agent_prompts, argument_analysis, task_prerequisites
+from .authority_qa import AuthorityIdentity, AuthorityQA, AuthorityQuoteAnchor, AuthoritySource, authority_source
+from .source_artifacts import export_source_artifacts
 from .current_case import (
     CurrentCaseDocument,
     CurrentCaseError,
@@ -263,20 +264,21 @@ AGENT_HEIGHT_DIVISOR = 4
 AGENT_SUBVIEW_ANSWER = "answer"
 AGENT_SUBVIEW_SESSION = "session"
 AGENT_MODE_GENERAL = "general"
-AGENT_MODE_CASE = "case"
+AGENT_MODE_AUTHORITY = "authority"
+AUTHORITY_REQUIRED = "Open a case, statute, or court rule to ask about it."
 AGENT_MODE_BRIEF = "brief"
 AGENT_MODE_APPEAL = "appeal"
 QUERY_MODE_BRIEF_SEARCH = "brief_search"
 AGENT_MODE_ICONS = {
     AGENT_MODE_GENERAL: "license-symbolic",
-    AGENT_MODE_CASE: "file-cabinet-symbolic",
+    AGENT_MODE_AUTHORITY: "file-cabinet-symbolic",
     AGENT_MODE_BRIEF: "library-symbolic",
     QUERY_MODE_BRIEF_SEARCH: "system-search-symbolic",
     AGENT_MODE_APPEAL: "cafe-symbolic",
 }
 QUERY_MODE_LABELS = {
     AGENT_MODE_GENERAL: "Law",
-    AGENT_MODE_CASE: "Research Cache",
+    AGENT_MODE_AUTHORITY: "This Authority",
     AGENT_MODE_BRIEF: "Prior Briefs",
     QUERY_MODE_BRIEF_SEARCH: "Search Briefs",
     AGENT_MODE_APPEAL: "Case Question",
@@ -287,9 +289,9 @@ QUERY_MODE_PRESENTATION = {
         "description": "Research California law; includes the checked Current Case.",
         "submit": "Ask",
     },
-    AGENT_MODE_CASE: {
-        "placeholder": "Ask about marked Research Cache authorities",
-        "description": "Uses marked cache items and the checked Current Case.",
+    AGENT_MODE_AUTHORITY: {
+        "placeholder": "Ask about the displayed authority",
+        "description": "Uses only the case, statute, or court rule displayed in the reader.",
         "submit": "Ask",
     },
     AGENT_MODE_BRIEF: {
@@ -312,7 +314,7 @@ PI_MODEL_DROPDOWN_WIDTH_CHARS = 64
 PI_MODEL_DROPDOWN_MAX_WIDTH_CHARS = 80
 AGENT_PROFILE_BY_MODE = {
     AGENT_MODE_GENERAL: AGENT_PROFILE_LAW,
-    AGENT_MODE_CASE: AGENT_PROFILE_RESEARCH_CACHE,
+    AGENT_MODE_AUTHORITY: AGENT_PROFILE_RESEARCH_CACHE,
     AGENT_MODE_BRIEF: AGENT_PROFILE_PRIOR_BRIEFS,
     AGENT_MODE_APPEAL: AGENT_PROFILE_ASSESS_ARGUMENT,
 }
@@ -402,6 +404,15 @@ PI_SELECTION_ENV_KEYS = (
 )
 
 
+def _authority_launch_resources_ready() -> bool:
+    resources = (PROJECT_DIR / '.pi/SYSTEM.md', PROJECT_DIR / '.pi/skills/this-authority/SKILL.md')
+    try:
+        return (all(path.is_file() and os.access(path, os.R_OK) and path.stat().st_size for path in resources)
+                and os.access(execution_env()['OPEN_LAW_LENS_CLI_BIN'], os.X_OK))
+    except OSError:
+        return False
+
+
 def build_agent_launch_env(
     client: CourtListenerClient,
     prompt_path: Path,
@@ -436,6 +447,16 @@ def build_agent_launch_env(
         env["OPEN_LAW_LENS_PI_THINKING"] = profile.thinking
     library = getattr(client, "library", None)
     library_path = getattr(library, "path", None)
+    if mode == AGENT_MODE_AUTHORITY:
+        env.update({
+            "OPEN_LAW_LENS_LIBRARY_DB": str(workspace / "local-library.sqlite3"),
+            "OPEN_LAW_LENS_PRIOR_BRIEFS_DB": str(workspace / "local-briefs.sqlite3"),
+            "OPEN_LAW_LENS_PRIOR_BRIEFS_DIR": str(workspace / "local-briefs"),
+            "OPEN_LAW_LENS_CONFIG": str(workspace / "local-config.json"),
+            "OPEN_LAW_LENS_CASE_ROOTS": str(workspace / "local-cases"),
+            "OPEN_LAW_LENS_CURRENT_CASE_FILE": str(workspace / "local-current-case"),
+        })
+        return env
     if library_path is not None:
         env["OPEN_LAW_LENS_LIBRARY_DB"] = str(Path(library_path).absolute())
     prior_brief_snapshot = workspace / "prior_briefs.sqlite3"
@@ -605,9 +626,12 @@ def saved_answer_reader_masthead(
     workflow = (argument_analysis.AnalysisProvenance.from_payload(answer.get("argument_analysis"))
                 or argument_analysis.PrepProvenance.from_payload(answer.get("brief_prep")))
     subtitle = answer.get("subtitle") or answer_entry.get("subtitle") or ""
+    label = workflow.label if workflow else {
+        'case': 'Research Cache answer', AGENT_MODE_AUTHORITY: 'This Authority answer',
+    }.get(str(answer.get('mode') or ''), '')
     return reader_masthead(
         answer.get("title") or answer_entry.get("title") or "Saved agent answer",
-        " · ".join(filter(None, (workflow.label, subtitle))) if workflow else subtitle,
+        " · ".join(filter(None, (label, subtitle))),
     )
 
 
@@ -639,6 +663,30 @@ class CaseReaderPayload:
     pagination_mode: str = READER_PAGINATION_NONE
     slip_source_url: str = ""
     slip_case_number: str = ""
+    authority: AuthoritySource | None = None
+
+
+@dataclass(frozen=True)
+class EnactmentReaderPayload:
+    authority: AuthoritySource
+    data: dict[str, Any]
+
+
+AuthorityReaderPayload = CaseReaderPayload | EnactmentReaderPayload
+
+
+def build_enactment_authority(kind: str, data: dict[str, Any]) -> EnactmentReaderPayload | None:
+    text = data.get('text')
+    if not isinstance(text, str) or not text.strip():
+        return None
+    masthead = statute_reader_masthead(data) if kind == 'statute' else rule_reader_masthead(data)
+    label = f'{masthead.title} {masthead.metadata}'.strip() or str(data.get('citation') or '')
+    source = authority_source(
+        kind, str(data.get(f'{kind}_id') or '').strip(), 'current-official-text', label,
+        str(data.get('citation') or '').strip(),
+        smart_quote_display_text(normalize_malformed_quote_stacks(text)),
+    )
+    return EnactmentReaderPayload(source, dict(data)) if source else None
 
 
 def _prior_brief_style_spans(brief: PriorBrief) -> list[DisplayStyleSpan]:
@@ -760,6 +808,7 @@ def build_case_reader_payload(
     generation: int = 0,
     cache_generation: int = 0,
     opinion_ids: tuple[str, ...] = (),
+    displayed_opinion_ids: tuple[str, ...] = (),
     opinion_source: str = "",
     source_provider: str = "",
     source_url: str = "",
@@ -774,7 +823,8 @@ def build_case_reader_payload(
     style_spans: list[DisplayStyleSpan] = []
     text_length = 0
     opinion_ranges: list[tuple[int, int]] = []
-    for display in displays:
+    rendered_ids: list[str] = []
+    for index, display in enumerate(displays):
         display = normalize_display_parenthesis_spacing(normalize_display_quote_stacks(display))
         if not display.text:
             continue
@@ -785,6 +835,7 @@ def build_case_reader_payload(
         text_parts.append(display.text)
         text_length += len(display.text)
         opinion_ranges.append((base_offset, text_length))
+        rendered_ids.append(displayed_opinion_ids[index] if index < len(displayed_opinion_ids) else '')
         page_markers.extend(
             PageMarker(
                 page_label=marker.page_label,
@@ -808,6 +859,17 @@ def build_case_reader_payload(
     resolved_pagination_mode = pagination_mode or (
         READER_PAGINATION_OFFICIAL if quality.eligible else READER_PAGINATION_NONE
     )
+    provider = displayed_case_source_provider(cluster, explicit=source_provider)
+    citation = (format_published_slip_opinion_citation(cluster, case_number=slip_case_number)
+                if resolved_pagination_mode == READER_PAGINATION_SLIP
+                else format_official_california_citation(cluster))
+    masthead = case_reader_masthead(cluster, citation)
+    authority = authority_source(
+        'case', cluster_id_from_cluster(cluster), f'{provider}:{resolved_pagination_mode}',
+        masthead.title, masthead.metadata or cluster_citation_line(cluster) or slip_case_number, text,
+        sections=tuple(opinion_ranges), opinion_ids=tuple(rendered_ids),
+        markers=tuple((marker.start_offset, marker.end_offset) for marker in page_markers),
+    )
     return CaseReaderPayload(
         generation=generation,
         cache_generation=cache_generation,
@@ -827,10 +889,8 @@ def build_case_reader_payload(
         quality_eligible=quality.eligible,
         quality_reason=quality.reason,
         opinion_source=opinion_source,
-        source_provider=displayed_case_source_provider(
-            cluster,
-            explicit=source_provider,
-        ),
+        source_provider=provider,
+        authority=authority,
         source_url=source_url,
         pagination_mode=resolved_pagination_mode,
         slip_source_url=slip_source_url,
@@ -1843,10 +1903,6 @@ list.research-cache row.case-cache-row:selected button.cache-row-remove-button,
 list.research-cache button.cache-row-remove-button:focus-visible {
   color: alpha(@window_fg_color, 0.65);
 }
-list.research-cache checkbutton.neutral-agent-check check {
-  border-color: alpha(@window_fg_color, 0.68); color: @window_fg_color;
-  box-shadow: inset 0 0 0 1px alpha(@window_fg_color, 0.68);
-}
 """ + "\n".join(
     f"""
 list.research-cache{mode}:not(.cache-high-contrast) row.{group.css_class} {{ border-left-color: {color}; }}
@@ -1900,15 +1956,6 @@ list.research-cache.cache-high-contrast row.case-cache-row:selected:focus-visibl
 }
 list.research-cache.cache-high-contrast row.case-cache-row button.cache-row-remove-button {
   color: inherit;
-}
-list.research-cache.cache-high-contrast checkbutton.neutral-agent-check check {
-  border-color: @window_fg_color; color: @window_fg_color;
-  box-shadow: inset 0 0 0 1px @window_fg_color;
-}
-list.research-cache.cache-high-contrast row:selected checkbutton.neutral-agent-check check {
-  background-color: mix(@theme_selected_bg_color, black, 0.10);
-  border-color: @theme_selected_fg_color; color: @theme_selected_fg_color;
-  box-shadow: inset 0 0 0 1px @theme_selected_fg_color;
 }
 """
 
@@ -2069,12 +2116,18 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
         self._brief_search_warning = ""
         self._case_search_origin: dict[str, Any] | None = None
         self._last_case_payload: CaseReaderPayload | None = None
-        self._imported_case_display: tuple[DisplayText, str, str] | None = None
+        self._reader_authority_view: AuthorityReaderPayload | None = None
+        self._reader_authority_jump: tuple[int, AuthorityIdentity, AuthorityQuoteAnchor] | None = None
+        self._reader_saved_authority_links: dict[Gtk.TextTag, AuthorityQuoteAnchor] = {}
+        self._reader_saved_authority_origin: AuthorityReaderPayload | None = None
+        self._reader_find_verified_quote = False
+        self._agent_authority_view: AuthorityReaderPayload | None = None
+        self._agent_authority_qa: AuthorityQA | None = None
         self._brief_search_generation = 0
         self._rendering_brief_search_hit = False
         self._case_agent_text_sources: list[CaseTextSource] = []
         self._agent_link_tags: list[Gtk.TextTag] = []
-        self._agent_link_lookup: dict[Gtk.TextTag, QuoteTarget] = {}
+        self._agent_link_lookup: dict[Gtk.TextTag, QuoteTarget | AuthorityQuoteAnchor] = {}
         self._agent_citation_link_lookup: dict[Gtk.TextTag, CitedCaseLink] = {}
         self._agent_statute_link_lookup: dict[Gtk.TextTag, StatuteLink] = {}
         self._agent_rule_link_lookup: dict[Gtk.TextTag, RuleLink] = {}
@@ -2636,7 +2689,7 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
         strip.add_css_class("composer-scope-group")
         strip.set_halign(Gtk.Align.START)
         for mode in (
-            AGENT_MODE_GENERAL, AGENT_MODE_CASE, AGENT_MODE_BRIEF,
+            AGENT_MODE_GENERAL, AGENT_MODE_AUTHORITY, AGENT_MODE_BRIEF,
             QUERY_MODE_BRIEF_SEARCH,
         ):
             strip.append(self._build_agent_mode_button(mode))
@@ -2747,7 +2800,7 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
         check.add_css_class("neutral-agent-check")
         check.set_valign(Gtk.Align.START)
         check.set_tooltip_text(
-            "Include this SOCF in Law and Cache agent questions; appeal assessments always include their fact pattern"
+            "Include this Statement of Case and Facts in Law and Prior Briefs questions. Case Question uses its own fact pattern."
         )
         check.connect("toggled", self._on_current_case_context_toggled)
         row_box.append(check)
@@ -3242,12 +3295,14 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
             self._start_rule_lookup(suggestion.lookup_text)
             return
         if suggestion.cluster_id:
+            self._case_load_generation += 1
+            generation = self._case_load_generation
             self._set_status(f"Opening {suggestion.lookup_text} from Library...")
             self._set_reader_busy(True, "Opening from Library...")
             cache_generation = self._research_cache_generation
             thread = self._update_thread(
                 target=self._library_case_suggestion_worker,
-                args=(suggestion, cache_generation),
+                args=(suggestion, cache_generation, generation),
                 daemon=True,
             )
             thread.start()
@@ -3258,20 +3313,25 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
         self,
         suggestion: CaseSuggestion,
         cache_generation: int,
+        generation: int,
     ) -> None:
+        def finish(cluster: dict[str, Any] | None, error: str = '') -> bool:
+            if generation != self._case_load_generation or cache_generation != self._research_cache_generation:
+                return False
+            if error:
+                return self._apply_error(error)
+            if cluster is None:
+                return self._start_lookup_from_idle(suggestion.lookup_text)
+            return self._finish_library_case_suggestion_open(
+                LibrarySuggestionOpenResult(suggestion.lookup_text, cluster, cache_generation),
+            )
+
         try:
             cluster = self.client.library.read_cluster(suggestion.cluster_id)
-            if cluster is None:
-                GLib.idle_add(self._start_lookup_from_idle, suggestion.lookup_text)
-                return
-            result = LibrarySuggestionOpenResult(
-                lookup_text=suggestion.lookup_text,
-                cluster=cluster,
-                cache_generation=cache_generation,
-            )
-            GLib.idle_add(self._finish_library_case_suggestion_open, result)
         except Exception as exc:
-            GLib.idle_add(self._apply_error, f"Unable to open {suggestion.lookup_text}: {exc}")
+            GLib.idle_add(finish, None, f"Unable to open {suggestion.lookup_text}: {exc}")
+        else:
+            GLib.idle_add(finish, cluster)
 
     def _start_lookup_from_idle(self, lookup_text: str) -> bool:
         self._start_lookup(lookup_text)
@@ -3611,7 +3671,13 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
         self._reader_find_count_label = count
         return bar
 
+    def _publish_reader_authority(self, view: AuthorityReaderPayload | None) -> None:
+        source = view.authority if view is not None else None
+        self._reader_authority_view = view if source is not None and source.text == self._reader_text else None
+
     def _set_reader_busy(self, busy: bool, text: str = "Loading...") -> None:
+        if busy:
+            OpenLawLensWindow._publish_reader_authority(self, None)
         if self._reader_busy_box is None or self._reader_busy_spinner is None:
             return
         if self._reader_busy_label is not None:
@@ -3876,8 +3942,8 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
             "Ask from CourtListener legal authority"
             if mode == AGENT_MODE_GENERAL
             else (
-                "Ask from marked Research Cache authorities"
-                if mode == AGENT_MODE_CASE
+                "Ask about the displayed case, statute, or court rule"
+                if mode == AGENT_MODE_AUTHORITY
                 else (
                     "Ask across the indexed prior brief archive"
                     if mode == AGENT_MODE_BRIEF
@@ -4004,7 +4070,7 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
             self._set_composer_idle()
             self._show_toast(text)
             return
-        if any(word in lower for word in ("agent", "prior brief", "marked authorities")):
+        if any(word in lower for word in ("agent", "prior brief", "this authority")):
             if lower.startswith(("unable", "enter", "mark ", "no ", "selected ")) or " failed " in lower:
                 self._set_composer_error(text)
             elif lower.startswith(("preparing", "updating", "auto-searching", "started")):
@@ -4373,7 +4439,7 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
         finally:
             self._current_case_context_toggle_guard = False
         state = "included in" if selected else "excluded from"
-        self._set_status(f"Current-case SOCF will be {state} Law and Cache questions.")
+        self._set_status(f"Current-case SOCF will be {state} Law and Prior Briefs questions.")
 
     def _on_current_case_context_activated(
         self,
@@ -4630,6 +4696,7 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
             generation != self._case_load_generation
             or key != self._reader_position_key
             or self._pending_quote_target is not None
+            or generation == getattr(self, '_authority_quote_position_generation', None)
             or not self._reader_text
         ):
             return False
@@ -4649,6 +4716,7 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
         excluded_case_citations: tuple[str, ...] = (),
     ) -> bool:
         self._case_load_generation = getattr(self, '_case_load_generation', 0) + 1
+        OpenLawLensWindow._publish_reader_authority(self, None)
         context = replace(citation_context or CitationContext(california=True),
                           declaration_source=text)
         if (
@@ -4806,6 +4874,7 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
     def _start_reader_payload_render(self, payload: CaseReaderPayload) -> bool:
         if not self._case_load_is_current(payload.generation, payload.cluster_id):
             return False
+        OpenLawLensWindow._publish_reader_authority(self, None)
         if payload.cache_generation == self._research_cache_generation and payload.opinion_ids:
             self.client.cache.update_case_opinions(
                 payload.cluster,
@@ -4937,6 +5006,7 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
                 schedule_restore()
         self._last_case_payload = payload
         self._set_reader_busy(False)
+        OpenLawLensWindow._publish_reader_authority(self, payload)
         self._finish_case_quality_status(
             payload.cluster_id,
             payload.quality_eligible,
@@ -4946,6 +5016,10 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
             payload.cache_generation,
             cluster=payload.cluster,
         )
+        jump = getattr(self, '_reader_authority_jump', None)
+        if jump is not None and jump[0] == payload.generation:
+            self._reader_authority_jump = None
+            self._show_authority_quote(jump[1], jump[2])
         return False
 
     def _set_reader_header(
@@ -4955,6 +5029,7 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
         cluster: dict[str, Any] | None = None,
         subtitle: str = "",
     ) -> None:
+        OpenLawLensWindow._publish_reader_authority(self, None)
         masthead = reader_masthead(text, subtitle)
         header = masthead.title
         if getattr(self, '_case_search_origin', None) and not self._rendering_brief_search_hit:
@@ -4963,7 +5038,6 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
             self.case_briefs_button.set_visible(bool(cluster))
         if not getattr(self, '_rendering_brief_search_hit', False):
             self._last_case_payload = None
-            self._imported_case_display = None
         self._reader_header_citation = citation
         self._reader_display_cluster = cluster
         source_label = getattr(self, "reader_source_label", None)
@@ -5514,6 +5588,8 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
         self._reader_rule_link_lookup.clear()
         self._reader_prior_brief_link_tags.clear()
         self._reader_prior_brief_link_lookup.clear()
+        getattr(self, '_reader_saved_authority_links', {}).clear()
+        self._reader_saved_authority_origin = None
 
     def _apply_reader_prior_brief_links(
         self,
@@ -5695,7 +5771,7 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
         self,
         x: float,
         y: float,
-    ) -> CitedCaseLink | StatuteLink | RuleLink | QuoteTarget | None:
+    ) -> CitedCaseLink | StatuteLink | RuleLink | QuoteTarget | AuthorityQuoteAnchor | None:
         bx, by = self.reader_view.window_to_buffer_coords(Gtk.TextWindowType.WIDGET, int(x), int(y))
         iter_result = self.reader_view.get_iter_at_location(int(bx), int(by))
         if isinstance(iter_result, tuple):
@@ -5706,7 +5782,11 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
             iter_ = iter_result
         if iter_ is None:
             return None
-        for tag in iter_.get_tags():
+        tags = iter_.get_tags()
+        for tag in tags:
+            if (anchor := getattr(self, '_reader_saved_authority_links', {}).get(tag)) is not None:
+                return anchor
+        for tag in tags:
             link = self._reader_citation_link_lookup.get(tag)
             if link is not None:
                 return link
@@ -5774,6 +5854,9 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
         if isinstance(link, RuleLink):
             self._open_rule_link(link)
             return
+        if isinstance(link, AuthorityQuoteAnchor):
+            self._open_saved_authority_quote(link)
+            return
         if isinstance(link, QuoteTarget):
             self._open_quote_target(link)
             return
@@ -5805,7 +5888,7 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
 
     def _find_case_in_briefs(self, _button: Gtk.Button) -> None:
         cluster = self._reader_display_cluster
-        if not cluster or (self._last_case_payload is None and self._imported_case_display is None):
+        if not cluster or self._last_case_payload is None:
             self._show_toast("Wait for the case to finish loading.")
             return
         self._clear_brief_search_session()
@@ -5822,13 +5905,10 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
         if cluster is None:
             return
         payload = self._last_case_payload
-        imported = self._imported_case_display
         self._clear_brief_search_session()
         generation = self._begin_case_load(cluster)
         if payload is not None:
-            self._start_reader_payload_render(replace(payload, generation=generation, opinion_ids=()))
-        elif imported is not None:
-            self._display_imported_case_text(cluster, *imported)
+            self._start_reader_payload_render(replace(payload, generation=generation, cache_generation=-1))
 
     def _start_brief_phrase_search(self, query: str) -> None:
         query = query.strip()
@@ -6144,12 +6224,20 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
     def _open_reader_find(self) -> None:
         if self._reader_find_bar is None or self._reader_find_entry is None:
             return
+        if getattr(self, '_reader_find_verified_quote', False):
+            self._close_reader_find(clear_entry=True)
         self._reader_find_bar.set_visible(True)
         self._reader_find_entry.grab_focus()
         self._reader_find_entry.select_region(0, -1)
         self._refresh_reader_find_matches(scroll_to_match=True)
 
     def _close_reader_find(self, *, clear_entry: bool) -> None:
+        if getattr(self, '_reader_find_verified_quote', False):
+            self._reader_find_verified_quote = False
+            self._reader_find_entry.set_editable(True)
+            self._reader_find_entry.set_placeholder_text('Find in case')
+            self.reader_buffer.remove_tag(self._reader_highlight_tag, self.reader_buffer.get_start_iter(),
+                                          self.reader_buffer.get_end_iter())
         if self._reader_find_bar is not None:
             self._reader_find_bar.set_visible(False)
         if clear_entry and self._reader_find_entry is not None:
@@ -6211,7 +6299,10 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
             self._set_status("No matches.")
             return
         self._reader_find_index = (self._reader_find_index + direction) % len(self._reader_find_matches)
-        self._apply_reader_find_tags(scroll_to_match=True)
+        if getattr(self, '_reader_find_verified_quote', False):
+            self._highlight_linked_reader_range(*self._reader_find_matches[self._reader_find_index], authority=True)
+        else:
+            self._apply_reader_find_tags(scroll_to_match=True)
         self._update_reader_find_count()
 
     def _clear_reader_find_tags(self) -> None:
@@ -6440,11 +6531,19 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
             return
         self._agent_last_answer_text = text
         analysis = getattr(self, "_agent_analysis", None)
+        provenance = {"analysis": analysis} if analysis else {}
+        question = (argument_analysis.VARIANTS[analysis.kind].label if analysis
+                    else getattr(self, "_agent_last_question", ""))
+        if self._agent_mode == AGENT_MODE_AUTHORITY:
+            qa = getattr(self, '_agent_authority_qa', None)
+            if qa is None:
+                self._set_status('The source for this completed answer is unavailable; nothing was saved.')
+                return
+            provenance = {'authority_qa': qa}
+            question = self._agent_authority_question
         answer_id = self.client.cache.save_agent_answer(
-            text,
-            mode=AGENT_MODE_GENERAL if analysis else self._agent_mode,
-            question=argument_analysis.VARIANTS[analysis.kind].label if analysis else getattr(self, "_agent_last_question", ""),
-            **({"analysis": analysis} if analysis else {}),
+            text, mode=AGENT_MODE_GENERAL if analysis else self._agent_mode,
+            question=question, **provenance,
         )
         if not answer_id:
             self._set_status("No agent final answer to save.")
@@ -6473,9 +6572,9 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
             self.agent_question_entry.set_placeholder_text(presentation["placeholder"])
             self.agent_question_entry.set_tooltip_text(presentation["description"])
             self.agent_question_entry.update_property(
-                [Gtk.AccessibleProperty.LABEL],
+                [Gtk.AccessibleProperty.LABEL, Gtk.AccessibleProperty.DESCRIPTION],
                 ["Case Question" if self._selected_agent_mode == AGENT_MODE_APPEAL
-                 else "New Agent question"],
+                 else "New Agent question", presentation["description"]],
             )
         self._refresh_agent_followup_state()
         self._set_composer_idle()
@@ -6525,16 +6624,16 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
             return
         if not self._agent_followup_session_active():
             entry.set_sensitive(False)
-            entry.set_tooltip_text(
-                "Follow-ups are available after a question starts a live Agent session."
-            )
-            return
-        entry.set_sensitive(True)
-        workflow = self._live_agent_workflow_label()
-        entry.set_tooltip_text(
-            f"Enter continues the live {workflow} Pi conversation. "
-            "Available after the current question finishes."
-        )
+            description = "Follow-ups are available after a question starts a live Agent session."
+        else:
+            entry.set_sensitive(True)
+            workflow = self._live_agent_workflow_label()
+            authority_view = getattr(self, '_agent_authority_view', None)
+            source = f' Source: {authority_view.authority.label}.' if authority_view else ''
+            description = (f"Enter continues the live {workflow} Pi conversation."
+                           f"{source} Available after the current question finishes.")
+        entry.set_tooltip_text(description)
+        entry.update_property([Gtk.AccessibleProperty.DESCRIPTION], [description])
 
     def _on_agent_followup_changed(self, entry: Gtk.Entry) -> None:
         self._agent_followup_draft = entry.get_text()
@@ -6743,7 +6842,7 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
         _action: Gio.SimpleAction,
         _parameter: GLib.Variant | None,
     ) -> None:
-        self._set_agent_mode(AGENT_MODE_CASE)
+        self._set_agent_mode(AGENT_MODE_AUTHORITY)
         self._focus_entry_and_select_text(self.agent_question_entry)
 
     def _on_focus_brief_search(
@@ -6777,7 +6876,7 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
         )
         navigation_group.append(
             Gtk.ShortcutsShortcut(
-                title="Focus marked-cache question",
+                title="Focus This Authority question",
                 accelerator="<Primary><Shift>Q",
             )
         )
@@ -7889,6 +7988,8 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
                 message,
                 can_view_current=getattr(self, "_browser_recovery_can_view_current", True),
             )
+        else:
+            self._republish_reader_baseline()
         return False
 
     def _finish_browser_recovery_unexpected_error(self, message: str) -> bool:
@@ -7973,6 +8074,11 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
             can_view_current=can_view_current,
         )
 
+    def _republish_reader_baseline(self) -> None:
+        payload = self._last_case_payload
+        if payload is not None and self._case_load_is_current(payload.generation, payload.cluster_id):
+            self._publish_reader_authority(payload)
+
     def _show_recovery_notice(
         self, title: str, message: str, *, can_view_current: bool = True
     ) -> None:
@@ -8009,6 +8115,15 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
         window.set_child(box)
         # A selectable label must not take focus and select text on open.
         window.set_focus(ok_button)
+        if can_view_current:
+            generation = self._case_load_generation
+
+            def resume_baseline(_window: Gtk.Window) -> bool:
+                if generation == self._case_load_generation:
+                    self._republish_reader_baseline()
+                return False
+
+            window.connect('close-request', resume_baseline)
         window.present()
 
     def _default_import_case_name(self) -> str:
@@ -8297,39 +8412,26 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
         cluster = saved.cluster
         display = saved.display
         cluster_id = cluster_id_from_cluster(cluster)
-        self._set_sidebar_clusters(self.client.cached_clusters(), select_cluster_id=cluster_id)
+        self._set_sidebar_clusters(self.client.cached_clusters(), select_cluster_id=cluster_id,
+                                   suppress_selection_lookup=True)
         self._refresh_case_suggestion_index_async(force=True)
-        self._reader_has_official_pagination = True
-        self._reader_pagination_mode = READER_PAGINATION_OFFICIAL
-        self._reader_slip_source_url = ""
-        self._reader_slip_case_number = ""
-        formatted = self._case_header_citation(cluster)
-        masthead = case_reader_masthead(cluster, formatted)
-        self._set_reader_header(
-            masthead.title,
-            formatted,
-            cluster,
-            masthead.metadata,
-        )
-        self._display_imported_case_text(cluster, display, str(saved.opinion.get("source_url") or ""),
-                                         str(saved.opinion.get("source_provider") or cluster["source_provider"]))
+        generation = self._begin_case_load(cluster)
+        self._update_thread(
+            target=self._prepare_imported_case_render,
+            args=(cluster, display, saved.opinion, generation), daemon=True,
+        ).start()
         self._set_status(success_status)
         return True
 
-    def _display_imported_case_text(self, cluster: dict[str, Any], display: DisplayText,
-                                    source_url: str, provider: str) -> None:
-        self._imported_case_display = (display, source_url, provider)
-        self._reader_has_official_pagination = True
-        self._reader_pagination_mode = READER_PAGINATION_OFFICIAL
-        self._reader_source_url = source_url
-        self._set_reader_source_provider(provider)
-        self._set_reader_text(
-            display.text,
-            display.page_markers,
-            display.style_spans,
-            citation_context=case_citation_context(cluster),
-            excluded_case_citations=tuple(cluster_citation_texts(cluster)),
+    def _prepare_imported_case_render(self, cluster: dict[str, Any], display: DisplayText,
+                                      opinion: dict[str, Any], generation: int) -> None:
+        payload = build_case_reader_payload(
+            cluster, [display], generation=generation, cache_generation=-1,
+            displayed_opinion_ids=(str(opinion.get('id') or ''),), opinion_source='Library',
+            source_url=str(opinion.get('source_url') or ''),
+            source_provider=displayed_case_source_provider(cluster, [opinion]),
         )
+        GLib.idle_add(self._start_reader_payload_render, payload)
 
     def _on_lookup_clicked(self, _widget: Gtk.Widget) -> None:
         entry_text = self.citation_entry.get_text().strip()
@@ -8586,6 +8688,7 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
         if not isinstance(answer, dict):
             self._set_status("Saved answer was not found in Research Cache.")
             return
+        origin = getattr(self, '_reader_authority_view', None)
         capture_position = getattr(self, "_capture_current_reader_position", None)
         if capture_position is not None:
             capture_position()
@@ -8608,6 +8711,173 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
         self._set_reader_header(title, None, None, masthead.metadata)
         self._set_reader_text(text, apply_markdown=True)
         self._set_status(f"Loaded saved answer: {title}")
+        if answer.get('mode') == AGENT_MODE_AUTHORITY:
+            self._prepare_saved_authority_links(text, answer.get('authority_qa'), origin)
+
+    def _prepare_saved_authority_links(self, text: str, payload: Any,
+                                       origin: AuthorityReaderPayload | None) -> None:
+        generation = self._case_load_generation
+
+        def worker() -> None:
+            try:
+                qa = AuthorityQA.from_payload(payload)
+                if qa is None:
+                    raise ValueError('the saved source or quote metadata is invalid')
+                view, reader_only = self._saved_authority_view(qa.source, origin)
+                plan = OpenLawLensWindow._validate_saved_authority_qa(text, qa, view.authority)
+            except (LookupError, ValueError, OSError, sqlite3.Error) as exc:
+                GLib.idle_add(self._saved_authority_links_unavailable, generation, str(exc))
+                return
+            GLib.idle_add(self._apply_saved_authority_links, generation, plan, reader_only)
+
+        self._update_thread(target=worker, daemon=True).start()
+
+    @staticmethod
+    def _validate_saved_authority_qa(text: str, qa: AuthorityQA, source: AuthoritySource) -> PreparedAnswer:
+        plan = prepare_answer(text, AGENT_MODE_AUTHORITY, [],
+                              _AgentAnswerTextFormatter().format_authority,
+                              OpenLawLensWindow._external_url_links, source)
+        if plan.authority_qa != qa:
+            raise ValueError('the saved quote ranges could not be verified')
+        return plan
+
+    def _saved_authority_links_unavailable(self, generation: int, reason: str) -> bool:
+        if generation == self._case_load_generation:
+            self._show_toast(f'Quote links unavailable: {reason}.', error=True)
+        return False
+
+    def _apply_saved_authority_links(self, generation: int, plan: PreparedAnswer,
+                                    origin: AuthorityReaderPayload | None) -> bool:
+        if generation != self._case_load_generation:
+            return False
+        if smart_quote_display_text(plan.text) != self._reader_text:
+            self._saved_authority_links_unavailable(generation, 'the saved answer display changed')
+            return False
+        self._reader_saved_authority_origin = origin
+        # Citation links in the shared reader coexist; exact quote hits take precedence.
+        styles = iter(s for s in plan.styles if s.kind == 'quote')
+
+        def apply_batch() -> bool:
+            if generation != self._case_load_generation:
+                return False
+            for _ in range(READER_RENDER_TAG_CHUNK_SIZE):
+                style = next(styles, None)
+                if style is None:
+                    return False
+                tag = self.reader_buffer.create_tag(None, foreground_rgba=self._resolve_agent_quote_color(),
+                                                    weight=Pango.Weight.BOLD)
+                self._reader_citation_link_tags.append(tag)
+                self._reader_saved_authority_links[tag] = style.target
+                self.reader_buffer.apply_tag(tag, self.reader_buffer.get_iter_at_offset(style.start),
+                                             self.reader_buffer.get_iter_at_offset(style.end))
+            return True
+
+        GLib.idle_add(apply_batch)
+        return False
+
+    def _open_saved_authority_quote(self, anchor: AuthorityQuoteAnchor) -> None:
+        answer = self._selected_agent_answer
+        if not answer:
+            return
+        generation = self._case_load_generation
+        request = self._saved_authority_jump_request = object()
+        origin = self._reader_saved_authority_origin
+        text = str(answer.get('text') or '').strip()
+        payload = answer.get('authority_qa')
+
+        def worker() -> None:
+            try:
+                qa = AuthorityQA.from_payload(payload)
+                if qa is None or anchor not in qa.anchors:
+                    raise ValueError('the saved quote metadata is invalid')
+                view, _reader_only = self._saved_authority_view(qa.source, origin)
+                OpenLawLensWindow._validate_saved_authority_qa(text, qa, view.authority)
+            except (LookupError, ValueError, OSError, sqlite3.Error) as exc:
+                GLib.idle_add(finish, None, str(exc))
+                return
+            GLib.idle_add(finish, view, '')
+
+        def finish(view: AuthorityReaderPayload | None, reason: str) -> bool:
+            if generation == self._case_load_generation and request is self._saved_authority_jump_request:
+                if view is None:
+                    # Do not keep presenting previously verified links as current.
+                    for tag in self._reader_saved_authority_links:
+                        self.reader_buffer.remove_tag(tag, self.reader_buffer.get_start_iter(),
+                                                      self.reader_buffer.get_end_iter())
+                    self._reader_saved_authority_links.clear()
+                    self._saved_authority_links_unavailable(generation, reason)
+                else:
+                    self._jump_to_authority_quote(view, anchor)
+            return False
+
+        self._update_thread(target=worker, daemon=True).start()
+
+    def _saved_authority_view(self, identity: AuthorityIdentity, origin: AuthorityReaderPayload | None
+                              ) -> tuple[AuthorityReaderPayload, AuthorityReaderPayload | None]:
+        try:
+            return self._local_authority_view(identity), None
+        except LookupError:
+            # A transient original may exist only in the reader. Do not retain
+            # a fallback for sources that were actually available on disk.
+            if origin is not None and origin.authority is not None and origin.authority.identity == identity:
+                return origin, origin
+            raise
+
+    def _local_authority_view(self, identity: AuthorityIdentity) -> AuthorityReaderPayload:
+        """Rebuild the identified edition only. Never route a saved quote through lookup."""
+        kind, authority_id = identity.kind, identity.authority_id
+        cache, library = self.client.cache, self.client.library
+        if kind in {'statute', 'rule'}:
+            read = cache.read_cached_statute if kind == 'statute' else cache.read_cached_rule
+            data = read(authority_id)
+            view = build_enactment_authority(kind, data) if data else None
+        else:
+            cluster = library.read_cluster(authority_id, touch_access=False) or cache.read_cached_cluster(authority_id)
+            if not cluster or cluster_id_from_cluster(cluster) != authority_id:
+                raise LookupError('the original case is not available locally')
+            if identity.edition.endswith(':' + READER_PAGINATION_SLIP):
+                slip = self._cached_slip_opinion_for_cluster(cluster)
+                if slip is None:
+                    raise LookupError('the original slip opinion is not available locally')
+                view = build_case_reader_payload(
+                    cluster, [slip.display], pagination_mode=READER_PAGINATION_SLIP,
+                    source_provider=SOURCE_PROVIDER_CALIFORNIA_COURTS, source_url=slip.source_url,
+                    slip_case_number=slip.case_number,
+                )
+            else:
+                attached = set(library.read_case_opinion_ids(authority_id, touch_access=False))
+                entry = cache.read_case_index().get(authority_id)
+                ids = entry.get('opinion_ids') if isinstance(entry, dict) else None
+                if isinstance(ids, list):
+                    attached.update(str(i) for i in ids)
+                urls = cluster.get('sub_opinions')
+                if isinstance(urls, list):
+                    attached.update(resource_id_from_url(url) for url in urls if isinstance(url, str))
+                opinions, displays = [], []
+                for opinion_id in identity.opinion_ids:
+                    if not opinion_id:
+                        raise LookupError('a displayed opinion has no local identifier')
+                    opinion = library.read_opinion(opinion_id, touch_access=False)
+                    display = library.read_opinion_display(opinion_id) if opinion else None
+                    if opinion is None:
+                        opinion = cache.read_resource('opinions', opinion_id)
+                    if not isinstance(opinion, dict) or str(opinion.get('id') or '') != opinion_id:
+                        raise LookupError('a displayed opinion is not available locally')
+                    owner = str(opinion.get('cluster_id') or resource_id_from_url(str(opinion.get('cluster') or '')))
+                    if (owner and owner != authority_id) or (not owner and opinion_id not in attached):
+                        raise ValueError('an opinion is not associated with the saved case')
+                    opinions.append(opinion)
+                    displays.append(display if display is not None else opinion_display_text(opinion))
+                view = build_case_reader_payload(
+                    cluster, displays, displayed_opinion_ids=identity.opinion_ids,
+                    source_provider=displayed_case_source_provider(cluster, opinions),
+                    source_url=next((str(o['source_url']) for o in opinions if o.get('source_url')), ''),
+                )
+        if view is None or view.authority is None:
+            raise LookupError('the original source is not available locally')
+        if view.authority.identity != identity:
+            raise ValueError('the local source has changed since this answer was saved')
+        return view
 
     def _apply_rule_lookup_result(
         self,
@@ -8913,7 +9183,6 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
         title_text: str,
         subtitle_text: str,
         remove_button: Gtk.Button,
-        context_check: Gtk.CheckButton,
     ) -> Gtk.Box:
         row_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
         row_box.set_margin_top(8)
@@ -8936,14 +9205,8 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
         remove_button.add_css_class("flat")
         remove_button.add_css_class("case-row-icon-button")
         remove_button.add_css_class("cache-row-remove-button")
-        context_check.add_css_class("neutral-agent-check")
-        context_check.set_valign(Gtk.Align.START)
-        actions_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=2)
-        actions_box.add_css_class("cache-row-actions")
-        actions_box.set_valign(Gtk.Align.START)
-        actions_box.append(remove_button)
-        actions_box.append(context_check)
-        row_box.append(actions_box)
+        remove_button.set_valign(Gtk.Align.START)
+        row_box.append(remove_button)
         return row_box
 
     @staticmethod
@@ -9036,16 +9299,11 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
             remove_button.set_sensitive(bool(cluster_id))
             remove_button.connect("clicked", self._on_remove_cached_case_clicked, cluster_id, cluster)
             title_text, citation_text = self._research_cache_case_row_text(cluster)
-            check = Gtk.CheckButton()
-            check.set_tooltip_text("Make case available to Cache Agent")
-            check.set_active(self.client.cache.is_agent_selected(cluster_id))
-            check.connect("toggled", self._on_agent_case_toggled, cluster_id)
             row.set_child(
                 self._build_research_cache_row_content(
                     title_text,
                     citation_text,
                     remove_button,
-                    check,
                 )
             )
             row._open_law_lens_cluster_index = index
@@ -9075,16 +9333,11 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
             masthead = statute_reader_masthead(statute)
             title_text = masthead.title or "Untitled statute"
             citation_text = masthead.metadata
-            check = Gtk.CheckButton()
-            check.set_tooltip_text("Make statute available to Cache Agent")
-            check.set_active(self.client.cache.is_statute_agent_selected(statute_id))
-            check.connect("toggled", self._on_agent_statute_toggled, statute_id)
             row.set_child(
                 self._build_research_cache_row_content(
                     title_text,
                     citation_text,
                     remove_button,
-                    check,
                 )
             )
             row._open_law_lens_statute_index = index
@@ -9113,16 +9366,11 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
             remove_button.connect("clicked", self._on_remove_cached_rule_clicked, rule_id, rule)
             title_text = str(rule.get("title") or "Untitled rule")
             citation_text = str(rule.get("citation") or "").strip()
-            check = Gtk.CheckButton()
-            check.set_tooltip_text("Make rule available to Cache Agent")
-            check.set_active(self.client.cache.is_rule_agent_selected(rule_id))
-            check.connect("toggled", self._on_agent_rule_toggled, rule_id)
             row.set_child(
                 self._build_research_cache_row_content(
                     title_text,
                     citation_text,
                     remove_button,
-                    check,
                 )
             )
             row._open_law_lens_rule_index = index
@@ -9150,16 +9398,11 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
             remove_button.connect("clicked", self._on_remove_prior_brief_clicked, brief_id)
             title_text = str(entry.get("title") or "Untitled prior brief")
             subtitle_text = self._prior_brief_research_cache_subtitle(entry)
-            check = Gtk.CheckButton()
-            check.set_tooltip_text("Make prior advocacy available to Cache Agent")
-            check.set_active(self.client.cache.is_prior_brief_agent_selected(brief_id))
-            check.connect("toggled", self._on_agent_prior_brief_toggled, brief_id)
             row.set_child(
                 self._build_research_cache_row_content(
                     title_text,
                     subtitle_text,
                     remove_button,
-                    check,
                 )
             )
             row._open_law_lens_prior_brief_index = index
@@ -9192,16 +9435,11 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
                 workflow.label if workflow else str(answer_entry.get("subtitle") or "").strip()
                 or self._agent_answer_mode_label(str(answer_entry.get("mode") or ""))
             )
-            check = Gtk.CheckButton()
-            check.set_tooltip_text("Share as prior analysis with Cache Agent, not as legal authority")
-            check.set_active(self.client.cache.is_agent_answer_selected(answer_id))
-            check.connect("toggled", self._on_agent_answer_toggled, answer_id)
             row.set_child(
                 self._build_research_cache_row_content(
                     title_text,
                     mode_text,
                     remove_button,
-                    check,
                 )
             )
             row._open_law_lens_agent_answer_index = index
@@ -9290,26 +9528,13 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
     def _agent_answer_mode_label(mode: str) -> str:
         if mode == AGENT_MODE_APPEAL:
             return "Issue assessment answer"
-        if mode == AGENT_MODE_CASE:
+        if mode == "case":
             return "Research Cache answer"
+        if mode == AGENT_MODE_AUTHORITY:
+            return "This Authority answer"
         if mode == AGENT_MODE_BRIEF:
             return "Prior Brief answer"
         return "General legal answer"
-
-    def _on_agent_case_toggled(self, button: Gtk.CheckButton, cluster_id: str) -> None:
-        self.client.cache.set_agent_selected(cluster_id, button.get_active())
-
-    def _on_agent_statute_toggled(self, button: Gtk.CheckButton, statute_id: str) -> None:
-        self.client.cache.set_statute_agent_selected(statute_id, button.get_active())
-
-    def _on_agent_rule_toggled(self, button: Gtk.CheckButton, rule_id: str) -> None:
-        self.client.cache.set_rule_agent_selected(rule_id, button.get_active())
-
-    def _on_agent_answer_toggled(self, button: Gtk.CheckButton, answer_id: str) -> None:
-        self.client.cache.set_agent_answer_selected(answer_id, button.get_active())
-
-    def _on_agent_prior_brief_toggled(self, button: Gtk.CheckButton, brief_id: str) -> None:
-        self.client.cache.set_prior_brief_agent_selected(brief_id, button.get_active())
 
     def _on_remove_prior_brief_clicked(
         self,
@@ -9547,6 +9772,7 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
         return False
 
     def _apply_error(self, message: str) -> bool:
+        OpenLawLensWindow._publish_reader_authority(self, None)
         self._set_reader_busy(False)
         self._set_status(message)
         self._reader_pagination_mode = READER_PAGINATION_NONE
@@ -9672,6 +9898,7 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
         self._set_reader_text(str(statute.get("text") or "No statute text found."),
                               citation_context=CitationContext(california=True,
                                   owning_code=str(statute.get('law_code') or '')))
+        OpenLawLensWindow._publish_reader_authority(self, build_enactment_authority('statute', statute))
         self._set_status(f"Loaded {citation_text or header} from Research Cache.")
 
     def _open_rule_in_reader(self, rule: dict[str, Any]) -> None:
@@ -9703,6 +9930,7 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
         self._set_reader_text(str(rule.get("text") or "No rule text found."),
                               citation_context=CitationContext(california=True,
                                   official_rule=str(rule.get('rule_number') or '')))
+        OpenLawLensWindow._publish_reader_authority(self, build_enactment_authority('rule', rule))
         self._set_status(f"Loaded {citation_text or header} from Research Cache.")
 
     def _begin_case_load(self, cluster: dict[str, Any]) -> int:
@@ -9786,11 +10014,12 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
             # An explicit slip-download request bypasses CourtListener. This is
             # the only path that fetches a slip first.
             if force_slip_opinion:
-                GLib.idle_add(
-                    self._set_reader_busy,
-                    True,
-                    "Downloading slip opinion PDF...",
-                )
+                def show_progress(message: str) -> bool:
+                    if self._case_load_is_current(generation, cluster_id):
+                        self._set_reader_busy(True, message)
+                    return False
+
+                GLib.idle_add(show_progress, "Downloading slip opinion PDF...")
                 try:
                     slip = self.client.fetch_cluster_slip_opinion(
                         cluster,
@@ -9802,11 +10031,7 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
                     slip = None
                 if slip is not None:
                     OpenLawLensWindow._cache_slip_opinion(self, cluster, slip)
-                    GLib.idle_add(
-                        self._set_reader_busy,
-                        True,
-                        "Rendering slip opinion...",
-                    )
+                    GLib.idle_add(show_progress, "Rendering slip opinion...")
                     payload = build_case_reader_payload(
                         cluster,
                         [slip.display],
@@ -9886,6 +10111,7 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
                 generation=generation,
                 cache_generation=cache_generation,
                 opinion_ids=opinion_ids,
+                displayed_opinion_ids=tuple(str(o.get('id') or '').strip() for o in reader_opinions),
                 opinion_source=opinion_source,
                 source_provider=displayed_case_source_provider(
                     cluster,
@@ -9971,18 +10197,6 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
             question, current_case_export, current_case_selected, current_case_warning,
         )
 
-    def _compose_case_agent_prompt(
-        self,
-        question: str,
-        export: Any,
-        current_case_export: FactPatternExport | None = None,
-        current_case_selected: bool = False,
-        current_case_warning: str = "",
-    ) -> str:
-        return agent_prompts.cache_request(
-            question, export, current_case_export, current_case_selected, current_case_warning,
-        )
-
     def _compose_brief_agent_prompt(
         self,
         question: str,
@@ -10032,57 +10246,6 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
         parent = workspace_root()
         parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         return Path(tempfile.mkdtemp(prefix="workspace.", dir=parent))
-
-    def _selected_agent_clusters(self) -> list[dict[str, Any]]:
-        selected_ids = {
-            str(entry.get("cluster_id", "")).strip()
-            for entry in self.client.cache.selected_case_entries()
-        }
-        return [
-            cluster
-            for cluster in self.client.cached_clusters()
-            if cluster_id_from_cluster(cluster) in selected_ids
-        ]
-
-    def _selected_agent_statutes(self) -> list[dict[str, Any]]:
-        selected_ids = {
-            str(entry.get("statute_id", "")).strip()
-            for entry in self.client.cache.selected_statute_entries()
-        }
-        return [
-            statute
-            for statute in self.client.cached_statutes()
-            if str(statute.get("statute_id") or "").strip() in selected_ids
-        ]
-
-    def _selected_agent_rules(self) -> list[dict[str, Any]]:
-        selected_ids = {
-            str(entry.get("rule_id", "")).strip()
-            for entry in self.client.cache.selected_rule_entries()
-        }
-        return [
-            rule
-            for rule in self.client.cached_rules()
-            if str(rule.get("rule_id") or "").strip() in selected_ids
-        ]
-
-    def _selected_agent_answers(self) -> list[dict[str, Any]]:
-        answers: list[dict[str, Any]] = []
-        for entry in self.client.cache.selected_agent_answer_entries():
-            answer_id = str(entry.get("answer_id") or "").strip()
-            answer = self.client.cache.read_agent_answer(answer_id) if answer_id else None
-            if isinstance(answer, dict):
-                answers.append({**entry, **answer})
-        return answers
-
-    def _selected_agent_prior_briefs(self) -> list[dict[str, Any]]:
-        briefs: list[dict[str, Any]] = []
-        for entry in self.client.cache.selected_prior_brief_entries():
-            brief_id = str(entry.get("brief_id") or "").strip()
-            brief = self.client.cache.read_prior_brief(brief_id) if brief_id else None
-            if isinstance(brief, dict):
-                briefs.append({**entry, **brief})
-        return briefs
 
     def start_appeal_issue_assessment(self, issue: str, fact_pattern_path: Path) -> bool:
         issue = issue.strip()
@@ -10702,6 +10865,10 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
             self._discard_argument_analysis_filing_choice()
         mode = self._selected_agent_mode
         question = self.agent_question_entry.get_text().strip()
+        authority_view = getattr(self, '_reader_authority_view', None)
+        if mode == AGENT_MODE_AUTHORITY and authority_view is None:
+            self._set_composer_error(AUTHORITY_REQUIRED)
+            return
         if not question:
             self._set_status(
                 "Enter an exact phrase to search across prior briefs."
@@ -10719,10 +10886,51 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
         if mode == AGENT_MODE_APPEAL:
             self._start_custom_appeal_issue_assessment(question)
             return
+        if mode == AGENT_MODE_AUTHORITY:
+            self._begin_agent_request(
+                False, lambda: self._prepare_authority_question(question, authority_view),
+                AGENT_PROFILE_RESEARCH_CACHE,
+            )
+            return
         self._begin_agent_request(
             mode == AGENT_MODE_GENERAL,
             lambda: self._prepare_agent_question(mode, question), AGENT_PROFILE_BY_MODE[mode],
         )
+
+    def _prepare_authority_question(self, question: str, view: AuthorityReaderPayload) -> None:
+        self._set_status('Preparing This Authority…')
+        self._update_thread(target=self._agent_worker(self._prepare_authority_worker),
+                            args=(question, view), daemon=True).start()
+
+    def _discard_authority_workspace(self, workspace: Path) -> None:
+        self._update_thread(target=lambda: shutil.rmtree(workspace, ignore_errors=True), daemon=True).start()
+
+    def _prepare_authority_worker(self, question: str, view: AuthorityReaderPayload) -> None:
+        workspace = None
+        try:
+            workspace = self._create_agent_workspace()
+            export = export_source_artifacts(view.authority.artifact(), workspace / 'authority', workspace=workspace)
+            prompt = workspace / 'question.txt'
+            fd = os.open(prompt, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            with os.fdopen(fd, 'w', encoding='utf-8') as handle:
+                handle.write(agent_prompts.authority_request(question, view.authority, export))
+        except (OSError, ValueError) as exc:
+            if workspace is not None:
+                shutil.rmtree(workspace, ignore_errors=True)
+            self._agent_prepare_idle(self._set_status, f'Unable to prepare This Authority: {exc}')
+            return
+        self._agent_prepare_idle(
+            self._finish_authority_prepare, prompt, workspace, question, view,
+            on_stale=lambda: self._discard_authority_workspace(workspace),
+        )
+
+    def _finish_authority_prepare(self, prompt: Path, workspace: Path, question: str,
+                                  view: AuthorityReaderPayload) -> None:
+        if not self._launch_agent_with_prompt_ready(
+            prompt, workspace, AGENT_MODE_AUTHORITY, 'Started This Authority.',
+            authority_view=view, authority_question=question,
+        ):
+            self._discard_authority_workspace(workspace)
 
     def _prepare_agent_question(self, mode: str, question: str) -> None:
         self._agent_last_question = question
@@ -10741,47 +10949,6 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
                 ),
                 daemon=True,
             ).start()
-            return
-        if mode == AGENT_MODE_CASE:
-            clusters = self._selected_agent_clusters()
-            statutes = self._selected_agent_statutes()
-            rules = self._selected_agent_rules()
-            agent_answers = self._selected_agent_answers()
-            prior_briefs = self._selected_agent_prior_briefs()
-            if (
-                not clusters
-                and not statutes
-                and not rules
-                and not agent_answers
-                and not prior_briefs
-                and not (current_case_selected and current_case is not None)
-            ):
-                if current_case_selected and current_case_warning:
-                    self._set_status(
-                        f"Selected current-case SOCF is unavailable: {current_case_warning}"
-                    )
-                else:
-                    self._set_status(
-                        "Mark a Research Cache item or include the current-case SOCF for the Cache Agent."
-                    )
-                return
-            self._set_status("Preparing marked authorities for Cache Agent...")
-            thread = self._update_thread(
-                target=self._agent_worker(self._prepare_case_agent_worker),
-                args=(
-                    question,
-                    clusters,
-                    statutes,
-                    rules,
-                    agent_answers,
-                    current_case,
-                    current_case_selected,
-                    current_case_warning,
-                    prior_briefs,
-                ),
-                daemon=True,
-            )
-            thread.start()
             return
         self._set_status("Preparing Law Agent...")
         self._update_thread(
@@ -10970,103 +11137,6 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
             self._queue_agent_answer_height_update()
         return False
 
-    def _prepare_case_agent_worker(
-        self,
-        question: str,
-        clusters: list[dict[str, Any]],
-        statutes: list[dict[str, Any]],
-        rules: list[dict[str, Any]],
-        agent_answers: list[dict[str, Any]],
-        current_case: CurrentCaseSocf | None,
-        current_case_selected: bool,
-        current_case_warning: str = "",
-        prior_briefs: list[dict[str, Any]] | None = None,
-    ) -> None:
-        try:
-            workspace = self._create_agent_workspace()
-            export = export_selected_authorities(
-                self.client,
-                clusters,
-                statutes,
-                rules,
-                workspace / "selected_authorities",
-                agent_answers,
-                prior_briefs or [],
-            )
-            current_case_export: FactPatternExport | None = None
-            warning = current_case_warning
-            if current_case_selected and current_case is not None:
-                try:
-                    current_case_export = export_fact_pattern(
-                        current_case.path,
-                        workspace / "current_case_fact_pattern",
-                    )
-                except (FactPatternError, OSError) as exc:
-                    warning = str(exc)
-            if export.authority_count == 0 and current_case_export is None:
-                message = (
-                    f"Selected current-case SOCF is unavailable: {warning}"
-                    if current_case_selected and warning
-                    else "No text found for marked authorities or current-case SOCF."
-                )
-                self._agent_prepare_idle(self._set_status, message)
-                return
-            prompt_path = self._write_prompt_file(
-                self._compose_case_agent_prompt(
-                    question,
-                    export,
-                    current_case_export,
-                    current_case_selected,
-                    warning,
-                )
-            )
-            self._agent_prepare_idle(
-                self._finish_case_agent_prepare,
-                prompt_path,
-                workspace,
-                export.text_sources + (
-                    [CaseTextSource(
-                        cluster_id="",
-                        opinion_id="",
-                        title="Statement of Case and Facts",
-                        citation="Current-case factual context",
-                        text_path=str(current_case_export.source_path),
-                        text=current_case_export.text,
-                        authority_type="socf",
-                    )] if current_case_export is not None else []
-                ),
-                current_case_export is not None,
-                warning if current_case_selected and current_case_export is None else "",
-            )
-        except (CourtListenerError, LegInfoError, CaliforniaRulesError, OSError, ValueError) as exc:
-            self._agent_prepare_idle(self._set_status, f"Unable to prepare marked authorities: {exc}")
-
-    def _finish_case_agent_prepare(
-        self,
-        prompt_path: Path,
-        workspace: Path,
-        text_sources: list[CaseTextSource],
-        current_case_included: bool,
-        current_case_warning: str = "",
-    ) -> bool:
-        self._case_agent_text_sources = text_sources
-        self._agent_mode = AGENT_MODE_CASE
-        self._launch_agent_with_prompt(
-            prompt_path,
-            workspace,
-            AGENT_MODE_CASE,
-            success_status=(
-                "Started Cache Agent with current-case SOCF."
-                if current_case_included
-                else (
-                    "Started Cache Agent without selected current-case SOCF; see the session for details."
-                    if current_case_warning
-                    else "Started Cache Agent without current-case SOCF."
-                )
-            ),
-        )
-        return False
-
     def _agent_request_current(self, request: AgentRequest) -> bool:
         if (request.generation != getattr(self, "_agent_request_generation", 0)
                 or getattr(self, "_agent_requests_closed", False)):
@@ -11093,10 +11163,13 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
             self._discard_argument_analysis_filing_choice()
         config = load_config()
         token = courtlistener_token()
+        launcher_ready = AGENT_WRAPPER.is_file()
+        if launcher_ready and task == AGENT_PROFILE_RESEARCH_CACHE:
+            launcher_ready = _authority_launch_resources_ready()
         result = task_prerequisites.cheap_check(
             research=research, token=token,
             terminal=Vte is not None and self._agent_terminal is not None,
-            launcher=AGENT_WRAPPER.is_file(),
+            launcher=launcher_ready,
         )
         if result.reason is not None:
             self._set_status(result.message)
@@ -11141,11 +11214,14 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
                 _AGENT_REQUEST.reset(context)
         return run
 
-    def _agent_prepare_idle(self, callback: Callable, *args: Any) -> None:
+    def _agent_prepare_idle(self, callback: Callable, *args: Any,
+                            on_stale: Callable | None = None) -> None:
         request = _AGENT_REQUEST.get()
 
         def finish() -> bool:
             if request is None or not self._agent_request_current(request):
+                if on_stale is not None:
+                    on_stale()
                 return False
             self._agent_request_pending = False
             context = _AGENT_REQUEST.set(request)
@@ -11173,13 +11249,15 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
         profile_key: str | None = None,
         *,
         analysis: argument_analysis.AnalysisProvenance | None = None,
-    ) -> None:
+        authority_view: AuthorityReaderPayload | None = None,
+        authority_question: str = '',
+    ) -> bool:
         request = _AGENT_REQUEST.get()
         if request is None or not self._agent_request_current(request):
-            return
-        if not AGENT_WRAPPER.is_file():
+            return False
+        if not AGENT_WRAPPER.is_file() or (authority_view is not None and not _authority_launch_resources_ready()):
             self._set_status(task_prerequisites.MESSAGES[task_prerequisites.Reason.LAUNCHER])
-            return
+            return False
         self._agent_request_pending = False
         self._agent_request_generation += 1  # consume this launch exactly once
         self._stop_agent()
@@ -11189,6 +11267,11 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
         self._agent_output_collapsed = False
         self._agent_followup_live_mode = mode
         self._agent_analysis = analysis
+        self._agent_authority_view = authority_view
+        self._agent_authority_question = authority_question
+        if authority_view is not None:
+            self._case_agent_text_sources = []
+            self._agent_mode = mode
         if analysis is not None:
             self._case_agent_text_sources = []
             self._agent_mode = mode
@@ -11273,8 +11356,10 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
                 self._set_status(success_status)
             self._refresh_agent_followup_state()
             self._agent_terminal.grab_focus()
+            return True
         except Exception as exc:
             self._set_status(f"Unable to start embedded agent: {exc}")
+            return False
 
     def _on_agent_spawned(
         self,
@@ -11326,6 +11411,7 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
         )
 
     def _clear_agent_answer(self) -> None:
+        self._agent_authority_qa = None
         self._agent_last_answer_text = ""
         self._agent_saved_answer_text = None
         self._agent_answer_content_height = AGENT_ANSWER_MIN_HEIGHT
@@ -11398,6 +11484,8 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
         previous_answer_id = getattr(self, "_agent_answer_snapshot", PiSessionSnapshot()).answer_id
         mode = self._agent_mode
         sources = list(self._case_agent_text_sources)
+        authority_view = getattr(self, '_agent_authority_view', None)
+        authority = authority_view.authority if authority_view else None
 
         def worker() -> None:
             try:
@@ -11406,11 +11494,16 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
                 )
                 snapshot = cache.read(path) if path is not None else PiSessionSnapshot()
                 answer = strip_agent_legal_authority_backticks(snapshot.answer)
+                formatter = _AgentAnswerTextFormatter().format
+                if mode == AGENT_MODE_AUTHORITY:
+                    answer = normalize_malformed_quote_stacks(answer).strip()
+                    # The saved answer uses exactly the same raw offsets.
+                    formatter = _AgentAnswerTextFormatter().format_authority
                 turn_count = snapshot.successful_answer_count
                 new_turn = turn_count != previous_turn or snapshot.answer_id != previous_answer_id
                 plan = prepare_answer(
-                    answer, mode, sources, _AgentAnswerTextFormatter().format,
-                    OpenLawLensWindow._external_url_links,
+                    answer, mode, sources, formatter,
+                    OpenLawLensWindow._external_url_links, authority,
                 ) if answer and (answer != previous or new_turn) else None
                 GLib.idle_add(
                     self._agent_answer_prepared,
@@ -11499,6 +11592,7 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
             except StopIteration:
                 self._agent_answer_render_id = None
                 self._agent_last_answer_text = answer
+                self._agent_authority_qa = plan.authority_qa
                 self._agent_answer_turn_count = turn_count
                 if not self._agent_failure_visible and getattr(self, "_agent_answer_eligible", False):
                     self._set_agent_subview(AGENT_SUBVIEW_ANSWER)
@@ -11778,7 +11872,7 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
         self._agent_search_action_link_lookup.clear()
         quote_spans = (
             resolved_agent_quote_spans(text, self._case_agent_text_sources)
-            if self._agent_mode in {AGENT_MODE_CASE, AGENT_MODE_BRIEF}
+            if self._agent_mode in {'case', AGENT_MODE_BRIEF}
             else []
         )
         display_text, quote_offset_map = OpenLawLensWindow._remove_direct_quote_marks(
@@ -12415,7 +12509,7 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
         self,
         x: float,
         y: float,
-    ) -> CitedCaseLink | StatuteLink | RuleLink | AgentExternalUrlLink | QuoteTarget | CourtListenerSearchResult | str | None:
+    ) -> CitedCaseLink | StatuteLink | RuleLink | AgentExternalUrlLink | QuoteTarget | AuthorityQuoteAnchor | CourtListenerSearchResult | str | None:
         view = self._agent_answer_view
         if view is None:
             return None
@@ -12524,12 +12618,18 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
             self._open_rule_link(target)
         elif isinstance(target, AgentExternalUrlLink):
             self._launch_external_url(target.url)
+        elif isinstance(target, AuthorityQuoteAnchor):
+            if self._agent_authority_view is not None:
+                self._jump_to_authority_quote(self._agent_authority_view, target)
         elif target is not None:
             self._open_quote_target(target)
 
     def _open_search_result(self, result: CourtListenerSearchResult) -> None:
         self._set_status(f"Opening {result.case_name}...")
         cache_generation = self._research_cache_generation
+        self._case_load_generation += 1
+        generation = self._case_load_generation
+        self._set_reader_busy(True, f'Opening {result.case_name}…')
         self._start_background_worker(
             lambda: self.client.fetch_url(
                 f"/api/rest/v4/clusters/{result.cluster_id}/",
@@ -12537,10 +12637,11 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
             ),
             on_success=lambda cluster: self._finish_search_result_open(
                 cluster,
-                result,
+                result.case_name,
                 cache_generation,
-            ),
-            on_error=lambda exc: self._set_status(f"Unable to open {result.case_name}: {exc}"),
+            ) if generation == self._case_load_generation else False,
+            on_error=lambda exc: self._apply_error(f"Unable to open {result.case_name}: {exc}")
+            if generation == self._case_load_generation else False,
             handled_exceptions=(CourtListenerError,),
         )
 
@@ -12578,6 +12679,7 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
         )
         self._refresh_case_suggestion_index_async(force=True)
         if self.case_list.get_selected_row() is None:
+            self._set_reader_busy(False)
             self._set_status(f"Cached {title}, but could not select the case.")
         else:
             self._set_status(f"Opened {title}.")
@@ -12818,23 +12920,82 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
         selected_id = cluster_id_from_cluster(self._selected_cluster or {})
         return bool(target.cluster_id and selected_id == target.cluster_id)
 
+    def _jump_to_authority_quote(self, view: AuthorityReaderPayload, anchor: AuthorityQuoteAnchor) -> None:
+        source = view.authority
+        if source is None or not source.contains(anchor.matches):
+            self._set_status('Quote links unavailable: the source ranges could not be verified.')
+            return
+        current = self._reader_authority_view
+        if current is not None and current.authority.identity == source.identity:
+            self._show_authority_quote(source.identity, anchor)
+            return
+        # Update selection when a row exists, but never open or fetch through the sidebar.
+        kind, authority_id = source.identity.kind, source.identity.authority_id
+        row = self._research_cache_authority_row(kind, authority_id)
+        suppress = self._suppress_sidebar_selection_lookup
+        self._suppress_sidebar_selection_lookup = True
+        try:
+            self.case_list.select_row(row)
+        finally:
+            self._suppress_sidebar_selection_lookup = suppress
+        self._pending_quote_target = None
+        if isinstance(view, CaseReaderPayload):
+            self._pending_auto_scholar_cluster_id = ''
+            self._pending_auto_scholar_query = ''
+            generation = self._begin_case_load(view.cluster)
+            self._reader_authority_jump = (generation, source.identity, anchor)
+            self._start_reader_payload_render(replace(view, generation=generation, cache_generation=-1))
+        else:
+            if kind == 'statute':
+                self._open_statute_in_reader(view.data)
+            else:
+                self._open_rule_in_reader(view.data)
+            self._show_authority_quote(source.identity, anchor)
+
+    def _show_authority_quote(self, identity: AuthorityIdentity, anchor: AuthorityQuoteAnchor) -> None:
+        view = self._reader_authority_view
+        if (view is None or view.authority.identity != identity
+                or not view.authority.contains(anchor.matches)):
+            self._set_status('Quote links unavailable: the displayed source changed.')
+            return
+        self._close_reader_find(clear_entry=True)
+        self._authority_quote_position_generation = self._case_load_generation
+        if len(anchor.matches) > 1:
+            self._reader_find_verified_quote = True
+            self._reader_find_matches = list(anchor.matches)
+            self._reader_find_index = 0
+            self._reader_find_entry.set_editable(False)
+            self._reader_find_entry.set_placeholder_text('Verified quotation matches')
+            self._reader_find_bar.set_visible(True)
+            self._update_reader_find_count()
+            self._set_status(f'{len(anchor.matches)} verified matches in this authority.')
+        self._highlight_linked_reader_range(*anchor.matches[0], authority=True)
+
     def _highlight_reader_quote_target(self, target: QuoteTarget) -> None:
         if self._reader_highlight_tag is None:
             return
-        self.reader_buffer.remove_tag(
-            self._reader_highlight_tag,
-            self.reader_buffer.get_start_iter(),
-            self.reader_buffer.get_end_iter(),
-        )
         spans = quote_match_spans(self._reader_text, target.phrase)
         if not spans:
+            self.reader_buffer.remove_tag(self._reader_highlight_tag, self.reader_buffer.get_start_iter(),
+                                          self.reader_buffer.get_end_iter())
             self._set_status("Quoted phrase was not found in the loaded authority text.")
             return
-        start, end = min(spans, key=lambda span: abs(span[0] - target.offset))
-        start_iter = self.reader_buffer.get_iter_at_offset(start)
-        end_iter = self.reader_buffer.get_iter_at_offset(end)
-        self.reader_buffer.apply_tag(self._reader_highlight_tag, start_iter, end_iter)
-        self.reader_buffer.place_cursor(start_iter)
+        self._highlight_linked_reader_range(*min(spans, key=lambda span: abs(span[0] - target.offset)))
+
+    def _highlight_linked_reader_range(self, start: int, end: int, *, authority: bool = False) -> None:
+        tag = self._reader_highlight_tag
+        buffer = self.reader_buffer
+        buffer.remove_tag(tag, buffer.get_start_iter(), buffer.get_end_iter())
+        start_iter = buffer.get_iter_at_offset(start)
+        cursor = start
+        if authority:
+            tag.set_priority(buffer.get_tag_table().get_size() - 1)
+            for a, b in self._reader_authority_view.authority.markers:
+                if start < a and b < end:
+                    buffer.apply_tag(tag, buffer.get_iter_at_offset(cursor), buffer.get_iter_at_offset(a))
+                    cursor = b
+        buffer.apply_tag(tag, buffer.get_iter_at_offset(cursor), buffer.get_iter_at_offset(end))
+        buffer.place_cursor(start_iter)
         self.reader_view.scroll_to_iter(start_iter, 0.15, True, 0.0, 0.2)
 
     def _on_agent_terminal_style_changed(self, *_args: object) -> None:
@@ -12882,6 +13043,9 @@ class _AgentAnswerTextFormatter:
 
     _render_inline_markdown = OpenLawLensWindow._render_inline_markdown
     _render_markdown_text = OpenLawLensWindow._render_markdown_text
+
+    def format_authority(self, text: str) -> tuple[str, list[tuple[int, int, str]], list[int]]:
+        return self._render_markdown_text(text)
 
     def format(self, text: str) -> tuple[str, list[tuple[int, int, str]], list[int]]:
         display, quote_map = OpenLawLensWindow._remove_direct_quote_marks(
@@ -13066,7 +13230,7 @@ class OpenLawLensApp(Adw.Application):
         _action: Gio.SimpleAction,
         _parameter: GLib.Variant | None,
     ) -> None:
-        self._main_window().submit_speech_question(AGENT_MODE_CASE)
+        self._main_window().submit_speech_question(AGENT_MODE_AUTHORITY)
 
     def _on_submit_speech_brief_question(
         self,

@@ -129,7 +129,7 @@ assert cache.agent_answer_index_path().is_file()
 
     def test_public_wrapper_all_workflows_without_siblings_uv_or_browser(self):
         import test_agent_vte_wrapper as fixtures
-        for mode, workflow in (("general", "law"), ("case", "research_cache"), ("brief", "prior_briefs"),
+        for mode, workflow in (("general", "law"), ("authority", "research_cache"), ("brief", "prior_briefs"),
                                ("appeal", "assess_argument"), ("general", "subsequent_treatment")):
             with self.subTest(workflow=workflow), tempfile.TemporaryDirectory(prefix="oll wrapper ") as directory:
                 root = Path(directory)

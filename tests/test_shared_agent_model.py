@@ -12,7 +12,7 @@ from open_law_lens import app as ui
 from open_law_lens.config import AppConfig, AGENT_PROFILE_KEYS, PiAgentProfile, load_config
 from open_law_lens.pi_runtime import PiModel, PiRuntimeCatalog
 
-WORKFLOWS = (('general', 'law'), ('case', 'research_cache'), ('brief', 'prior_briefs'),
+WORKFLOWS = (('general', 'law'), ('authority', 'research_cache'), ('brief', 'prior_briefs'),
              ('appeal', 'assess_argument'), ('general', 'subsequent_treatment'))
 
 

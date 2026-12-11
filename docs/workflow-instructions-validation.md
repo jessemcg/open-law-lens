@@ -16,7 +16,7 @@ Law and Subsequent Treatment have different skills and metrics tags.
 | Mode/profile | Ordered system resources |
 |---|---|
 | general/law | SYSTEM → legal-researcher → law-question |
-| case/research_cache | SYSTEM → research-cache |
+| authority/research_cache | SYSTEM → this-authority |
 | brief/prior_briefs | SYSTEM → prior-briefs |
 | appeal/assess_argument | SYSTEM → legal-researcher → case-assessment |
 | general/subsequent_treatment | SYSTEM → legal-researcher → subsequent-treatment |
@@ -46,10 +46,8 @@ not a legal-answer quality claim.
 | Previous location/requirement | New owner and review |
 |---|---|
 | General: small California-law task, federal exception when explicitly required | law-question; no jurisdiction selector or independent research procedure |
-| Cache: selected materials only; no web/unselected library; SOCF-only factual questions | research-cache, Authorized materials; selected manifests/counts/paths remain request data |
-| Cache: cases/enactments vs advocacy vs facts vs saved analysis | research-cache plus common SYSTEM evidence/authority distinctions; saved answers cannot supply authoritative quotes |
-| Cache: meaningful factual/legal comparisons, existing record cites, no local-file cites | research-cache Comparison plus shared current-case interpretation |
-| Cache: exact continuous 2–5-word quotes, same-paragraph material-specific identifiers, SOCF extracted text, advocacy/factual labels | research-cache reader-link rules preserved explicitly |
+| This Authority: use only the complete staged reader edition; no other source or SOCF | this-authority; displayed identity, metadata and manifest are request data |
+| This Authority: 6–12-word continuous verbatim quotes where practical, supported pinpoints only; distinguish holdings and separate opinions | this-authority and shared SYSTEM; Lens links only independently verified passages |
 | Briefs: lookup vs research/comparison; newest substantive match, not just exact wording; no unsolicited attached-SOCF comparison | prior-briefs Select scope / Document lookup |
 | Briefs: newest-first short search; plausible newer candidates resolved; 1–2 concrete gap refinements; `has_more` not an obligation to read older matches | prior-briefs Document lookup; uncertainty is narrowly disclosed, not an exhaustive claim |
 | Briefs: one linked result/type/date and short explanation; ties/file-date fallback; no survey unless requested | prior-briefs Document lookup and answer rules |

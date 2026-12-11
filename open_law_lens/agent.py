@@ -8,9 +8,9 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
-from .cache import cluster_id_from_cluster, normalize_citation
+from .authority_qa import AuthorityQuoteAnchor, AuthoritySource, Range
+from .cache import normalize_citation
 from .citation_links import cited_case_links
-from .client import cluster_citation_line, cluster_title
 from .rules import cited_rule_links, parse_rule_citation
 from .statutes import cited_statute_links, parse_statute_citation
 
@@ -67,32 +67,6 @@ class _CitationHint:
     start_offset: int
     end_offset: int
     authority_key: tuple[str, str]
-
-
-@dataclass(frozen=True)
-class CaseExport:
-    manifest_path: Path
-    case_dir: Path
-    case_count: int
-    text_sources: list[CaseTextSource]
-    statute_count: int = 0
-    rule_count: int = 0
-    agent_answer_count: int = 0
-    prior_brief_count: int = 0
-
-    @property
-    def authority_count(self) -> int:
-        return (
-            self.case_count
-            + self.statute_count
-            + self.rule_count
-            + self.agent_answer_count
-            + self.prior_brief_count
-        )
-
-
-def _json_dumps(value: Any) -> str:
-    return json.dumps(value, ensure_ascii=False, indent=2, sort_keys=True)
 
 
 def _pi_text_from_content(content: Any) -> str:
@@ -376,6 +350,67 @@ def resolved_agent_quote_spans(
     return spans
 
 
+_AUTHORITY_QUOTE_RE = re.compile(r'“([^”]{1,1600})”|"([^"]{1,1600})"')
+_QUOTE_TYPOGRAPHY = str.maketrans('‘’“”‐‑', "''\"\"--")
+
+
+def _authority_quote_key(text: str, markers: dict[int, int], start: int, end: int
+                         ) -> tuple[str, list[Range]]:
+    chars: list[str] = []
+    offsets: list[Range] = []
+    index = start
+    while index < end:
+        if index in markers:
+            index = markers[index]
+            continue
+        stop = index + 1
+        while stop < end and unicodedata.combining(text[stop]):
+            stop += 1
+        piece = unicodedata.normalize('NFC', text[index:stop]).translate(_QUOTE_TYPOGRAPHY)
+        if piece.isspace():
+            if chars and chars[-1] != ' ':
+                chars.append(' ')
+                offsets.append((index, stop))
+        else:
+            chars.extend(piece)
+            offsets.extend([(index, stop)] * len(piece))
+        index = stop
+    if chars and chars[-1] == ' ':
+        chars.pop()
+        offsets.pop()
+    return ''.join(chars), offsets
+
+
+def authority_quote_anchors(raw: str, rendered: str, offset_map: list[int],
+                            source: AuthoritySource) -> tuple[AuthorityQuoteAnchor, ...]:
+    """Verify continuous quotations without crossing rendered opinion boundaries."""
+    candidates = []
+    for match in _AUTHORITY_QUOTE_RE.finditer(raw):
+        start, end = match.span(1 if match.group(1) is not None else 2)
+        phrase = rendered[offset_map[start]:offset_map[end]]
+        if '\n\n' not in raw[start:end] and len(QUOTE_WORD_RE.findall(phrase)) >= 2:
+            key, _ = _authority_quote_key(phrase, {}, 0, len(phrase))
+            if key:
+                candidates.append(((start, end), key))
+    if not candidates:
+        return ()
+    hits: dict[str, list[Range]] = {key: [] for _, key in candidates}
+    markers = dict(source.markers)
+    for start, end in source.sections:
+        opinion, offsets = _authority_quote_key(source.text, markers, start, end)
+        for key, matches in hits.items():
+            pos = opinion.find(key)
+            while pos >= 0:
+                stop = pos + len(key)
+                if (_canonical_match_has_word_boundaries(opinion, pos, stop)
+                        and (not pos or offsets[pos] != offsets[pos - 1])
+                        and (stop == len(offsets) or offsets[stop] != offsets[stop - 1])):
+                    matches.append((offsets[pos][0], offsets[stop - 1][1]))
+                pos = opinion.find(key, pos + 1)
+    return tuple(AuthorityQuoteAnchor(answer, tuple(hits[key]))
+                 for answer, key in candidates if hits[key])
+
+
 def _canonical_quote_text(text: str) -> tuple[str, list[tuple[int, int]]]:
     chars: list[str] = []
     offsets: list[tuple[int, int]] = []
@@ -532,269 +567,3 @@ def _preferred_quote_authority_key(
     if nearby_prior_briefs:
         return min(nearby_prior_briefs, key=lambda hint: hint.start_offset).authority_key
     return None
-
-
-def export_selected_cases(
-    client: Any,
-    clusters: list[dict[str, Any]],
-    case_dir: Path,
-) -> CaseExport:
-    return export_selected_authorities(client, clusters, [], [], case_dir)
-
-
-def export_selected_authorities(
-    client: Any,
-    clusters: list[dict[str, Any]],
-    statutes: list[dict[str, Any]],
-    rules: list[dict[str, Any]] | None,
-    case_dir: Path,
-    agent_answers: list[dict[str, Any]] | None = None,
-    prior_briefs: list[dict[str, Any]] | None = None,
-) -> CaseExport:
-    case_dir.mkdir(parents=True, exist_ok=True)
-    manifest_cases: list[dict[str, Any]] = []
-    manifest_statutes: list[dict[str, Any]] = []
-    manifest_rules: list[dict[str, Any]] = []
-    manifest_agent_answers: list[dict[str, Any]] = []
-    manifest_prior_briefs: list[dict[str, Any]] = []
-    text_sources: list[CaseTextSource] = []
-    rules = rules or []
-    agent_answers = agent_answers or []
-    prior_briefs = prior_briefs or []
-
-    for cluster in clusters:
-        cluster_id = cluster_id_from_cluster(cluster)
-        if not cluster_id:
-            continue
-        title = cluster_title(cluster)
-        citation = cluster_citation_line(cluster)
-        opinions = client.reader_opinions(client.fetch_cluster_opinions(cluster))
-        opinion_entries: list[dict[str, Any]] = []
-        for opinion in opinions:
-            opinion_id = str(opinion.get("id") or "").strip()
-            if not opinion_id:
-                continue
-            display = client.opinion_display(opinion)
-            if not display.text:
-                continue
-            filename = f"cluster_{cluster_id}_opinion_{opinion_id}.txt"
-            text_path = case_dir / filename
-            header = (
-                f"Title: {title}\n"
-                f"Citation: {citation}\n"
-                f"Cluster ID: {cluster_id}\n"
-                f"Opinion ID: {opinion_id}\n"
-                f"Source field: {display.source_field}\n\n"
-            )
-            text_path.write_text(header + display.text, encoding="utf-8")
-            opinion_entries.append(
-                {
-                    "opinion_id": opinion_id,
-                    "text_path": str(text_path),
-                    "source_field": display.source_field,
-                }
-            )
-            text_sources.append(
-                CaseTextSource(
-                    cluster_id=cluster_id,
-                    opinion_id=opinion_id,
-                    title=title,
-                    citation=citation,
-                    text_path=str(text_path),
-                    text=display.text,
-                )
-            )
-        if opinion_entries:
-            manifest_cases.append(
-                {
-                    "cluster_id": cluster_id,
-                    "title": title,
-                    "citation": citation,
-                    "opinions": opinion_entries,
-                }
-            )
-
-    for statute in statutes:
-        statute_id = str(statute.get("statute_id") or "").strip()
-        title = str(statute.get("title") or "").strip()
-        citation = str(statute.get("citation") or "").strip()
-        text = str(statute.get("text") or "").strip()
-        if not statute_id or not text:
-            continue
-        filename = f"statute_{re.sub(r'[^A-Za-z0-9_.-]+', '_', statute_id)}.txt"
-        text_path = case_dir / filename
-        header = (
-            f"Title: {title}\n"
-            f"Citation: {citation}\n"
-            f"Statute ID: {statute_id}\n"
-            f"Source URL: {statute.get('source_url') or ''}\n\n"
-        )
-        text_path.write_text(header + text, encoding="utf-8")
-        manifest_statutes.append(
-            {
-                "statute_id": statute_id,
-                "title": title,
-                "citation": citation,
-                "text_path": str(text_path),
-                "source_url": str(statute.get("source_url") or ""),
-            }
-        )
-        text_sources.append(
-            CaseTextSource(
-                cluster_id="",
-                opinion_id="",
-                title=title,
-                citation=citation,
-                text_path=str(text_path),
-                text=text,
-                authority_type="statute",
-                statute_id=statute_id,
-            )
-        )
-
-    for rule in rules:
-        rule_id = str(rule.get("rule_id") or "").strip()
-        title = str(rule.get("title") or "").strip()
-        citation = str(rule.get("citation") or "").strip()
-        text = str(rule.get("text") or "").strip()
-        if not rule_id or not text:
-            continue
-        filename = f"rule_{re.sub(r'[^A-Za-z0-9_.-]+', '_', rule_id)}.txt"
-        text_path = case_dir / filename
-        header = (
-            f"Title: {title}\n"
-            f"Citation: {citation}\n"
-            f"Rule ID: {rule_id}\n"
-            f"Source URL: {rule.get('source_url') or ''}\n\n"
-        )
-        text_path.write_text(header + text, encoding="utf-8")
-        manifest_rules.append(
-            {
-                "rule_id": rule_id,
-                "title": title,
-                "citation": citation,
-                "text_path": str(text_path),
-                "source_url": str(rule.get("source_url") or ""),
-            }
-        )
-        text_sources.append(
-            CaseTextSource(
-                cluster_id="",
-                opinion_id="",
-                title=title,
-                citation=citation,
-                text_path=str(text_path),
-                text=text,
-                authority_type="rule",
-                rule_id=rule_id,
-            )
-        )
-
-    for answer in agent_answers:
-        answer_id = str(answer.get("answer_id") or "").strip()
-        title = str(answer.get("title") or "").strip()
-        mode = str(answer.get("mode") or "").strip()
-        text = str(answer.get("text") or "").strip()
-        if not answer_id or not text:
-            continue
-        filename = f"agent_answer_{re.sub(r'[^A-Za-z0-9_.-]+', '_', answer_id)}.txt"
-        text_path = case_dir / filename
-        header = (
-            f"Title: {title or 'Saved agent answer'}\n"
-            f"Agent answer ID: {answer_id}\n"
-            f"Agent mode: {mode}\n"
-            f"Saved at: {answer.get('saved_at') or answer.get('added_at') or ''}\n"
-            "Source type: saved agent answer, not legal authority\n\n"
-        )
-        text_path.write_text(header + text, encoding="utf-8")
-        manifest_agent_answers.append(
-            {
-                "answer_id": answer_id,
-                "title": title,
-                "mode": mode,
-                "text_path": str(text_path),
-                "saved_at": str(answer.get("saved_at") or answer.get("added_at") or ""),
-                "source_type": "saved_agent_answer",
-            }
-        )
-        text_sources.append(
-            CaseTextSource(
-                cluster_id="",
-                opinion_id="",
-                title=title,
-                citation="Saved agent answer",
-                text_path=str(text_path),
-                text=text,
-                authority_type="agent_answer",
-                agent_answer_id=answer_id,
-            )
-        )
-
-    for brief in prior_briefs:
-        brief_id = str(brief.get("brief_id") or "").strip()
-        title = str(brief.get("title") or "Untitled prior brief").strip()
-        text = str(brief.get("text") or "").strip()
-        if not brief_id or not text:
-            continue
-        filename = f"prior_brief_{re.sub(r'[^A-Za-z0-9_.-]+', '_', brief_id)}.txt"
-        text_path = case_dir / filename
-        header = (
-            f"Title: {title}\n"
-            f"Prior brief ID: {brief_id}\n"
-            f"Document type: {brief.get('document_type') or 'Prior brief'}\n"
-            f"Document date: {brief.get('document_date') or ''}\n"
-            "Source type: prior advocacy, not legal authority\n\n"
-        )
-        text_path.write_text(header + text, encoding="utf-8")
-        manifest_prior_briefs.append(
-            {
-                "brief_id": brief_id,
-                "title": title,
-                "document_type": str(brief.get("document_type") or "Prior brief"),
-                "document_date": str(brief.get("document_date") or ""),
-                "text_path": str(text_path),
-                "source_type": "prior_advocacy",
-            }
-        )
-        text_sources.append(
-            CaseTextSource(
-                cluster_id="",
-                opinion_id="",
-                title=title,
-                citation=str(brief.get("document_date") or "Prior brief"),
-                text_path=str(text_path),
-                text=text,
-                authority_type="prior_brief",
-                prior_brief_id=brief_id,
-            )
-        )
-
-    manifest = {
-        "cases": manifest_cases,
-        "statutes": manifest_statutes,
-        "rules": manifest_rules,
-        "agent_answers": manifest_agent_answers,
-        "prior_briefs": manifest_prior_briefs,
-        "instructions": (
-            "Use only these selected Open Law Lens Research Cache materials. "
-            "Within this manifest, quote exact continuous phrases only from selected "
-            "cases, statutes, rules, and prior briefs. A separately checked current-case "
-            "Statement of Case and Facts may also be quoted as factual context when "
-            "provided in the runtime prompt. "
-            "Saved agent answers are prior analysis for context, not legal authority or a "
-            "source of direct quotations. Prior briefs are prior advocacy, not legal authority; "
-            "they may be quoted only when clearly identified as prior briefing."
-        ),
-    }
-    manifest_path = case_dir / "manifest.json"
-    manifest_path.write_text(_json_dumps(manifest) + "\n", encoding="utf-8")
-    return CaseExport(
-        manifest_path=manifest_path,
-        case_dir=case_dir,
-        case_count=len(manifest_cases),
-        statute_count=len(manifest_statutes),
-        rule_count=len(manifest_rules),
-        agent_answer_count=len(manifest_agent_answers),
-        prior_brief_count=len(manifest_prior_briefs),
-        text_sources=text_sources,
-    )

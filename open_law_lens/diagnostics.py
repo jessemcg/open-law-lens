@@ -14,7 +14,7 @@ RESOURCES = (
     "scripts/open-law-lens-agent-vte.sh", "scripts/stage-pi-settings.py", "scripts/open-law-lens-standalone.sh", "scripts/standalone-runtime.py",
     ".pi/SYSTEM.md", ".pi/extensions/open-law-lens-followup-bridge.ts",
     *[f".pi/skills/{name}/SKILL.md" for name in (
-        "legal-researcher", "law-question", "research-cache", "prior-briefs",
+        "legal-researcher", "law-question", "this-authority", "prior-briefs",
         "case-assessment", "subsequent-treatment", "argument-analysis")],
     "open-law-lens-icon.png", "open-law-lens-icon.svg", "open-law-lens-icon-symbolic.svg",
     "scripts/open-law-lens.desktop.in",

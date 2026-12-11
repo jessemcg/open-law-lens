@@ -66,10 +66,8 @@ def activate(app):
 
     def fingerprint():
         original = rows(window)
-        checks = [r.get_child().get_last_child().get_last_child().get_active()
-                  for r in original if r.get_selectable()]
         scroller = window.case_list.get_ancestor(ui.Gtk.ScrolledWindow)
-        return (original, window.case_list.get_selected_row(), checks,
+        return (original, window.case_list.get_selected_row(),
                 scroller.get_vadjustment().get_value(),
                 window.client.cache.active_research_set_metadata())
 
@@ -83,16 +81,14 @@ def activate(app):
             window.case_list.select_row(rule)
             assert window._selected_rule["rule_id"] == "CRC:8.11"
             assert "Rule text" in window._reader_text
-            print("RULE activation PASS; Tab twice then Space checks its agent checkbox", flush=True)
+            print("RULE activation PASS", flush=True)
         elif name == "F8":
             rule = next(r for r in rows(window) if getattr(r, "_open_law_lens_authority_type", "") == "rule")
-            assert window.client.cache.is_rule_agent_selected("CRC:8.11")
-            assert rule.get_child().get_last_child().get_last_child().get_active()
-            rule.get_child().get_last_child().get_first_child().emit("clicked")
+            rule.get_child().get_last_child().emit("clicked")
             assert not window.client.cache.list_rule_entries()
             assert len(window.client.cache.list_statute_entries()) == 1
             assert [r._open_law_lens_cache_count for r in rows(window) if not r.get_selectable()] == [1, 1, 1, 1]
-            print("CHECK persistence + typed REMOVE/count PASS", flush=True)
+            print("Typed REMOVE/count PASS", flush=True)
         elif name == "F11":
             states = (ui.Gtk.StateFlags.SELECTED, ui.Gtk.StateFlags.PRELIGHT,
                       ui.Gtk.StateFlags.SELECTED | ui.Gtk.StateFlags.PRELIGHT,

@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Any
 
 from .argument_analysis import AnalysisProvenance, PrepProvenance
+from .authority_qa import AuthorityQA
 from .case_titles import cluster_short_title_value
 from .citation_model import (
     canonicalize_cluster_citations,
@@ -861,13 +862,6 @@ class JsonCache:
         self.mark_active_research_set_dirty()
         return True
 
-    def selected_case_entries(self) -> list[dict[str, Any]]:
-        return [
-            entry
-            for entry in self.list_case_entries()
-            if bool(entry.get("agent_selected"))
-        ]
-
     @_synchronized
     def upsert_statute(self, statute: dict[str, Any]) -> str:
         statute_id = str(statute.get("statute_id") or "").strip()
@@ -931,13 +925,6 @@ class JsonCache:
         index[statute_id] = entry
         self.write_statute_index(index)
         self.mark_active_research_set_dirty()
-
-    def selected_statute_entries(self) -> list[dict[str, Any]]:
-        return [
-            entry
-            for entry in self.list_statute_entries()
-            if bool(entry.get("agent_selected"))
-        ]
 
     @_synchronized
     def remove_statute(self, statute_id: str) -> bool:
@@ -1017,13 +1004,6 @@ class JsonCache:
         index[rule_id] = entry
         self.write_rule_index(index)
         self.mark_active_research_set_dirty()
-
-    def selected_rule_entries(self) -> list[dict[str, Any]]:
-        return [
-            entry
-            for entry in self.list_rule_entries()
-            if bool(entry.get("agent_selected"))
-        ]
 
     @_synchronized
     def remove_rule(self, rule_id: str) -> bool:
@@ -1109,13 +1089,6 @@ class JsonCache:
         self.write_prior_brief_index(index)
         self.mark_active_research_set_dirty()
 
-    def selected_prior_brief_entries(self) -> list[dict[str, Any]]:
-        return [
-            entry
-            for entry in self.list_prior_brief_entries()
-            if bool(entry.get("agent_selected"))
-        ]
-
     @_synchronized
     def remove_prior_brief(self, brief_id: str) -> bool:
         index = self.read_prior_brief_index()
@@ -1140,6 +1113,7 @@ class JsonCache:
         question: str = "",
         prep: PrepProvenance | None = None,
         analysis: AnalysisProvenance | None = None,
+        authority_qa: AuthorityQA | None = None,
     ) -> str:
         clean_text = text.strip()
         if not clean_text:
@@ -1158,6 +1132,11 @@ class JsonCache:
             prefix = "prep-"
             identity = f"\0brief-prep\0{prep.case_number}\0{prep.kind}\0".encode("ascii") + identity
             provenance = {"brief_prep": prep.payload()}
+        if mode == "authority":
+            prefix = "authority-"
+            if authority_qa is not None:
+                source = json.dumps(authority_qa.source.payload(), sort_keys=True).encode("ascii")
+                identity = b"\0authority-qa-v1\0" + source + b"\0" + identity
         answer_id = prefix + hashlib.sha256(identity).hexdigest()[:24]
         now = _utc_now()
         index = self.read_agent_answer_index()
@@ -1180,6 +1159,8 @@ class JsonCache:
             "last_accessed": now,
             **provenance,
         }
+        if mode == "authority" and authority_qa is not None:
+            answer["authority_qa"] = authority_qa.payload()
         self.write_json(self.agent_answer_path(answer_id), answer)
         index[answer_id] = {
             **existing,
@@ -1240,13 +1221,6 @@ class JsonCache:
         index[answer_id] = entry
         self.write_agent_answer_index(index)
         self.mark_active_research_set_dirty()
-
-    def selected_agent_answer_entries(self) -> list[dict[str, Any]]:
-        return [
-            entry
-            for entry in self.list_agent_answer_entries()
-            if bool(entry.get("agent_selected"))
-        ]
 
     @_synchronized
     def remove_agent_answer(self, answer_id: str) -> bool:

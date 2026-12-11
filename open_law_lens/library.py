@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Any, Callable, Iterator
 
 from .argument_analysis import AnalysisProvenance, PrepProvenance
+from .authority_qa import AuthorityQA
 from .cache import JsonCache, cluster_id_from_cluster, normalize_citation, resource_id_from_url
 from .case_titles import cluster_short_title_value, normalize_case_title
 from .citation_model import (
@@ -1422,13 +1423,13 @@ class CaseLibrary:
         self.update_case_opinion_ids(cluster_id, [opinion_id])
         return opinion_id
 
-    def read_opinion(self, opinion_id: str) -> dict[str, Any] | None:
+    def read_opinion(self, opinion_id: str, *, touch_access: bool = True) -> dict[str, Any] | None:
         with self.connection() as conn:
             row = conn.execute(
                 "SELECT opinion_json FROM opinions WHERE opinion_id = ?",
                 (opinion_id,),
             ).fetchone()
-            if row is not None:
+            if row is not None and touch_access:
                 conn.execute(
                     "UPDATE opinions SET last_accessed = ? WHERE opinion_id = ?",
                     (_utc_now(), opinion_id),
@@ -2219,6 +2220,7 @@ class CaseLibrary:
                         question=str(item.payload.get("question") or ""),
                         analysis=analysis,
                         prep=None if analysis else PrepProvenance.from_payload(item.payload.get("brief_prep")),
+                        authority_qa=AuthorityQA.from_payload(item.payload.get("authority_qa")),
                     )
                     if item.agent_selected:
                         cache.set_agent_answer_selected(answer_id or item.authority_id, True)

@@ -45,7 +45,7 @@ DEEP_REVIEW_TASKS = {
     AGENT_PROFILE_ASSESS_ARGUMENT: "Case Question",
     TASK_SCRUTINIZE: "Scrutinize Arguments",
     AGENT_PROFILE_LAW: "Law",
-    AGENT_PROFILE_RESEARCH_CACHE: "Research Cache",
+    AGENT_PROFILE_RESEARCH_CACHE: "This Authority",
     AGENT_PROFILE_PRIOR_BRIEFS: "Prior Briefs",
     AGENT_PROFILE_SUBSEQUENT_TREATMENT: "Subsequent Treatment",
 }

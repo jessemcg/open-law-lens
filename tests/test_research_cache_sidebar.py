@@ -178,19 +178,26 @@ class SidebarTests(unittest.TestCase):
         self.assertNotIn("statutes_header", [r._open_law_lens_cache_section for r in rows(self.window)])
         self.assertEqual(self.window.case_list.get_selected_row()._open_law_lens_authority_type, "case")
 
-    def test_action_rail_keeps_typed_callbacks(self):
+    def test_rows_have_no_checkboxes_and_keep_typed_remove_callbacks(self):
+        self.cache.set_rule_agent_selected('CRC:8.11', True)  # historical flag is inert
         self.window.render()
+
+        def descendants(widget):
+            while widget:
+                yield widget
+                yield from descendants(widget.get_first_child())
+                widget = widget.get_next_sibling()
+
+        self.assertFalse(any(isinstance(w, Gtk.CheckButton)
+                             for w in descendants(self.window.case_list.get_first_child())))
+        self.assertTrue(self.cache.is_rule_agent_selected('CRC:8.11'))
         for row in rows(self.window):
             if not row.get_selectable():
                 continue
             kind, identifier = row._open_law_lens_authority_type, row._open_law_lens_authority_id
-            rail = row.get_child().get_last_child()
-            self.assertTrue(rail.has_css_class("cache-row-actions"))
-            check = rail.get_last_child()
-            check.set_active(True)
-            getter = {"case": "is_agent_selected", "agent_answer": "is_agent_answer_selected"}.get(kind, "is_" + kind + "_agent_selected")
-            self.assertTrue(getattr(self.cache, getter)(identifier))
-            rail.get_first_child().emit("clicked")
+            remove_button = row.get_child().get_last_child()
+            self.assertTrue(remove_button.has_css_class('cache-row-remove-button'))
+            remove_button.emit('clicked')
             remove = "_on_remove_" + ("cached_" if kind in ("case", "statute", "rule") else "") + kind + "_clicked"
             self.assertEqual(getattr(self.window, remove).call_args.args[1], identifier)
 
@@ -365,18 +372,9 @@ class SidebarTests(unittest.TestCase):
                                 self.assertEqual(subtitle.get_opacity(), 1)
                                 color = subtitle.get_style_context().get_color()
                                 self.assertAlmostEqual(color.alpha, fg_alpha if hc else .85, places=2)
-                            rail = box.get_last_child()
-                            check = rail.get_last_child()
-                            check_node = check.get_first_child()
-                            for checked in (False, True):
-                                check.set_active(checked)
-                                border = paint(check_node, actual, Gtk.render_background, (50, 0))
-                                self.assertGreaterEqual(contrast(border, actual), 3)
-                                interior = paint(check_node, actual)
-                                self.assertGreaterEqual(contrast(border, interior), 3)
-                                minima["indicator"] = min(minima["indicator"], contrast(border, actual), contrast(border, interior))
                             if hover or selected:
-                                color = rail.get_first_child().get_style_context().get_color()
+                                remove_button = box.get_last_child()
+                                color = remove_button.get_first_child().get_style_context().get_color()
                                 ratio = contrast(blend(rgb(color), actual, color.alpha), actual)
                                 self.assertGreaterEqual(ratio, 3)
                                 minima["indicator"] = min(minima["indicator"], ratio)
@@ -397,9 +395,6 @@ class SidebarTests(unittest.TestCase):
         self.window.render(select_rule_id="CRC:8.11")
         before = rows(self.window)
         selected = self.window.case_list.get_selected_row()
-        checks = [r.get_child().get_last_child().get_last_child() for r in before if r.get_selectable()]
-        checks[0].set_active(True)
-        values = [check.get_active() for check in checks]
         metadata = self.cache.active_research_set_metadata()
         OpenLawLensWindow._watch_research_cache_appearance(window)
         manager = Adw.StyleManager.get_default()
@@ -412,7 +407,6 @@ class SidebarTests(unittest.TestCase):
                 self.assertEqual(window.case_list.has_css_class("cache-high-contrast"), manager.get_high_contrast())
                 self.assertEqual(rows(self.window), before)
                 self.assertIs(self.window.case_list.get_selected_row(), selected)
-                self.assertEqual([check.get_active() for check in checks], values)
                 self.assertEqual(self.cache.active_research_set_metadata(), metadata)
         finally:
             manager.set_color_scheme(original)

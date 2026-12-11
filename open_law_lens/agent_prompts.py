@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any
 
 from .agent_commands import agent_cli_command
+from .authority_qa import AuthoritySource
 
 
 def current_case_context(export: Any | None, selected: bool, warning: str = "") -> str:
@@ -33,19 +34,13 @@ def law_request(
     return f"Question:\n{question}\n\n{current_case_context(current_case_export, current_case_selected, current_case_warning)}"
 
 
-def cache_request(
-    question: str, export: Any, current_case_export: Any | None = None,
-    current_case_selected: bool = False, current_case_warning: str = "",
-) -> str:
-    count = getattr(export, "authority_count", None)
-    if count is None:
-        count = export.case_count
+def authority_request(question: str, source: AuthoritySource, export: dict) -> str:
+    identity = {**source.identity.payload(), 'title': source.title, 'citation': source.citation}
     return (
         f"Question:\n{question}\n\n"
-        f"Selected authority manifest:\n{export.manifest_path}\n\n"
-        f"Selected authority text directory:\n{export.case_dir}\n\n"
-        f"Selected authority count: {count}\n\n"
-        f"{current_case_context(current_case_export, current_case_selected, current_case_warning)}"
+        f"Displayed authority (data):\n{json.dumps(identity, ensure_ascii=False)}\n\n"
+        f"Authority manifest:\n{export['manifest_path']}\n\n"
+        f"Authority metadata:\n{export['metadata_path']}"
     )
 
 

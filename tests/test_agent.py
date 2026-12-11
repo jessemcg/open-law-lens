@@ -10,8 +10,6 @@ from open_law_lens.agent import (
     CaseTextSource,
     count_pi_final_answers_from_jsonl,
     pi_session_log_matches_cwd,
-    export_selected_authorities,
-    export_selected_cases,
     extract_latest_pi_final_answer_from_jsonl,
     extract_quoted_phrases,
     find_latest_pi_session_log_for_cwd,
@@ -19,7 +17,6 @@ from open_law_lens.agent import (
     resolve_quote_target,
     resolved_agent_quote_spans,
 )
-from open_law_lens.library import DisplayText
 
 
 def _write_jsonl(path: Path, rows: list[object]) -> None:
@@ -30,24 +27,6 @@ def _write_jsonl(path: Path, rows: list[object]) -> None:
                 handle.write(row + "\n")
             else:
                 handle.write(json.dumps(row) + "\n")
-
-
-class DummyClient:
-    def fetch_cluster_opinions(self, _cluster: dict[str, object]) -> list[dict[str, object]]:
-        return [{"id": 10, "plain_text": "The juvenile court found active risk today."}]
-
-    def reader_opinions(
-        self,
-        opinions: list[dict[str, object]],
-    ) -> list[dict[str, object]]:
-        return opinions
-
-    def opinion_display(self, opinion: dict[str, object]) -> DisplayText:
-        return DisplayText(
-            text=str(opinion["plain_text"]),
-            source_field="plain_text",
-            page_markers=[],
-        )
 
 
 class AgentTests(unittest.TestCase):
@@ -483,107 +462,6 @@ class AgentTests(unittest.TestCase):
             (rule_target.authority_type, rule_target.rule_id),
             ("rule", "CRC:8.11"),
         )
-
-    def test_export_selected_cases_writes_manifest_and_text_sources(self) -> None:
-        with tempfile.TemporaryDirectory() as temp_dir:
-            export = export_selected_cases(
-                DummyClient(),
-                [
-                    {
-                        "id": 42,
-                        "case_name": "Example v. State",
-                        "citations": [{"volume": "1", "reporter": "Cal.", "page": "2"}],
-                    }
-                ],
-                Path(temp_dir) / "selected_cases",
-            )
-            self.assertEqual(export.case_count, 1)
-            self.assertEqual(len(export.text_sources), 1)
-            manifest = json.loads(export.manifest_path.read_text(encoding="utf-8"))
-            self.assertEqual(manifest["cases"][0]["cluster_id"], "42")
-            self.assertIn("active risk today", Path(export.text_sources[0].text_path).read_text())
-
-    def test_export_selected_authorities_writes_statutes(self) -> None:
-        with tempfile.TemporaryDirectory() as temp_dir:
-            export = export_selected_authorities(
-                DummyClient(),
-                [],
-                [
-                    {
-                        "statute_id": "WIC:300",
-                        "title": "Welfare and Institutions Code section 300",
-                        "citation": "Welf. & Inst. Code, § 300",
-                        "source_url": "https://example.test",
-                        "text": "300. A child comes within jurisdiction.",
-                    }
-                ],
-                [],
-                Path(temp_dir) / "selected_authorities",
-            )
-
-            self.assertEqual(export.case_count, 0)
-            self.assertEqual(export.statute_count, 1)
-            self.assertEqual(export.authority_count, 1)
-            manifest = json.loads(export.manifest_path.read_text(encoding="utf-8"))
-            self.assertEqual(manifest["statutes"][0]["statute_id"], "WIC:300")
-            self.assertIn("300. A child", Path(export.text_sources[0].text_path).read_text())
-
-    def test_export_selected_authorities_writes_rules(self) -> None:
-        with tempfile.TemporaryDirectory() as temp_dir:
-            export = export_selected_authorities(
-                DummyClient(),
-                [],
-                [],
-                [
-                    {
-                        "rule_id": "CRC:8.11",
-                        "title": "California Rules of Court, rule 8.11",
-                        "citation": "Cal. Rules of Court, rule 8.11",
-                        "source_url": "https://example.test",
-                        "text": "Rule 8.11. Scope.",
-                    }
-                ],
-                Path(temp_dir) / "selected_authorities",
-            )
-
-            self.assertEqual(export.case_count, 0)
-            self.assertEqual(export.rule_count, 1)
-            self.assertEqual(export.authority_count, 1)
-            manifest = json.loads(export.manifest_path.read_text(encoding="utf-8"))
-            self.assertEqual(manifest["rules"][0]["rule_id"], "CRC:8.11")
-            self.assertIn("Rule 8.11.", Path(export.text_sources[0].text_path).read_text())
-
-    def test_export_selected_authorities_writes_agent_answers_as_context(self) -> None:
-        with tempfile.TemporaryDirectory() as temp_dir:
-            export = export_selected_authorities(
-                DummyClient(),
-                [],
-                [],
-                [],
-                Path(temp_dir) / "selected_authorities",
-                [
-                    {
-                        "answer_id": "abc123",
-                        "title": "Removal assessment",
-                        "mode": "appeal",
-                        "text": "The removal issue is strong.",
-                        "saved_at": "2026-07-06T12:00:00+00:00",
-                    }
-                ],
-            )
-
-            self.assertEqual(export.agent_answer_count, 1)
-            self.assertEqual(export.authority_count, 1)
-            self.assertEqual(export.text_sources[0].authority_type, "agent_answer")
-            self.assertEqual(export.text_sources[0].agent_answer_id, "abc123")
-            manifest = json.loads(export.manifest_path.read_text(encoding="utf-8"))
-            self.assertEqual(manifest["agent_answers"][0]["answer_id"], "abc123")
-            self.assertEqual(manifest["agent_answers"][0]["source_type"], "saved_agent_answer")
-            self.assertIn("not legal authority", manifest["instructions"])
-            answer_text = Path(export.text_sources[0].text_path).read_text(encoding="utf-8")
-            self.assertIn("Source type: saved agent answer, not legal authority", answer_text)
-            self.assertIn("The removal issue is strong.", answer_text)
-
 
 if __name__ == "__main__":
     unittest.main()

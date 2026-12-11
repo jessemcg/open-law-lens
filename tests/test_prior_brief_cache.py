@@ -41,7 +41,7 @@ class PriorBriefCacheTests(unittest.TestCase):
             cache.set_prior_brief_agent_selected(brief_id, True)
 
             self.assertEqual(brief_id, "a" * 64)
-            self.assertEqual(len(cache.selected_prior_brief_entries()), 1)
+            self.assertTrue(cache.list_prior_brief_entries()[0]["agent_selected"])
             self.assertEqual(cache.read_prior_brief(brief_id)["text"], _brief_payload()["text"])
 
     def test_metadata_refresh_can_avoid_dirtying_active_research_set(self) -> None:

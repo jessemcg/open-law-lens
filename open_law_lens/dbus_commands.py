@@ -25,8 +25,8 @@ DBUS_COMMAND_GROUPS = (
                 action_name="submit_speech_law_question",
             ),
             DbusCommand(
-                title="Submit speech Research Cache question",
-                description="Read /dev/shm/speech.txt and submit it to the Research Cache mode.",
+                title="Submit speech This Authority question",
+                description="Read /dev/shm/speech.txt and ask about the authority displayed in the reader.",
                 action_name="submit_speech_cache_question",
             ),
             DbusCommand(

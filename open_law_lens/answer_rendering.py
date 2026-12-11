@@ -5,7 +5,8 @@ import re
 from dataclasses import dataclass
 from typing import Any, Callable
 
-from .agent import CaseTextSource, QuoteTarget, resolved_agent_quote_spans
+from .agent import CaseTextSource, QuoteTarget, authority_quote_anchors, resolved_agent_quote_spans
+from .authority_qa import AuthorityQA, AuthoritySource
 from .citation_links import citation_italic_spans, collect_authority_links, CitationContext
 from .rules import RuleLink
 from .statutes import StatuteLink
@@ -23,6 +24,7 @@ class AnswerStyle:
 class PreparedAnswer:
     text: str
     styles: tuple[AnswerStyle, ...]
+    authority_qa: AuthorityQA | None = None
 
 
 def prepare_answer(
@@ -31,6 +33,7 @@ def prepare_answer(
     sources: list[CaseTextSource],
     format_text: Callable[[str], tuple[str, list[tuple[int, int, str]], list[int]]],
     external_links: Callable[[str], list[tuple[int, int, str]]],
+    authority: AuthoritySource | None = None,
 ) -> PreparedAnswer:
     """Resolve source/quote scans and parse markup using immutable input snapshots."""
     quotes = resolved_agent_quote_spans(text, sources) if mode in {'case', 'brief'} else []
@@ -56,10 +59,17 @@ def prepare_answer(
         if span.target is not None:
             styles.append(AnswerStyle(offset_map[span.start_offset],
                                       offset_map[span.end_offset], 'quote', span.target))
+    qa = None
+    if mode == 'authority' and authority is not None:
+        anchors = authority_quote_anchors(text, rendered, offset_map, authority)
+        qa = AuthorityQA(authority.identity, anchors)
+        for anchor in anchors:
+            start, end = anchor.answer
+            styles.append(AnswerStyle(offset_map[start], offset_map[end], 'quote', anchor))
     external = external_links(rendered)
     occupied = [(s.start, s.end) for s in styles if s.kind in {'quote', 'title'}]
     occupied.extend((start, end) for start, end, _url in external)
-    kinds = ('case', 'statute', 'rule') if mode in {'general', 'appeal'} else ('statute', 'rule')
+    kinds = ('case', 'statute', 'rule') if mode in {'general', 'appeal', 'authority'} else ('statute', 'rule')
     for link in collect_authority_links(rendered, context=CitationContext(
             california=True, declaration_source=text),
                                         kinds=kinds, occupied_ranges=occupied):
@@ -67,4 +77,4 @@ def prepare_answer(
         styles.append(AnswerStyle(link.start_offset, link.end_offset, kind, link))
     styles.extend(AnswerStyle(start, end, 'external', url)
                   for start, end, url in external)
-    return PreparedAnswer(rendered, tuple(styles))
+    return PreparedAnswer(rendered, tuple(styles), qa)

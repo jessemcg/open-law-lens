@@ -378,7 +378,7 @@ class CacheTests(unittest.TestCase):
             cache.set_agent_selected("42", True)
             cache.upsert_cluster(cluster)
             self.assertTrue(cache.is_agent_selected("42"))
-            self.assertEqual(cache.selected_case_entries()[0]["cluster_id"], "42")
+            self.assertTrue(cache.list_case_entries()[0]["agent_selected"])
 
     def test_upsert_and_selection_updates_are_serialized(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
@@ -421,7 +421,7 @@ class CacheTests(unittest.TestCase):
             cache.set_agent_answer_selected(answer_id, True)
 
             self.assertTrue(cache.is_agent_answer_selected(answer_id))
-            self.assertEqual(cache.selected_agent_answer_entries()[0]["answer_id"], answer_id)
+            self.assertTrue(cache.list_agent_answer_entries()[0]["agent_selected"])
             self.assertTrue(cache.remove_agent_answer(answer_id))
             self.assertEqual(cache.list_agent_answer_entries(), [])
             self.assertIsNone(cache.read_agent_answer(answer_id))
@@ -643,7 +643,7 @@ class CacheTests(unittest.TestCase):
 
             self.assertEqual(cache.read_cached_statute("WIC:300"), statute)
             self.assertTrue(cache.is_statute_agent_selected("WIC:300"))
-            self.assertEqual(cache.selected_statute_entries()[0]["statute_id"], "WIC:300")
+            self.assertTrue(cache.list_statute_entries()[0]["agent_selected"])
 
     def test_statute_reupsert_preserves_added_at_and_updates_loaded_order(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
@@ -701,7 +701,7 @@ class CacheTests(unittest.TestCase):
 
             self.assertEqual(cache.read_cached_rule("CRC:8.11"), rule)
             self.assertTrue(cache.is_rule_agent_selected("CRC:8.11"))
-            self.assertEqual(cache.selected_rule_entries()[0]["rule_id"], "CRC:8.11")
+            self.assertTrue(cache.list_rule_entries()[0]["agent_selected"])
 
     def test_rule_reupsert_preserves_added_at_and_updates_loaded_order(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
@@ -1046,7 +1046,7 @@ class CacheTests(unittest.TestCase):
             self.assertEqual(cache.list_case_entries(), [])
             self.assertEqual(cache.list_agent_answer_entries(), [])
             self.assertIsNone(cache.active_research_set_metadata())
-            self.assertFalse(cache.selected_case_entries())
+            self.assertFalse(cache.list_case_entries())
             self.assertTrue((root / "lookups").is_dir())
             self.assertTrue((root / "clusters").is_dir())
             self.assertTrue((root / "opinions").is_dir())
@@ -1077,7 +1077,7 @@ class CacheTests(unittest.TestCase):
             self.assertIsNone(cache.reader_position("case", "42"))
             self.assertEqual(cache.reader_highlights("case", "42"), [])
             self.assertIsNone(cache.read_agent_answer(answer_id))
-            self.assertFalse(cache.selected_case_entries())
+            self.assertFalse(cache.list_case_entries())
             self.assertTrue((root / "lookups").is_dir())
             self.assertTrue((root / "clusters").is_dir())
             self.assertTrue((root / "opinions").is_dir())

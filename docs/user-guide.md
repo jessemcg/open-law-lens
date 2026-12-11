@@ -283,24 +283,34 @@ There are five Pi-backed workflows (plus local Search Briefs):
   Pi to search and extract authority through Open Law Lens CLI commands. If
   the pinned current-case SOCF is checked, the app also exports it as factual
   context for that question.
-- Cache: ask about authorities marked in the current Research Cache. The app
-  exports the selected authorities into a temporary workspace. The pinned
-  current-case SOCF is added only when its checkmark is active. Pi treats the
-  marked authorities as legal authority and the SOCF as factual context,
-  allowing comparisons such as which marked case is most analogous to the
-  current case. A checked SOCF can also be used by itself for a factual Cache
-  question. Short exact quotations from the checked SOCF are linked to the
-  Statement of Case and Facts reader, like quotations from marked authorities;
-  the SOCF remains factual context, not legal authority.
-- Prior Briefs: ask a closed-corpus question across the indexed ODT prior-brief
-  archive. This remains separate from Research Cache questions and does not use
-  web search.
+- **This Authority**: open a case, statute, or court rule, then select **This Authority**
+  just after **Law**, or press `Ctrl+Shift+Q`. Press Enter to ask about the entire
+  displayed edition, not just the visible page or selected text. It works without
+  a Research Cache row. A brief, saved answer, or current-case document is not an
+  eligible source. No other authority, brief, answer, or SOCF is included; Pi
+  does not research outside law.
+- **Prior Briefs**: ask a closed-corpus question across the indexed ODT prior-brief
+  archive. The checked Current Case may supply factual context, as in Law.
 - Case Question: type the precise neutral legal question against an ODT or PDF
   fact pattern. The app extracts the fact pattern into a temporary workspace,
   launches Pi in Appeal mode, and directs it to research California law through
   the preloaded Legal Researcher workflow.
 - Subsequent Treatment: analyze verified later published cases treating the
   currently viewed case, within the fixed discovery and recovery ceilings below.
+
+**This Authority** leaves you where you were reading until you click a verified
+quotation. The linked words jump to the exact passage and use **Linked Text
+Color**. If the wording occurs more than once, the reader shows a count and
+Previous/Next controls. Unverified quotations are shown as plain text. A new
+question uses the authority open when you press Enter; follow-ups keep their
+original source even if you browse elsewhere. The follow-up tooltip names it.
+
+**Save** keeps the answer and its verified passage positions, not a second copy
+of the authority. Reopened answers and restored Research Sets link only to the
+same local edition. If it is missing or has changed, the answer remains readable
+and Lens explains why the quote links are unavailable. Historical Research Cache
+answers remain readable. Research Cache rows still open when selected and retain
+their remove buttons; there are no row checkboxes.
 
 While reading an opinion, click **Find in Prior Briefs** (the folder-search icon beside the case title). Lens updates the local brief index and opens the first matching passage. **Previous** and **Next** move between occurrences across briefs; **Back to case** returns to the opinion. The search recognizes full case names, known reporter citations, and supported `Name, supra` references after an identifying mention. It does not infer bare surnames, `Id.`, or `Ibid.` No AI query is sent.
 
@@ -317,14 +327,14 @@ the shared submit button is gone.
 
 ### Live follow-ups
 
-Law, Research Cache, and Prior Briefs use two equal-width composer fields;
+Law, This Authority, and Prior Briefs use two equal-width composer fields;
 Search Briefs and Case Question show only the main input. **New question…**
 starts a new agent query when you press Enter, using the currently selected
 scope and replacing the current conversation. **Follow up…** continues the
 live Pi conversation when you press Enter. It never invokes the new-query
 launcher, refreshes sources, or
 creates a replacement session. The field shows the live workflow (for example
-Law or Research Cache) in its tooltip, so changing the left-hand scope cannot
+Law or This Authority) in its tooltip, so changing the left-hand scope cannot
 silently retarget it, and it preserves the live session's launch context and
 restrictions rather than the currently selected scope.
 
@@ -352,7 +362,8 @@ and focuses the follow-up field without submitting. `submit_speech_agent_followu
 reads `/dev/shm/speech.txt`, normalizes it, and submits it through the same
 controller as Enter. The existing `submit_speech_law_question`,
 `submit_speech_cache_question`, and `submit_speech_brief_question` actions keep
-starting new sessions. A successful `gdbus` activation only means the app
+starting new sessions; `submit_speech_cache_question` now asks about This Authority.
+A successful `gdbus` activation only means the app
 received the action; the app reports delivery acceptance or failure.
 
 ### Quiet startup and task-time guidance
@@ -362,7 +373,7 @@ Pi or model authorization. Saved material and local exact-phrase search do not
 need Agent setup. There is no setup wizard or diagnostics item in the app menu.
 
 Law questions, Case Question and Subsequent Treatment need a CourtListener API
-token: add it in **Settings → General**, Save, then retry. Research Cache and
+token: add it in **Settings → General**, Save, then retry. This Authority and
 Prior Briefs questions do not require that token. All new Agent sessions need Pi,
 GTK 4 VTE terminal support and an available authorized model. If prompted, open
 Pi and use `/login`, or choose an available model in **Settings → Agent Model**.
@@ -446,7 +457,7 @@ paths/counts/status, target identity, and shell-quoted command strings.
 | Workflow key | Mode | Workflow skill | Legal Researcher |
 |---|---|---|---|
 | `law` | `general` | `law-question` | Yes |
-| `research_cache` | `case` | `research-cache` | No |
+| `research_cache` (compatibility key) | `authority` | `this-authority` | No |
 | `prior_briefs` | `brief` | `prior-briefs` | No |
 | `assess_argument` | `appeal` | `case-assessment` | Yes |
 | `subsequent_treatment` | `general` | `subsequent-treatment` | Yes |
@@ -499,7 +510,7 @@ by general web search. In Law, Case Assessment, Subsequent Treatment, and all
 Scrutinize Arguments variants, selecting a case with `extract-case` (or `extract`
 when it detects a case) automatically allows one Scholar recovery if the
 Library/CourtListener/slip baseline has no text or lacks official reporter pages.
-Search results alone never open a browser. Research Cache and Prior Briefs
+Search results alone never open a browser. This Authority and Prior Briefs
 remain closed-corpus, and statutes and rules do not gain Scholar recovery.
 
 All research-capable modes also follow the skill's bounded execution contract:

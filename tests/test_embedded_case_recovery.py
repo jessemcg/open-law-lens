@@ -263,7 +263,7 @@ class EmbeddedCaseRecoveryTests(unittest.TestCase):
                 self.assertTrue(selected["attempted"])
                 self.assertFalse(repeated["attempted"])
                 self.assertTrue(repeated["previous_attempt"])
-        for mode, profile in (("case", "research_cache"), ("brief", "prior_briefs")):
+        for mode, profile in (("authority", "research_cache"), ("brief", "prior_briefs")):
             plain, explicit = self.agent(["extract-case", CAPTION], ["extract-case", CAPTION, "--recover-official"],
                                          mode=mode, profile=profile)
             self.assertNotIn("official_recovery", plain[1])

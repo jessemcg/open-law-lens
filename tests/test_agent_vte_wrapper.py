@@ -31,7 +31,7 @@ class AgentVteWrapperTests(unittest.TestCase):
         skill = project / ".pi" / "skills" / "legal-researcher" / "SKILL.md"
         skill.parent.mkdir(parents=True)
         skill.write_text("---\nname: legal-researcher\ndescription: Test.\n---\n", encoding="utf-8")
-        for name in ("law-question", "research-cache", "prior-briefs", "case-assessment", "subsequent-treatment", "argument-analysis"):
+        for name in ("law-question", "this-authority", "prior-briefs", "case-assessment", "subsequent-treatment", "argument-analysis"):
             workflow_skill = project / ".pi" / "skills" / name / "SKILL.md"
             workflow_skill.parent.mkdir(parents=True)
             workflow_skill.write_text(f"---\nname: {name}\ndescription: Test.\n---\n")
@@ -134,7 +134,7 @@ class AgentVteWrapperTests(unittest.TestCase):
     def test_metrics_all_pi_workflows_keep_tools_and_session_transport(self) -> None:
         if not (PROJECT_DIR.parent / "PiRunMetrics/launch_adapter.py").is_file():
             self.skipTest("Optional PiRunMetrics adapter absent; standalone acceptance runs independently")
-        for mode, workflow in (("general", "law"), ("case", "research_cache"),
+        for mode, workflow in (("general", "law"), ("authority", "research_cache"),
                                ("brief", "prior_briefs"), ("appeal", "assess_argument"),
                                ("general", "subsequent_treatment")):
             with self.subTest(workflow=workflow), tempfile.TemporaryDirectory() as d:
@@ -155,7 +155,7 @@ class AgentVteWrapperTests(unittest.TestCase):
     def test_wrapper_loads_followup_bridge_without_widening_tools(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
             root = Path(temp_dir)
-            args, _ = self._run(root, "case", with_bridge=True)
+            args, _ = self._run(root, "authority", with_bridge=True)
             extensions = [
                 Path(args[i + 1]).name
                 for i, arg in enumerate(args)
@@ -223,7 +223,7 @@ class AgentVteWrapperTests(unittest.TestCase):
 
     def test_shared_runtime_profile_keeps_all_five_fixed_workflows(self) -> None:
         workflows = (("general", "law", "law-question"),
-                     ("case", "research_cache", "research-cache"),
+                     ("authority", "research_cache", "this-authority"),
                      ("brief", "prior_briefs", "prior-briefs"),
                      ("appeal", "assess_argument", "case-assessment"),
                      ("general", "subsequent_treatment", "subsequent-treatment"))
@@ -300,7 +300,7 @@ class AgentVteWrapperTests(unittest.TestCase):
 
     def test_closed_corpus_mode_disables_skill_and_web_search(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
-            args, stderr = self._run(Path(temp_dir), "case")
+            args, stderr = self._run(Path(temp_dir), "authority")
             for flag in (
                 "--no-extensions",
                 "--no-skills",
@@ -325,7 +325,7 @@ class AgentVteWrapperTests(unittest.TestCase):
 
     def test_all_profiles_ignore_obsolete_web_override_and_need_no_external_packages(self) -> None:
         for mode, profile in (("general", "law"), ("appeal", "assess_argument"),
-                              ("general", "subsequent_treatment"), ("case", "research_cache"),
+                              ("general", "subsequent_treatment"), ("authority", "research_cache"),
                               ("brief", "prior_briefs")):
             with self.subTest(profile=profile), tempfile.TemporaryDirectory() as directory:
                 root = Path(directory)
@@ -349,7 +349,7 @@ class AgentVteWrapperTests(unittest.TestCase):
                 {
                     "OPEN_LAW_LENS_AGENT_PROMPT_FILE": str(prompt),
                     "OPEN_LAW_LENS_AGENT_WORKSPACE": str(workspace),
-                    "OPEN_LAW_LENS_AGENT_MODE": "case",
+                    "OPEN_LAW_LENS_AGENT_MODE": "authority",
                     "OPEN_LAW_LENS_PROJECT_DIR": str(project),
                     "OPEN_LAW_LENS_PI_BIN": str(pi),
                 }
@@ -513,7 +513,7 @@ class AgentVteWrapperTests(unittest.TestCase):
         self.assertNotIn("`## Cal-ICWA Inquiry`", text)
         self.assertNotIn("`## Assessment`", text)
 
-    def _minimal_env(self, root: Path, mode: str = "case") -> dict[str, str]:
+    def _minimal_env(self, root: Path, mode: str = "authority") -> dict[str, str]:
         project, workspace, prompt = self._fixture(root)
         pi, output = self._fake_pi(root)
         env = os.environ.copy()

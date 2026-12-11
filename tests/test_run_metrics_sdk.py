@@ -9,6 +9,7 @@ import unittest
 from types import SimpleNamespace
 
 from open_law_lens import agent_prompts
+from open_law_lens.authority_qa import authority_source
 
 from open_law_lens.agent import extract_latest_pi_final_answer_from_jsonl, PiSessionSnapshotCache
 import test_agent_vte_wrapper as wrapper_tests
@@ -23,7 +24,7 @@ class RunMetricsSDKTests(unittest.TestCase):
         if not node or not collector.is_file():
             self.skipTest('Installed Node and sibling PiRunMetrics required for offline SDK acceptance')
         helper = wrapper_tests.AgentVteWrapperTests()
-        for mode, workflow in [('general', 'law'), ('case', 'research_cache'), ('brief', 'prior_briefs'),
+        for mode, workflow in [('general', 'law'), ('authority', 'research_cache'), ('brief', 'prior_briefs'),
                                ('appeal', 'assess_argument'), ('general', 'subsequent_treatment'),
                                ('general', 'analyze_rb'), ('general', 'analyze_aob'), ('general', 'analyze_motion')]:
             with self.subTest(workflow=workflow), tempfile.TemporaryDirectory() as d:
@@ -41,7 +42,9 @@ class RunMetricsSDKTests(unittest.TestCase):
                 literal = 'CANARY initial {literal} /skill:not-expanded é'
                 requests = {
                     'law': agent_prompts.law_request(literal, export, True),
-                    'research_cache': agent_prompts.cache_request(literal, export, export, True),
+                    'research_cache': agent_prompts.authority_request(
+                        literal, authority_source('rule', 'CRC:8.11', 'current', 'Rule 8.11', '', 'Synthetic rule.'),
+                        {'manifest_path': workspace / 'manifest.json', 'metadata_path': workspace / 'metadata.json'}),
                     'prior_briefs': agent_prompts.briefs_request(literal, workspace / 'briefs.sqlite3', 7),
                     'assess_argument': agent_prompts.assessment_request(literal, export),
                     'subsequent_treatment': agent_prompts.treatment_request(literal, '42', '10 Cal.App.5th 25'),
@@ -90,7 +93,7 @@ class RunMetricsSDKTests(unittest.TestCase):
                     data.pop('session_file')
                     # Follow-ups stay in the original session's preloaded workflow,
                     # with no new skill selection or prompt-template expansion.
-                    skill_names = {'law': 'law-question', 'research_cache': 'research-cache',
+                    skill_names = {'law': 'law-question', 'research_cache': 'this-authority',
                         'prior_briefs': 'prior-briefs', 'assess_argument': 'case-assessment',
                         'subsequent_treatment': 'subsequent-treatment'}
                     skill = 'argument-analysis' if workflow.startswith('analyze_') else skill_names[workflow]

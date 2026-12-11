@@ -56,7 +56,7 @@ class PiInstallLayoutTests(unittest.TestCase):
     def test_embedded_five_profiles_execute_shell_directly_with_managed_node_ready(self):
         harness = wrapper_fixture.AgentVteWrapperTests()
         self.enterContext(patch.dict(os.environ, OPEN_LAW_LENS_CLI_BIN='/bin/true'))
-        for mode, workflow in [('general', 'law'), ('case', 'research_cache'), ('brief', 'prior_briefs'), ('appeal', 'assess_argument'), ('general', 'subsequent_treatment')]:
+        for mode, workflow in [('general', 'law'), ('authority', 'research_cache'), ('brief', 'prior_briefs'), ('appeal', 'assess_argument'), ('general', 'subsequent_treatment')]:
             with self.subTest(workflow=workflow), tempfile.TemporaryDirectory() as directory:
                 root = Path(directory)
                 pi = self.executable(root / 'official/bin/pi', '#!/bin/bash\nprintf "%s\\n" "$@" > "$CAPTURE_ARGS"\n')

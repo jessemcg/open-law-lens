@@ -7,10 +7,6 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from open_law_lens.agent import export_selected_authorities
-from open_law_lens.agent_prompts import cache_request
-from open_law_lens.fact_patterns import export_fact_pattern
-from test_agent import DummyClient
 import test_agent_vte_wrapper as wrapper_tests
 
 WRAPPER = wrapper_tests.WRAPPER
@@ -19,7 +15,7 @@ PROJECT = Path(__file__).resolve().parents[1]
 RESEARCH_SKILL = PROJECT / '.pi/skills/legal-researcher/SKILL.md'
 WORKFLOWS = (
     ('general', 'law', 'law-question', True),
-    ('case', 'research_cache', 'research-cache', False),
+    ('authority', 'research_cache', 'this-authority', False),
     ('brief', 'prior_briefs', 'prior-briefs', False),
     ('appeal', 'assess_argument', 'case-assessment', True),
     ('general', 'subsequent_treatment', 'subsequent-treatment', True),
@@ -115,10 +111,10 @@ class WorkflowSkillTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             harness = wrapper_tests.AgentVteWrapperTests()
-            env = harness._minimal_env(root, 'case')
+            env = harness._minimal_env(root, 'authority')
             env['PATH'] = os.environ['PATH']
             env.pop('OPEN_LAW_LENS_AGENT_PROFILE_KEY', None)
-            target = root / 'project/.pi/skills/research-cache/SKILL.md'
+            target = root / 'project/.pi/skills/this-authority/SKILL.md'
             target.chmod(0)
             try:
                 result = subprocess.run(['bash', str(WRAPPER)], env=env, capture_output=True, text=True)
@@ -133,7 +129,7 @@ class WorkflowSkillTests(unittest.TestCase):
         failures = [(mode, workflow, f'.pi/skills/{name}/SKILL.md', empty)
                     for mode, workflow, name, _ in WORKFLOWS for empty in (False, True)]
         failures += [('general', 'law', '.pi/skills/legal-researcher/SKILL.md', True),
-                     ('case', 'research_cache', '.pi/SYSTEM.md', True)]
+                     ('authority', 'research_cache', '.pi/SYSTEM.md', True)]
         for mode, workflow, resource, empty in failures:
             with self.subTest(mode=mode, resource=resource, empty=empty), tempfile.TemporaryDirectory() as directory:
                 root = Path(directory)
@@ -149,7 +145,7 @@ class WorkflowSkillTests(unittest.TestCase):
                 self.assertEqual(result.returncode, 2, result.stderr)
                 self.assertIn(str(target), result.stderr)
                 self.assertFalse((root / 'pi-arguments.txt').exists())
-        for mode, workflow in (('case', 'law'), ('general', 'research_cache'), ('appeal', 'law'),
+        for mode, workflow in (('authority', 'law'), ('general', 'research_cache'), ('appeal', 'law'),
                                ('brief', 'assess_argument'), ('invalid', ''), ('general', '../../escape')):
             with self.subTest(mode=mode, workflow=workflow), tempfile.TemporaryDirectory() as directory:
                 root = Path(directory)
@@ -181,11 +177,13 @@ class WorkflowSkillTests(unittest.TestCase):
                     self.assertIn(phrase, text)
         law = ' '.join(assembled('law').split())
         self.assertIn("unless the user's question explicitly requires federal law", law)
-        cache = ' '.join(assembled('research_cache').split())
-        for phrase in ('unselected Open Law Lens cache or library', 'two to five words',
-                       'saved agent answers as prior analysis', 'SOCF alone', 'same paragraph',
-                       'not a source merely mentioned inside it'):
-            self.assertIn(phrase, cache)
+        authority = ' '.join(assembled('research_cache').split())
+        for phrase in ('read every text part in manifest order', 'one supplied edition',
+                       'Do not seek outside law', 'normally 6–12 words and usually 8–10',
+                       'negations, conditions, qualifications, and exceptions',
+                       'bridge separate opinions', 'pinpoint only when the supplied edition supports it',
+                       'do not take an extra turn'):
+            self.assertIn(phrase, authority)
         briefs = ' '.join(assembled('prior_briefs').split())
         for phrase in ('exact Markdown link returned by search',
                        'two to ten words (2–10), copied as exact continuous phrases'):
@@ -280,54 +278,6 @@ class WorkflowSkillTests(unittest.TestCase):
         for _, workflow, _, _ in WORKFLOWS:
             if workflow != 'law':
                 self.assertNotIn('answer the new question', assembled(workflow))
-
-    def test_cache_navigation_cue_keeps_source_inspection_and_corpus_boundaries(self):
-        cache = ' '.join(assembled('research_cache').split())
-        for phrase in (
-            "manifest's `text_path` entries",
-            'For a question only about the current-case facts, use the supplied extracted factual-text path directly',
-            'verify quotations in the source text itself',
-            'Skip the manifest if the needed evidence is already available',
-            'a targeted lookup within the declared selected export is allowed',
-            'qualify any material gap; do not broaden the corpus',
-            'Do not use web browsing or unselected Open Law Lens cache or library materials',
-        ):
-            self.assertIn(phrase, cache)
-
-    def test_cache_request_locates_selected_sources_and_facts_without_a_listing(self):
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            selected = export_selected_authorities(
-                DummyClient(), [{'id': 42, 'case_name': 'Example v. State'}],
-                [{'statute_id': 'TEST:1', 'citation': 'Test Code, § 1',
-                  'text': 'Notice must be given.'}], [], root / 'selected',
-            )
-            request = cache_request('What do the selected sources say about risk and notice?', selected)
-            manifest_path = request.split('Selected authority manifest:\n', 1)[1].splitlines()[0]
-            manifest = json.loads(Path(manifest_path).read_text())
-            opinion = Path(manifest['cases'][0]['opinions'][0]['text_path'])
-            statute = Path(manifest['statutes'][0]['text_path'])
-            self.assertEqual(opinion.parent, selected.case_dir)
-            self.assertEqual(statute.parent, selected.case_dir)
-            self.assertIn('active risk today', opinion.read_text())
-            self.assertIn('Notice must be given.', statute.read_text())
-            # If a listed path fails, another selected file is still usable;
-            # the manifest is not a substitute for the missing source's text.
-            opinion.unlink()
-            self.assertFalse(opinion.exists())
-            self.assertNotIn('active risk today', json.dumps(manifest))
-            self.assertIn('Notice must be given.', statute.read_text())
-
-            fact_source = root / 'facts.odt'
-            fact_source.touch()
-            with patch('open_law_lens.fact_patterns.extract_fact_pattern_text',
-                       return_value='The hearing occurred on Monday.'):
-                facts = export_fact_pattern(fact_source, root / 'factual_context')
-            empty = export_selected_authorities(DummyClient(), [], [], [], root / 'empty')
-            facts_only = cache_request('When was the hearing?', empty, facts, True)
-            self.assertIn('Selected authority count: 0', facts_only)
-            text_path = facts_only.split('Extracted fact-pattern text: ', 1)[1].splitlines()[0]
-            self.assertEqual(Path(text_path).read_text(), 'The hearing occurred on Monday.\n')
 
     def test_case_search_failure_guidance_preserves_sources(self):
         text = ' '.join(RESEARCH_SKILL.read_text().split())

@@ -9,6 +9,7 @@ from types import SimpleNamespace
 import unittest
 
 from open_law_lens import agent_prompts as prompts
+from open_law_lens.authority_qa import authority_source
 
 
 class RequestBuilderTests(unittest.TestCase):
@@ -16,13 +17,15 @@ class RequestBuilderTests(unittest.TestCase):
         self.question = '  Literal {question} {broken "quotes" O’Brien 日本語\n/skill:not-a-command $(touch /tmp/never)  '
         self.fact = SimpleNamespace(text_path=Path('/tmp/a {fact} é.txt'),
             source_copy_path=Path('/tmp/source "fact".odt'), source_path=Path('/original/fact.pdf'))
-        self.authorities = SimpleNamespace(manifest_path=Path('/tmp/manifest {x}.json'),
-            case_dir=Path('/tmp/authorities é'), authority_count=7)
+        self.authority = authority_source('statute', 'CIV:43.5', 'official', 'Civil Code § 43.5',
+                                          'Civ. Code, § 43.5', 'Unstaged text must not appear in the prompt.')
+        self.export = {'manifest_path': Path('/tmp/manifest {x}.json'),
+                       'metadata_path': Path('/tmp/metadata.json')}
 
     def test_questions_are_literal_and_requests_do_not_load_configuration(self):
         requests = (
             prompts.law_request(self.question),
-            prompts.cache_request(self.question, self.authorities),
+            prompts.authority_request(self.question, self.authority, self.export),
             prompts.briefs_request(self.question, Path('/tmp/snapshot {x}.sqlite3'), 42),
             prompts.assessment_request(self.question, self.fact),
         )
@@ -30,9 +33,11 @@ class RequestBuilderTests(unittest.TestCase):
             self.assertIn(self.question, request)
             self.assertNotIn('You are the', request)
             self.assertNotIn('Treat the supplied', request)
-        self.assertIn(str(self.authorities.manifest_path), requests[1])
-        self.assertIn(str(self.authorities.case_dir), requests[1])
-        self.assertIn('Selected authority count: 7', requests[1])
+        self.assertIn(str(self.export['manifest_path']), requests[1])
+        self.assertIn(str(self.export['metadata_path']), requests[1])
+        self.assertIn('Civil Code § 43.5', requests[1])
+        self.assertNotIn(self.authority.text, requests[1])
+        self.assertNotIn('factual context', requests[1])
         self.assertIn('Indexed brief count: 42', requests[2])
         self.assertIn('/tmp/snapshot {x}.sqlite3', requests[2])
         for path in (self.fact.text_path, self.fact.source_copy_path, self.fact.source_path):
@@ -41,7 +46,6 @@ class RequestBuilderTests(unittest.TestCase):
     def test_context_states_and_paths_in_all_ordinary_requests(self):
         factories = (
             lambda **kwargs: prompts.law_request(self.question, **kwargs),
-            lambda **kwargs: prompts.cache_request(self.question, self.authorities, **kwargs),
             lambda **kwargs: prompts.briefs_request(self.question, Path('/tmp/snapshot'), 0, **kwargs),
         )
         for factory in factories:
@@ -53,8 +57,6 @@ class RequestBuilderTests(unittest.TestCase):
             self.assertIn('Selected; available.', available)
             self.assertIn(str(self.fact.text_path), available)
             self.assertIn(str(self.fact.source_copy_path), available)
-        legacy = SimpleNamespace(manifest_path=Path('/tmp/m'), case_dir=Path('/tmp/c'), case_count=2)
-        self.assertIn('Selected authority count: 2', prompts.cache_request('', legacy))
 
     def test_treatment_commands_keep_exact_shell_safe_arguments(self):
         title = 'O\'Brien "Fictional" v. State; $(false) {x} é'

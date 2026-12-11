@@ -41,14 +41,14 @@ workflow="${OPEN_LAW_LENS_AGENT_PROFILE_KEY:-}"
 if [[ -z "$workflow" ]]; then
   case "$agent_mode" in
     general) workflow=law ;;
-    case) workflow=research_cache ;;
+    authority) workflow=research_cache ;;
     brief) workflow=prior_briefs ;;
     appeal) workflow=assess_argument ;;
   esac
 fi
 case "$agent_mode:$workflow" in
   general:law) workflow_name=law-question ;;
-  case:research_cache) workflow_name=research-cache ;;
+  authority:research_cache) workflow_name=this-authority ;;
   brief:prior_briefs) workflow_name=prior-briefs ;;
   appeal:assess_argument) workflow_name=case-assessment ;;
   general:subsequent_treatment) workflow_name=subsequent-treatment ;;
@@ -185,6 +185,17 @@ export OPEN_LAW_LENS_CACHE_DIR="$cache_root"
 [[ -z "$library_db" ]] || export OPEN_LAW_LENS_LIBRARY_DB="$library_db"
 [[ -z "$prior_briefs_db" ]] || export OPEN_LAW_LENS_PRIOR_BRIEFS_DB="$prior_briefs_db"
 [[ -z "$prior_briefs_dir" ]] || export OPEN_LAW_LENS_PRIOR_BRIEFS_DIR="$prior_briefs_dir"
+if [[ "$workflow_name" == this-authority ]]; then
+  # This workflow has no authorized live Lens data, even when invoked directly.
+  export OPEN_LAW_LENS_CACHE_DIR="$workspace/research-cache"
+  export OPEN_LAW_LENS_LIBRARY_DB="$workspace/local-library.sqlite3"
+  export OPEN_LAW_LENS_PRIOR_BRIEFS_DB="$workspace/local-briefs.sqlite3"
+  export OPEN_LAW_LENS_PRIOR_BRIEFS_DIR="$workspace/local-briefs"
+  export OPEN_LAW_LENS_CONFIG="$workspace/local-config.json"
+  export OPEN_LAW_LENS_CASE_ROOTS="$workspace/local-cases"
+  export OPEN_LAW_LENS_CURRENT_CASE_FILE="$workspace/local-current-case"
+  unset COURTLISTENER_TOKEN
+fi
 
 prompt="$(<"$prompt_file")"
 tools="read,bash,grep,find,ls"

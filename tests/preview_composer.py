@@ -88,7 +88,7 @@ def activate(app):
         window.set_child(composer)
     window.set_title("Synthetic Composer — isolated acceptance")
     window.set_default_size(wide, height)
-    modes = (ui.AGENT_MODE_GENERAL, ui.AGENT_MODE_CASE, ui.AGENT_MODE_BRIEF,
+    modes = (ui.AGENT_MODE_GENERAL, ui.AGENT_MODE_AUTHORITY, ui.AGENT_MODE_BRIEF,
              ui.QUERY_MODE_BRIEF_SEARCH, ui.AGENT_MODE_APPEAL)
     controls = composer.get_first_child()
     assert controls.has_css_class("composer-controls")

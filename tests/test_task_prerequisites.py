@@ -195,8 +195,9 @@ class TaskPrerequisiteTests(unittest.TestCase):
 
     def test_all_workflows_both_modes_block_before_preparation(self):
         w = self.window
+        w._reader_authority_view = object()
         for standalone in (False, True):
-            for mode in (ui.AGENT_MODE_GENERAL, ui.AGENT_MODE_CASE, ui.AGENT_MODE_BRIEF,
+            for mode in (ui.AGENT_MODE_GENERAL, ui.AGENT_MODE_AUTHORITY, ui.AGENT_MODE_BRIEF,
                          ui.AGENT_MODE_APPEAL, 'treatment'):
                 with self.subTest(standalone=standalone, mode=mode), patch.object(ui, 'standalone', return_value=standalone):
                     self.token = ''
@@ -208,7 +209,7 @@ class TaskPrerequisiteTests(unittest.TestCase):
                     else:
                         w._on_agent_launch(None)
                     self.drain()
-                    expected = tasks.Reason.MODELS_EMPTY if mode in (ui.AGENT_MODE_CASE, ui.AGENT_MODE_BRIEF) else tasks.Reason.TOKEN
+                    expected = tasks.Reason.MODELS_EMPTY if mode in (ui.AGENT_MODE_AUTHORITY, ui.AGENT_MODE_BRIEF) else tasks.Reason.TOKEN
                     self.assertEqual(w._set_status.call_args.args[0], tasks.MESSAGES[expected])
                     self.assertEqual(w.answer, 'Existing answer')
                     self.assertIs(w.session, original_session)

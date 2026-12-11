@@ -15,7 +15,7 @@ from open_law_lens.app import (
     AGENT_ANSWER_MIN_HEIGHT,
     AGENT_MODE_APPEAL,
     AGENT_MODE_BRIEF,
-    AGENT_MODE_CASE,
+    AGENT_MODE_AUTHORITY,
     AGENT_MODE_GENERAL,
     AGENT_MODE_ICONS,
     AGENT_PROFILE_BY_MODE,
@@ -211,7 +211,7 @@ class AppReaderPayloadTests(unittest.TestCase):
     def test_agent_modes_keep_workflow_identity_independent_of_shared_selection(self) -> None:
         self.assertEqual(AGENT_PROFILE_BY_MODE["general"], AGENT_PROFILE_LAW)
         self.assertEqual(
-            AGENT_PROFILE_BY_MODE["case"],
+            AGENT_PROFILE_BY_MODE[AGENT_MODE_AUTHORITY],
             AGENT_PROFILE_RESEARCH_CACHE,
         )
         self.assertEqual(
@@ -733,8 +733,8 @@ class AppReaderPayloadTests(unittest.TestCase):
             },
         )
         self.assertEqual(
-            QUERY_MODE_PRESENTATION[AGENT_MODE_CASE]["description"],
-            "Uses marked cache items and the checked Current Case.",
+            QUERY_MODE_PRESENTATION[AGENT_MODE_AUTHORITY]["description"],
+            "Uses only the case, statute, or court rule displayed in the reader.",
         )
         self.assertEqual(
             QUERY_MODE_PRESENTATION[AGENT_MODE_BRIEF]["description"],
@@ -753,13 +753,13 @@ class AppReaderPayloadTests(unittest.TestCase):
         self.assertEqual(
             [
                 QUERY_MODE_LABELS[AGENT_MODE_GENERAL],
-                QUERY_MODE_LABELS[AGENT_MODE_CASE],
+                QUERY_MODE_LABELS[AGENT_MODE_AUTHORITY],
                 QUERY_MODE_LABELS[AGENT_MODE_BRIEF],
                 QUERY_MODE_LABELS[QUERY_MODE_BRIEF_SEARCH],
             ],
             [
                 "Law",
-                "Research Cache",
+                "This Authority",
                 "Prior Briefs",
                 "Search Briefs",
             ],
@@ -785,7 +785,7 @@ class AppReaderPayloadTests(unittest.TestCase):
 
         self.assertEqual(
             [button.get_label() for button in children],
-            [AGENT_MODE_GENERAL, AGENT_MODE_CASE, AGENT_MODE_BRIEF,
+            [AGENT_MODE_GENERAL, AGENT_MODE_AUTHORITY, AGENT_MODE_BRIEF,
              QUERY_MODE_BRIEF_SEARCH],
         )
         self.assertEqual(len(children), 4)
@@ -851,7 +851,7 @@ class AppReaderPayloadTests(unittest.TestCase):
         self.assertEqual(
             [strip.get_first_child().get_child().get_last_child().get_text(),
              strip.get_first_child().get_next_sibling().get_child().get_last_child().get_text()],
-            ["Law", "Research Cache"],
+            ["Law", "This Authority"],
         )
         self.assertEqual(strip.get_last_child().get_child().get_last_child().get_text(),
                          "Search Briefs")
@@ -1018,6 +1018,9 @@ class AppReaderPayloadTests(unittest.TestCase):
             def set_tooltip_text(self, tooltip: str) -> None:
                 self.tooltip = tooltip
 
+            def update_property(self, properties, values):
+                self.description = dict(zip(properties, values))[Gtk.AccessibleProperty.DESCRIPTION]
+
         class FakeRow:
             def __init__(self) -> None:
                 self.homogeneous = True
@@ -1074,6 +1077,9 @@ class AppReaderPayloadTests(unittest.TestCase):
             def set_tooltip_text(self, tooltip: str) -> None:
                 self.tooltip = tooltip
 
+            def update_property(self, properties, values):
+                self.description = dict(zip(properties, values))[Gtk.AccessibleProperty.DESCRIPTION]
+
         class FakeTerminal:
             def __init__(self) -> None:
                 self.focused = False
@@ -1099,14 +1105,14 @@ class AppReaderPayloadTests(unittest.TestCase):
             _agent_terminal=terminal,
             _agent_ask_row=FakeRow(),
             _selected_agent_mode=AGENT_MODE_GENERAL,
-            _agent_followup_live_mode=AGENT_MODE_CASE,
+            _agent_followup_live_mode=AGENT_MODE_AUTHORITY,
             subviews=[],
             statuses=[],
         )
         window._set_agent_subview = lambda name: window.subviews.append(name)
         window._set_composer_busy = lambda text: window.statuses.append(text)
         window._agent_followup_session_active = lambda: True
-        window._live_agent_workflow_label = lambda: "Research Cache"
+        window._live_agent_workflow_label = lambda: "This Authority"
         window._refresh_agent_followup_state = (
             lambda: OpenLawLensWindow._refresh_agent_followup_state(window)
         )
@@ -1882,7 +1888,7 @@ class AppReaderPayloadTests(unittest.TestCase):
         )
         self.assertEqual(window._agent_answer_buffer.created_props[0]["weight"], Pango.Weight.BOLD)
 
-        for mode in (AGENT_MODE_GENERAL, AGENT_MODE_CASE, AGENT_MODE_BRIEF):
+        for mode in (AGENT_MODE_GENERAL, "case", AGENT_MODE_BRIEF):
             with self.subTest(mode=mode):
                 window = DummyWindow()
                 window._agent_mode = mode
@@ -2370,13 +2376,13 @@ class AppReaderPayloadTests(unittest.TestCase):
             DummyClient(),  # type: ignore[arg-type]
             Path("/tmp/prompt.txt"),
             Path("/tmp/workspace"),
-            "case",
+            AGENT_MODE_AUTHORITY,
         )
 
         self.assertEqual(env["OPEN_LAW_LENS_AGENT_PROFILE_KEY"], "research_cache")
-        self.assertEqual(env["OPEN_LAW_LENS_AGENT_MODE"], "case")
+        self.assertEqual(env["OPEN_LAW_LENS_AGENT_MODE"], "authority")
         self.assertIn("OPEN_LAW_LENS_PI_BIN", env)
-        self.assertNotIn("OPEN_LAW_LENS_LIBRARY_DB", env)
+        self.assertEqual(env["OPEN_LAW_LENS_LIBRARY_DB"], "/tmp/workspace/local-library.sqlite3")
 
     def test_agent_launch_env_includes_explicit_pi_profile(self) -> None:
         class DummyClient:
@@ -2424,42 +2430,6 @@ class AppReaderPayloadTests(unittest.TestCase):
         self.assertEqual(env["OPEN_LAW_LENS_PI_MODEL"], "gemini-3.6-flash")
         self.assertEqual(env["OPEN_LAW_LENS_PI_THINKING"], "high")
 
-    def test_case_agent_request_ignores_retired_prompt_and_adds_context(self) -> None:
-        class DummyWindow:
-            pass
-
-        authority_export = SimpleNamespace(
-            manifest_path=Path("/tmp/workspace/selected_authorities/manifest.json"),
-            case_dir=Path("/tmp/workspace/selected_authorities"),
-            case_count=2,
-            authority_count=2,
-        )
-        fact_export = FactPatternExport(
-            source_path=Path("/case/SOCF/B123456_SOCF_JM.odt"),
-            source_copy_path=Path("/tmp/workspace/current_case/B123456_SOCF_JM.odt"),
-            text_path=Path("/tmp/workspace/current_case/B123456_SOCF_JM_extracted.txt"),
-            text="Current-case facts. (CT 12.)",
-        )
-
-        with patch(
-            "open_law_lens.app.load_config",
-            return_value=AppConfig(retired_prompt_settings={"case_agent_prompt_template": "Custom cache prompt: {question}"}),
-        ):
-            prompt = OpenLawLensWindow._compose_case_agent_prompt(  # type: ignore[arg-type]
-                DummyWindow(),
-                "Which case is most analogous?",
-                authority_export,
-                fact_export,
-                True,
-            )
-
-        self.assertIn("Question:\nWhich case is most analogous?", prompt)
-        self.assertNotIn("Custom cache prompt", prompt)
-        self.assertIn("Selected; available.", prompt)
-        self.assertIn(str(fact_export.text_path), prompt)
-        self.assertIn(str(fact_export.source_copy_path), prompt)
-        self.assertNotIn("do not cite local paths", prompt)
-
     def test_general_agent_prompt_adds_socf_only_when_selected(self) -> None:
         class DummyWindow:
             pass
@@ -2490,26 +2460,6 @@ class AppReaderPayloadTests(unittest.TestCase):
         self.assertNotIn("Custom law prompt", without_context + with_context)
         self.assertIn(str(fact_export.text_path), with_context)
         self.assertIn("Selected; available.", with_context)
-
-    def test_case_agent_prompt_marks_socf_as_not_selected(self) -> None:
-        class DummyWindow:
-            pass
-
-        authority_export = SimpleNamespace(
-            manifest_path=Path("/tmp/manifest.json"),
-            case_dir=Path("/tmp/selected_authorities"),
-            case_count=1,
-            authority_count=1,
-        )
-        with patch("open_law_lens.app.load_config", return_value=AppConfig()):
-            prompt = OpenLawLensWindow._compose_case_agent_prompt(  # type: ignore[arg-type]
-                DummyWindow(),
-                "What do the authorities establish?",
-                authority_export,
-            )
-
-        self.assertIn("Current-case factual context for this run:\nNot selected", prompt)
-        self.assertNotIn("Extracted fact-pattern text", prompt)
 
     def test_general_agent_worker_exports_checked_socf(self) -> None:
         fact_export = FactPatternExport(
@@ -2955,285 +2905,6 @@ class AppReaderPayloadTests(unittest.TestCase):
 
         self.assertFalse(result)
         view.scroll_to_iter.assert_not_called()
-
-    def test_case_agent_prompt_reports_missing_current_case_context(self) -> None:
-        class DummyWindow:
-            pass
-
-        authority_export = SimpleNamespace(
-            manifest_path=Path("/tmp/manifest.json"),
-            case_dir=Path("/tmp/selected_authorities"),
-            case_count=1,
-            authority_count=1,
-        )
-
-        with patch("open_law_lens.app.load_config", return_value=AppConfig()):
-            prompt = OpenLawLensWindow._compose_case_agent_prompt(  # type: ignore[arg-type]
-                DummyWindow(),
-                "Compare the cases.",
-                authority_export,
-                None,
-                True,
-                "SOCF ODT not found",
-            )
-
-        self.assertIn("Selected; unavailable: SOCF ODT not found", prompt)
-        self.assertNotIn("Do not guess about the current case", prompt)
-
-    def test_case_agent_finish_uses_context_aware_status(self) -> None:
-        class DummyWindow:
-            def __init__(self) -> None:
-                self._case_agent_text_sources: list[object] = []
-                self._agent_mode = "general"
-                self.launches: list[dict[str, object]] = []
-
-            def _launch_agent_with_prompt(
-                self,
-                prompt_path: Path,
-                workspace: Path,
-                mode: str,
-                success_status: str = "",
-            ) -> None:
-                self.launches.append(
-                    {
-                        "prompt_path": prompt_path,
-                        "workspace": workspace,
-                        "mode": mode,
-                        "success_status": success_status,
-                    }
-                )
-
-        window = DummyWindow()
-        with patch("open_law_lens.app.load_config", return_value=AppConfig()):
-            result = OpenLawLensWindow._finish_case_agent_prepare(  # type: ignore[arg-type]
-                window,
-                Path("/tmp/prompt.txt"),
-                Path("/tmp/workspace"),
-                [],
-                False,
-                "Current case file not found",
-            )
-
-        self.assertFalse(result)
-        self.assertEqual(window._agent_mode, "case")
-        self.assertEqual(
-            window.launches[0]["success_status"],
-            "Started Cache Agent without selected current-case SOCF; see the session for details.",
-        )
-
-    def test_case_agent_worker_exports_current_case_socf(self) -> None:
-        fact_export = FactPatternExport(
-            source_path=Path("/case/SOCF/B123456_SOCF_JM.odt"),
-            source_copy_path=Path("/tmp/workspace/current_case/B123456_SOCF_JM.odt"),
-            text_path=Path("/tmp/workspace/current_case/B123456_SOCF_JM_extracted.txt"),
-            text="Current-case facts.",
-        )
-        authority_export = SimpleNamespace(
-            authority_count=1,
-            case_count=1,
-            text_sources=["source"],
-        )
-
-        class DummyWindow:
-            def __init__(self) -> None:
-                self.client = object()
-                self.compose_args: tuple[object, ...] = ()
-
-            def _create_agent_workspace(self) -> Path:
-                return Path("/tmp/workspace")
-
-            def _compose_case_agent_prompt(self, *args: object) -> str:
-                self.compose_args = args
-                return "prompt"
-
-            def _write_prompt_file(self, prompt: str) -> Path:
-                self.assert_prompt = prompt
-                return Path("/tmp/prompt.txt")
-
-            def _finish_case_agent_prepare(self, *args: object) -> bool:
-                return False
-
-            def _set_status(self, status: str) -> None:
-                self.status = status
-
-        window = DummyWindow()
-        with (
-            patch(
-                "open_law_lens.app.export_selected_authorities",
-                return_value=authority_export,
-            ),
-            patch(
-                "open_law_lens.app.export_fact_pattern",
-                return_value=fact_export,
-            ) as export_current_case,
-            patch("open_law_lens.app.GLib.idle_add") as idle_add,
-        ):
-            window._agent_prepare_idle = idle_add
-            OpenLawLensWindow._prepare_case_agent_worker(  # type: ignore[arg-type]
-                window,
-                "Compare the cases.",
-                [{}],
-                [],
-                [],
-                [],
-                CurrentCaseSocf(
-                    case_name="B123456_Test",
-                    case_dir=Path("/case"),
-                    path=fact_export.source_path,
-                ),
-                True,
-            )
-
-        export_current_case.assert_called_once_with(
-            fact_export.source_path,
-            Path("/tmp/workspace/current_case_fact_pattern"),
-        )
-        self.assertEqual(window.compose_args[2], fact_export)
-        self.assertTrue(window.compose_args[3])
-        self.assertEqual(window.compose_args[4], "")
-        idle_add.assert_called_once()
-        args = idle_add.call_args.args
-        self.assertEqual(args[:3], (
-            window._finish_case_agent_prepare,
-            Path("/tmp/prompt.txt"),
-            Path("/tmp/workspace"),
-        ))
-        self.assertEqual(args[3][0], "source")
-        self.assertEqual(args[3][1].authority_type, "socf")
-        self.assertEqual(args[3][1].text_path, str(fact_export.source_path))
-        self.assertEqual(args[4:], (True, ""))
-
-    def test_case_agent_worker_does_not_export_unchecked_socf(self) -> None:
-        authority_export = SimpleNamespace(
-            authority_count=1,
-            case_count=1,
-            text_sources=["source"],
-        )
-
-        class DummyWindow:
-            client = object()
-
-            def _create_agent_workspace(self) -> Path:
-                return Path("/tmp/workspace")
-
-            def _compose_case_agent_prompt(self, *args: object) -> str:
-                self.compose_args = args
-                return "prompt"
-
-            def _write_prompt_file(self, _prompt: str) -> Path:
-                return Path("/tmp/prompt.txt")
-
-            def _finish_case_agent_prepare(self, *args: object) -> bool:
-                return False
-
-            def _set_status(self, status: str) -> None:
-                self.status = status
-
-        window = DummyWindow()
-        with (
-            patch(
-                "open_law_lens.app.export_selected_authorities",
-                return_value=authority_export,
-            ),
-            patch("open_law_lens.app.export_fact_pattern") as export_current_case,
-            patch("open_law_lens.app.GLib.idle_add") as idle_add,
-        ):
-            window._agent_prepare_idle = idle_add
-            OpenLawLensWindow._prepare_case_agent_worker(  # type: ignore[arg-type]
-                window,
-                "Explain the authorities.",
-                [{}],
-                [],
-                [],
-                [],
-                CurrentCaseSocf(
-                    case_name="B123456_Test",
-                    case_dir=Path("/case"),
-                    path=Path("/case/SOCF/B123456_SOCF_JM.odt"),
-                ),
-                False,
-            )
-
-        export_current_case.assert_not_called()
-        self.assertIsNone(window.compose_args[2])
-        self.assertFalse(window.compose_args[3])
-        idle_add.assert_called_once_with(
-            window._finish_case_agent_prepare,
-            Path("/tmp/prompt.txt"),
-            Path("/tmp/workspace"),
-            ["source"],
-            False,
-            "",
-        )
-
-    def test_case_agent_worker_allows_selected_socf_without_authorities(self) -> None:
-        fact_export = FactPatternExport(
-            source_path=Path("/case/SOCF/B123456_SOCF_JM.odt"),
-            source_copy_path=Path("/tmp/workspace/current_case/B123456_SOCF_JM.odt"),
-            text_path=Path("/tmp/workspace/current_case/B123456_SOCF_JM_extracted.txt"),
-            text="Current-case facts.",
-        )
-        authority_export = SimpleNamespace(
-            authority_count=0,
-            case_count=0,
-            text_sources=[],
-        )
-
-        class DummyWindow:
-            client = object()
-
-            def _create_agent_workspace(self) -> Path:
-                return Path("/tmp/workspace")
-
-            def _compose_case_agent_prompt(self, *args: object) -> str:
-                return "prompt"
-
-            def _write_prompt_file(self, _prompt: str) -> Path:
-                return Path("/tmp/prompt.txt")
-
-            def _finish_case_agent_prepare(self, *args: object) -> bool:
-                return False
-
-            def _set_status(self, status: str) -> None:
-                self.status = status
-
-        window = DummyWindow()
-        with (
-            patch(
-                "open_law_lens.app.export_selected_authorities",
-                return_value=authority_export,
-            ),
-            patch("open_law_lens.app.export_fact_pattern", return_value=fact_export),
-            patch("open_law_lens.app.GLib.idle_add") as idle_add,
-        ):
-            window._agent_prepare_idle = idle_add
-            OpenLawLensWindow._prepare_case_agent_worker(  # type: ignore[arg-type]
-                window,
-                "Summarize the relevant facts.",
-                [],
-                [],
-                [],
-                [],
-                CurrentCaseSocf(
-                    case_name="B123456_Test",
-                    case_dir=Path("/case"),
-                    path=fact_export.source_path,
-                ),
-                True,
-            )
-
-        idle_add.assert_called_once()
-        args = idle_add.call_args.args
-        self.assertEqual(args[:3], (
-            window._finish_case_agent_prepare,
-            Path("/tmp/prompt.txt"),
-            Path("/tmp/workspace"),
-        ))
-        self.assertEqual(len(args[3]), 1)
-        self.assertEqual(args[3][0].authority_type, "socf")
-        self.assertEqual(args[3][0].text_path, str(fact_export.source_path))
-        self.assertEqual(args[3][0].text, fact_export.text)
-        self.assertEqual(args[4:], (True, ""))
 
     def test_agent_launch_env_passes_pi_node_runtime_when_available(self) -> None:
         class DummyCache:
@@ -4321,6 +3992,7 @@ class AppReaderPayloadTests(unittest.TestCase):
             def __init__(self) -> None:
                 self.payloads = []
                 self.busy: list[tuple[bool, str]] = []
+                self._case_load_is_current = lambda generation, cluster_id: (generation, cluster_id) == (7, '42')
                 self.client = MagicMock()
                 self.client.fetch_cluster_opinions.side_effect = AssertionError(
                     "forced slip lookup should not fetch CourtListener opinion text first"
@@ -5338,82 +5010,6 @@ Opinion text.
             OpenLawLensWindow.open_authority_text(window, "7822")  # type: ignore[arg-type]
 
         self.assertEqual(window.opened_statutes, [])
-
-    def test_selected_agent_statutes_and_rules_use_cached_text(self) -> None:
-        class DummyClient:
-            def __init__(self, cache: JsonCache) -> None:
-                self.cache = cache
-
-            def cached_statutes(self) -> list[dict[str, object]]:
-                return [
-                    statute
-                    for entry in self.cache.list_statute_entries()
-                    if (statute := self.cache.read_cached_statute(str(entry.get("statute_id") or ""))) is not None
-                ]
-
-            def cached_rules(self) -> list[dict[str, object]]:
-                return [
-                    rule
-                    for entry in self.cache.list_rule_entries()
-                    if (rule := self.cache.read_cached_rule(str(entry.get("rule_id") or ""))) is not None
-                ]
-
-        class DummyWindow:
-            def __init__(self, cache: JsonCache) -> None:
-                self.client = DummyClient(cache)
-
-        with tempfile.TemporaryDirectory() as temp_dir:
-            cache = JsonCache(Path(temp_dir))
-            cache.upsert_statute(
-                {
-                    "statute_id": "WIC:300",
-                    "title": "Welfare and Institutions Code section 300",
-                    "citation": "Welf. & Inst. Code, § 300",
-                    "text": "stale statute text",
-                }
-            )
-            cache.set_statute_agent_selected("WIC:300", True)
-            cache.upsert_rule(
-                {
-                    "rule_id": "CRC:8.11",
-                    "title": "California Rules of Court, rule 8.11",
-                    "citation": "Cal. Rules of Court, rule 8.11",
-                    "text": "stale rule text",
-                }
-            )
-            cache.set_rule_agent_selected("CRC:8.11", True)
-            window = DummyWindow(cache)
-
-            statutes = OpenLawLensWindow._selected_agent_statutes(window)  # type: ignore[arg-type]
-            rules = OpenLawLensWindow._selected_agent_rules(window)  # type: ignore[arg-type]
-
-        self.assertEqual(statutes[0]["citation"], "Welf. & Inst. Code, § 300")
-        self.assertEqual(statutes[0]["text"], "stale statute text")
-        self.assertEqual(rules[0]["citation"], "Cal. Rules of Court, rule 8.11")
-        self.assertEqual(rules[0]["text"], "stale rule text")
-
-    def test_selected_agent_answers_use_saved_answer_text(self) -> None:
-        class DummyClient:
-            def __init__(self, cache: JsonCache) -> None:
-                self.cache = cache
-
-        class DummyWindow:
-            def __init__(self, cache: JsonCache) -> None:
-                self.client = DummyClient(cache)
-
-        with tempfile.TemporaryDirectory() as temp_dir:
-            cache = JsonCache(Path(temp_dir))
-            answer_id = cache.save_agent_answer(
-                "The removal issue is strong.",
-                mode="appeal",
-            )
-            cache.set_agent_answer_selected(answer_id, True)
-            window = DummyWindow(cache)
-
-            answers = OpenLawLensWindow._selected_agent_answers(window)  # type: ignore[arg-type]
-
-        self.assertEqual(answers[0]["answer_id"], answer_id)
-        self.assertEqual(answers[0]["text"], "The removal issue is strong.")
 
     def test_save_agent_answer_click_writes_to_research_cache_only(self) -> None:
         class DummyClient:
@@ -6607,29 +6203,17 @@ Opinion text.
         self.assertEqual(app.main_window_calls, 1)
         self.assertEqual(app.request_windows, [app.window])
 
-    def test_research_cache_row_content_uses_trailing_action_rail(self) -> None:
+    def test_research_cache_row_content_has_only_a_trailing_remove_button(self) -> None:
         remove_button = Gtk.Button(icon_name="user-trash-symbolic")
-        check = Gtk.CheckButton()
-
         content = OpenLawLensWindow._build_research_cache_row_content(
-            "In re Caden C.",
-            "(2021) 11 Cal.5th 614",
-            remove_button,
-            check,
+            "In re Example", "(2021) 11 Cal.5th 614", remove_button,
         )
-
         text_box = content.get_first_child()
-        actions_box = text_box.get_next_sibling()
-        self.assertEqual(text_box.get_first_child().get_text(), "In re Caden C.")
-        self.assertEqual(
-            text_box.get_last_child().get_text(),
-            "(2021) 11 Cal.5th 614",
-        )
-        self.assertTrue(actions_box.has_css_class("cache-row-actions"))
-        self.assertIs(actions_box.get_first_child(), remove_button)
-        self.assertIs(actions_box.get_last_child(), check)
+        self.assertEqual(text_box.get_first_child().get_text(), "In re Example")
+        self.assertEqual(text_box.get_last_child().get_text(), "(2021) 11 Cal.5th 614")
+        self.assertIs(text_box.get_next_sibling(), remove_button)
+        self.assertIsNone(remove_button.get_next_sibling())
         self.assertTrue(remove_button.has_css_class("cache-row-remove-button"))
-        self.assertTrue(check.has_css_class("neutral-agent-check"))
 
     def test_prior_brief_research_cache_subtitle_uses_us_long_date(self) -> None:
         subtitle = OpenLawLensWindow._prior_brief_research_cache_subtitle(
