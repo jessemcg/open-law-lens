@@ -8770,7 +8770,14 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
                               _AgentAnswerTextFormatter().format_authority,
                               OpenLawLensWindow._external_url_links, source)
         if plan.authority_qa != qa:
-            raise ValueError('the saved quote ranges could not be verified')
+            # Older v1 saves recorded literal multi-word matches only. Require
+            # exact equality under that contract too; never trust partial ranges.
+            legacy = prepare_answer(text, AGENT_MODE_AUTHORITY, [],
+                                    _AgentAnswerTextFormatter().format_authority,
+                                    OpenLawLensWindow._external_url_links, source,
+                                    legacy_authority_quotes=True)
+            if legacy.authority_qa != qa:
+                raise ValueError('the saved quote ranges could not be verified')
         return plan
 
     def _saved_authority_links_unavailable(self, generation: int, reason: str) -> bool:
@@ -8787,7 +8794,7 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
             return False
         self._reader_saved_authority_origin = origin
         # Citation links in the shared reader coexist; exact quote hits take precedence.
-        styles = iter(s for s in plan.styles if s.kind == 'quote')
+        styles = iter(s for s in plan.styles if s.kind in {'quote', 'quote-mark'})
 
         def apply_batch() -> bool:
             if generation != self._case_load_generation:
@@ -8796,10 +8803,13 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
                 style = next(styles, None)
                 if style is None:
                     return False
-                tag = self.reader_buffer.create_tag(None, foreground_rgba=self._resolve_agent_quote_color(),
-                                                    weight=Pango.Weight.BOLD)
-                self._reader_citation_link_tags.append(tag)
-                self._reader_saved_authority_links[tag] = style.target
+                if style.kind == 'quote-mark':
+                    tag = self._quote_mark_tag(self.reader_buffer)
+                else:
+                    tag = self.reader_buffer.create_tag(None, foreground_rgba=self._resolve_agent_quote_color(),
+                                                        weight=Pango.Weight.BOLD)
+                    self._reader_citation_link_tags.append(tag)
+                    self._reader_saved_authority_links[tag] = style.target
                 self.reader_buffer.apply_tag(tag, self.reader_buffer.get_iter_at_offset(style.start),
                                              self.reader_buffer.get_iter_at_offset(style.end))
             return True
@@ -8820,10 +8830,12 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
         def worker() -> None:
             try:
                 qa = AuthorityQA.from_payload(payload)
-                if qa is None or anchor not in qa.anchors:
+                if qa is None:
                     raise ValueError('the saved quote metadata is invalid')
                 view, _reader_only = self._saved_authority_view(qa.source, origin)
-                OpenLawLensWindow._validate_saved_authority_qa(text, qa, view.authority)
+                plan = OpenLawLensWindow._validate_saved_authority_qa(text, qa, view.authority)
+                if plan.authority_qa is None or anchor not in plan.authority_qa.anchors:
+                    raise ValueError('the quote no longer matches the saved authority')
             except (LookupError, ValueError, OSError, sqlite3.Error) as exc:
                 GLib.idle_add(finish, None, str(exc))
                 return
@@ -8837,6 +8849,8 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
                         self.reader_buffer.remove_tag(tag, self.reader_buffer.get_start_iter(),
                                                       self.reader_buffer.get_end_iter())
                     self._reader_saved_authority_links.clear()
+                    self.reader_buffer.remove_tag(self._quote_mark_tag(self.reader_buffer),
+                                                  *self.reader_buffer.get_bounds())
                     self._saved_authority_links_unavailable(generation, reason)
                 else:
                     self._jump_to_authority_quote(view, anchor)
@@ -11667,6 +11681,11 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
         if not self._agent_failure_visible:
             self._set_composer_idle()
 
+    @staticmethod
+    def _quote_mark_tag(buffer: Gtk.TextBuffer) -> Gtk.TextTag:
+        return (buffer.get_tag_table().lookup('verified-quote-mark')
+                or buffer.create_tag('verified-quote-mark', invisible=True))
+
     def _agent_answer_render_steps(self, plan: PreparedAnswer) -> Iterator[None]:
         """GTK-only work, in bounded idle batches; source scanning is already done."""
         buffer = self._agent_answer_buffer
@@ -11699,7 +11718,10 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
             start, end = max(0, span.start), min(len(plan.text), span.end)
             if end <= start:
                 continue
-            if span.kind == "markdown":
+            if span.kind == 'quote-mark':
+                buffer.apply_tag(self._quote_mark_tag(buffer), buffer.get_iter_at_offset(start),
+                                 buffer.get_iter_at_offset(end))
+            elif span.kind == "markdown":
                 self._apply_agent_markdown_spans(buffer, [(start, end, span.target)])
             else:
                 if span.kind == "italic":

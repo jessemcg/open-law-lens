@@ -34,6 +34,7 @@ def prepare_answer(
     format_text: Callable[[str], tuple[str, list[tuple[int, int, str]], list[int]]],
     external_links: Callable[[str], list[tuple[int, int, str]]],
     authority: AuthoritySource | None = None,
+    *, legacy_authority_quotes: bool = False,
 ) -> PreparedAnswer:
     """Resolve source/quote scans and parse markup using immutable input snapshots."""
     quotes = resolved_agent_quote_spans(text, sources) if mode in {'case', 'brief'} else []
@@ -61,11 +62,13 @@ def prepare_answer(
                                       offset_map[span.end_offset], 'quote', span.target))
     qa = None
     if mode == 'authority' and authority is not None:
-        anchors = authority_quote_anchors(text, rendered, offset_map, authority)
+        anchors = authority_quote_anchors(text, rendered, offset_map, authority, legacy=legacy_authority_quotes)
         qa = AuthorityQA(authority.identity, anchors)
         for anchor in anchors:
             start, end = anchor.answer
             styles.append(AnswerStyle(offset_map[start], offset_map[end], 'quote', anchor))
+            for mark in (start - 1, end):
+                styles.append(AnswerStyle(offset_map[mark], offset_map[mark + 1], 'quote-mark'))
     external = external_links(rendered)
     occupied = [(s.start, s.end) for s in styles if s.kind in {'quote', 'title'}]
     occupied.extend((start, end) for start, end, _url in external)

@@ -382,19 +382,29 @@ def _authority_quote_key(text: str, markers: dict[int, int], start: int, end: in
 
 
 def authority_quote_anchors(raw: str, rendered: str, offset_map: list[int],
-                            source: AuthoritySource) -> tuple[AuthorityQuoteAnchor, ...]:
+                            source: AuthoritySource, *, legacy: bool = False) -> tuple[AuthorityQuoteAnchor, ...]:
     """Verify continuous quotations without crossing rendered opinion boundaries."""
     candidates = []
     for match in _AUTHORITY_QUOTE_RE.finditer(raw):
         start, end = match.span(1 if match.group(1) is not None else 2)
         phrase = rendered[offset_map[start]:offset_map[end]]
-        if '\n\n' not in raw[start:end] and len(QUOTE_WORD_RE.findall(phrase)) >= 2:
+        if '\n\n' not in raw[start:end] and QUOTE_WORD_RE.search(phrase):
             key, _ = _authority_quote_key(phrase, {}, 0, len(phrase))
             if key:
-                candidates.append(((start, end), key))
+                # Prefer the literal source, then allow sentence punctuation
+                # supplied by the answer and an explicitly bracketed case edit.
+                if legacy:
+                    if len(QUOTE_WORD_RE.findall(phrase)) >= 2:
+                        candidates.append(((start, end), [key]))
+                    continue
+                variants = [key]
+                if re.match(r'^\[[A-Za-z]\][A-Za-z]', key):
+                    variants.extend(initial + key[3:] for initial in (key[1], key[1].swapcase()))
+                variants.extend(v[:-1] for v in tuple(variants) if v.endswith(('.', ',')))
+                candidates.append(((start, end), variants))
     if not candidates:
         return ()
-    hits: dict[str, list[Range]] = {key: [] for _, key in candidates}
+    hits: dict[str, list[Range]] = {key: [] for _, variants in candidates for key in variants}
     markers = dict(source.markers)
     for start, end in source.sections:
         opinion, offsets = _authority_quote_key(source.text, markers, start, end)
@@ -407,8 +417,9 @@ def authority_quote_anchors(raw: str, rendered: str, offset_map: list[int],
                         and (stop == len(offsets) or offsets[stop] != offsets[stop - 1])):
                     matches.append((offsets[pos][0], offsets[stop - 1][1]))
                 pos = opinion.find(key, pos + 1)
-    return tuple(AuthorityQuoteAnchor(answer, tuple(hits[key]))
-                 for answer, key in candidates if hits[key])
+    return tuple(AuthorityQuoteAnchor(answer, tuple(matches))
+                 for answer, variants in candidates
+                 if (matches := next((hits[key] for key in variants if hits[key]), None)))
 
 
 def _canonical_quote_text(text: str) -> tuple[str, list[tuple[int, int]]]:

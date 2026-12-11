@@ -299,9 +299,10 @@ There are five Pi-backed workflows (plus local Search Briefs):
   currently viewed case, within the fixed discovery and recovery ceilings below.
 
 **This Authority** leaves you where you were reading until you click a verified
-quotation. The linked words jump to the exact passage and use **Linked Text
-Color**. If the wording occurs more than once, the reader shows a count and
-Previous/Next controls. Unverified quotations are shown as plain text. A new
+quotation. Verified words appear in **bold** without surrounding quotation marks;
+click them to jump to the passage. They use **Linked Text Color**. If the wording
+occurs more than once, the reader shows a count and Previous/Next controls.
+Unverified quotations keep their quotation marks and have no passage link. A new
 question uses the authority open when you press Enter; follow-ups keep their
 original source even if you browse elsewhere. The follow-up tooltip names it.
 

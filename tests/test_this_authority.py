@@ -64,6 +64,20 @@ class ThisAuthorityTests(unittest.TestCase):
         self.assertTrue(any(style.kind == 'citation' for style in plan.styles))
         self.assertEqual(plan.authority_qa, AuthorityQA.from_payload(plan.authority_qa.payload()))
 
+    def test_editorial_punctuation_initial_case_and_single_word(self):
+        source = case_payload().authority
+        raw = '“[t]he court cannot,” then "exception." but “not an exception.”'
+        plan = prepare(raw, source)
+        links = [s for s in plan.styles if s.kind == 'quote']
+        self.assertEqual([source.text[s.target.matches[0][0]:s.target.matches[0][1]] for s in links],
+                         ['The court cannot', 'exception'])
+        hidden = {s.start for s in plan.styles if s.kind == 'quote-mark'}
+        self.assertEqual(''.join(c for i, c in enumerate(plan.text) if i not in hidden),
+                         '[t]he court cannot, then exception. but “not an exception.”')
+        old = AuthorityQA(source.identity, ())
+        restored = ui.OpenLawLensWindow._validate_saved_authority_qa(raw, old, source)
+        self.assertEqual(restored.authority_qa, plan.authority_qa)
+
     def test_artifacts_are_lossless_and_only_for_one_source(self):
         with TemporaryDirectory() as directory:
             root = Path(directory)

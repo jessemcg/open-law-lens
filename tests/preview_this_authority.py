@@ -103,7 +103,11 @@ def click_quote(window, words, *, saved=False, linked=True):
     view = window.reader_view if saved else window._agent_answer_view
     buffer = view.get_buffer()
     text = buffer.get_text(buffer.get_start_iter(), buffer.get_end_iter(), True)
-    offset = text.index(words) + 1
+    start = text.index(words)
+    opening = buffer.get_text(buffer.get_iter_at_offset(start - 1),
+                              buffer.get_iter_at_offset(start), False)
+    assert opening == ('' if linked else '“'), (words, opening)
+    offset = start + 1
     it = buffer.get_iter_at_offset(offset)
     rect = view.get_iter_location(it)
     x, y = view.buffer_to_window_coords(ui.Gtk.TextWindowType.WIDGET, rect.x + 1, rect.y + rect.height // 2)
