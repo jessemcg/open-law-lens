@@ -42,7 +42,7 @@ def activate(application):
         if windows: windows.pop().destroy()
         w = ui.SettingsWindow(parent)
         w.set_title('Synthetic OpenLawLens Pi inheritance')
-        w._finish_pi_model_load(0, CATALOG, '', w._original_pi_profile)
+        w._finish_pi_model_load(0, CATALOG, '')
         w.settings_categories['Agent Model'].set_expanded(True)
         windows.append(w); w.present()
         return w
@@ -64,8 +64,8 @@ def activate(application):
     def choose_and_fail():
         w = windows[0]; w.pi_model_row.set_selected(1)
         assert w._selected_pi_profile() == PiAgentProfile('synthetic', 'chosen', '')
-        w._finish_pi_model_load(0, None, 'Synthetic refresh failure; draft retained', w._selected_pi_profile())
-        assert w._pending_pi_profile == PiAgentProfile('synthetic', 'chosen', '')
+        w._finish_pi_model_load(0, None, 'Synthetic refresh failure; draft retained')
+        assert w._selected_pi_profile() == PiAgentProfile('synthetic', 'chosen', '')
         print('PASS explicit draft survives refresh failure', flush=True)
     def save_reopen():
         windows[0]._on_save_clicked(None)

@@ -94,7 +94,7 @@ from .citation_links import (
 from .citation_model import bare_official_citation, official_citation_from_cluster, official_citation_parts_from_cluster
 from .config import (
     AGENT_PROFILE_ASSESS_ARGUMENT,
-    DEEP_REVIEW_TASKS,
+    REVIEW_TASKS,
     TASK_SCRUTINIZE,
     AGENT_PROFILE_LAW,
     AGENT_PROFILE_PRIOR_BRIEFS,
@@ -108,7 +108,6 @@ from .config import (
     coerce_reader_font_size,
     courtlistener_token,
     load_config,
-    normalize_bare_statute_law_code,
     normalize_reader_font_family,
     normalize_search_color,
     reader_font_css,
@@ -381,8 +380,10 @@ def _bind_pi_model_list_item(
 
 def shared_agent_profile(config: AppConfig, task: str = AGENT_PROFILE_LAW) -> PiAgentProfile | None:
     """Resolve once for the prerequisite check and the corresponding new session."""
-    if task in config.deep_review_tasks and config.deep_review_profile is not None:
-        return config.deep_review_profile
+    if task in config.deep_review_tasks:
+        return config.deep_review_profile or config.agent_runtime_profile
+    if task in config.quick_review_tasks:
+        return config.quick_review_profile or config.agent_runtime_profile
     return config.agent_runtime_profile
 
 
@@ -1086,6 +1087,10 @@ from .app_update import add_update_row, settings_draft
 from .settings_session import SettingsSession, close_settings_before_parent
 
 
+MODEL_PROFILE_LABELS = {"default": "Default", "quick": "Quick Review", "deep": "Deep Review"}
+MODEL_PROFILE_KEYS = tuple(MODEL_PROFILE_LABELS)
+
+
 class SettingsWindow(Adw.ApplicationWindow):
     def __init__(self, parent: "OpenLawLensWindow") -> None:
         super().__init__(application=parent.get_application())
@@ -1095,15 +1100,22 @@ class SettingsWindow(Adw.ApplicationWindow):
         self.set_modal(False)
         config = load_config()
         self._loaded_config = config
-        self._original_pi_profile = config.agent_runtime_profile
-        self._pending_pi_profile = self._original_pi_profile
-        self._editing_deep = False
+        self._profile_drafts = {
+            "default": config.agent_runtime_profile,
+            "quick": config.quick_review_profile,
+            "deep": config.deep_review_profile,
+        }
+        # An absent assignment uses Default; a task can have only one owner.
+        self._task_assignments = {
+            **dict.fromkeys(config.quick_review_tasks, "quick"),
+            **dict.fromkeys(config.deep_review_tasks, "deep"),
+        }
+        self._editing_profile = "default"
         self._catalog_error = ""
-        self._other_profile = config.deep_review_profile
         self._pi_model_options: list[PiModel | None] = []
         self._pi_thinking_options: list[str] = []
         self._pi_runtime_catalog: PiRuntimeCatalog | None = None
-        self._pi_profiles_ready = False
+        self._pi_models_loading = True
         self._pi_model_generation = 0
         self._pi_model_applying = False
         self._pi_model_closed = False
@@ -1139,7 +1151,7 @@ class SettingsWindow(Adw.ApplicationWindow):
             ("General", "CourtListener and source locations"),
             ("Display", "Case view font and size"),
             ("Highlights", "Search matches and linked text"),
-            ("Agent Model", "Default model and optional Deep Review assignments"),
+            ("Agent Model", "Default model and optional review profiles"),
         ):
             category = Adw.ExpanderRow(title=title, subtitle=subtitle)
             category.set_expanded(False)
@@ -1307,7 +1319,8 @@ class SettingsWindow(Adw.ApplicationWindow):
         header.append(self.pi_model_refresh_button)
         page_box.append(header)
 
-        self.profile_selector = Gtk.DropDown.new_from_strings(["Default", "Deep Review"])
+        self.profile_selector = Gtk.DropDown.new_from_strings(list(MODEL_PROFILE_LABELS.values()))
+        self.profile_selector.update_property([Gtk.AccessibleProperty.LABEL], ["Edit profile"])
         self.profile_selector.set_tooltip_text("Choose the profile to edit")
         self.profile_selector.connect("notify::selected", self._switch_profile_editor)
         profile_header = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
@@ -1340,26 +1353,55 @@ class SettingsWindow(Adw.ApplicationWindow):
         controls.append(self.pi_model_row)
         controls.append(self.pi_thinking_row)
         page_box.append(controls)
-        page_box.append(Gtk.Label(label="Use Deep Review for", xalign=0))
-        self.deep_task_checks = {}
-        for task, label in DEEP_REVIEW_TASKS.items():
-            check = Gtk.CheckButton(label=label, active=task in self._loaded_config.deep_review_tasks)
-            self.deep_task_checks[task] = check
+        self.profile_tasks_label = Gtk.Label(xalign=0, wrap=True)
+        page_box.append(self.profile_tasks_label)
+        self.task_checks: dict[str, Gtk.CheckButton] = {}
+        for task in REVIEW_TASKS:
+            check = Gtk.CheckButton()
+            check.connect("toggled", self._on_review_task_toggled, task)
+            self.task_checks[task] = check
             page_box.append(check)
+        self._show_profile_tasks()
         return page_box
 
-    def _profile_draft(self) -> tuple[PiAgentProfile | None, PiAgentProfile | None, frozenset[str]]:
-        active = self._selected_pi_profile() if self._pi_profiles_ready else self._pending_pi_profile
-        default, deep = (self._other_profile, active) if self._editing_deep else (active, self._other_profile)
-        return default, deep, frozenset(key for key, check in self.deep_task_checks.items() if check.get_active())
+    def _show_profile_tasks(self) -> None:
+        profile = self._editing_profile
+        is_review = profile != "default"
+        self.profile_tasks_label.set_text(
+            f"Use {MODEL_PROFILE_LABELS[profile]} for" if is_review
+            else "Default handles tasks without a model override."
+        )
+        self._pi_model_applying = True
+        try:
+            for task, check in self.task_checks.items():
+                owner = self._task_assignments.get(task)
+                other = f" ({MODEL_PROFILE_LABELS[owner]})" if owner and owner != profile else ""
+                check.set_visible(is_review)
+                check.set_label(REVIEW_TASKS[task] + other)
+                check.set_active(owner == profile)
+        finally:
+            self._pi_model_applying = False
+
+    def _on_review_task_toggled(self, check: Gtk.CheckButton, task: str) -> None:
+        profile = self._editing_profile
+        if self._pi_model_applying or self._pi_model_closed or profile == "default":
+            return
+        if check.get_active():
+            self._task_assignments[task] = profile
+        elif self._task_assignments.get(task) == profile:
+            del self._task_assignments[task]
+        self._show_profile_tasks()
+
+    def _profile_draft(self) -> tuple[dict[str, PiAgentProfile | None], dict[str, str]]:
+        return self._profile_drafts.copy(), self._task_assignments.copy()
 
     def _switch_profile_editor(self, selector: Gtk.DropDown, _param: object) -> None:
-        active = self._selected_pi_profile() if self._pi_profiles_ready else self._pending_pi_profile
-        desired, self._other_profile = self._other_profile, active
-        self._editing_deep = bool(selector.get_selected())
-        self._pi_profile_edited = False
-        self._finish_pi_model_load(self._pi_model_generation, self._pi_runtime_catalog,
-                                   self._catalog_error, desired)
+        index = selector.get_selected()
+        if self._pi_model_closed or index >= len(MODEL_PROFILE_KEYS):
+            return
+        self._editing_profile = MODEL_PROFILE_KEYS[index]
+        self._show_profile_tasks()
+        self._show_pi_profile()
 
     def _draft_snapshot(self):
         return (self.token_row.get_text(), self.concordance_row.get_text(), self.prior_briefs_folder_row.get_text(),
@@ -1410,16 +1452,14 @@ class SettingsWindow(Adw.ApplicationWindow):
         return ""
 
     def _selected_pi_profile(self) -> PiAgentProfile | None:
+        return self._profile_drafts[self._editing_profile]
+
+    def _record_pi_profile_edit(self) -> None:
         model = self._selected_pi_model()
-        thinking = self._selected_pi_thinking()
-        if model is None:
-            return None
-        pending = self._pending_pi_profile
-        if (not getattr(self, '_pi_profile_edited', False) and pending is not None
-                and model.settings_key == (pending.provider, pending.model)):
-            # Capability/display adjustment is not an intentional settings edit.
-            return pending
-        return PiAgentProfile(model.provider, model.model_id, thinking)
+        self._profile_drafts[self._editing_profile] = (
+            PiAgentProfile(model.provider, model.model_id, self._selected_pi_thinking())
+            if model is not None else None
+        )
 
     def _pi_model_is_available(self, model: PiModel) -> bool:
         catalog = self._pi_runtime_catalog
@@ -1439,7 +1479,8 @@ class SettingsWindow(Adw.ApplicationWindow):
             if model is None:
                 default = catalog.default_thinking_level if catalog is not None else "medium"
                 self._pi_thinking_options = [""]
-                label = "Use app default" if self._editing_deep else f"Use Pi default ({default.title()})"
+                label = ("Use app default" if self._editing_profile != "default"
+                         else f"Use Pi default ({default.title()})")
                 row.set_model(Gtk.StringList.new([label]))
                 row.set_selected(0)
                 row.set_sensitive(False)
@@ -1470,25 +1511,27 @@ class SettingsWindow(Adw.ApplicationWindow):
     def _update_pi_model_subtitle(self) -> None:
         model = self._selected_pi_model()
         if model is None:
-            self.pi_model_row.set_subtitle("Uses the Default profile until you select a model." if self._editing_deep
-                                           else "Uses the current Pi project and user defaults.")
+            self.pi_model_row.set_subtitle(
+                "Uses the Default profile until you select a model." if self._editing_profile != "default"
+                else "Uses the current Pi project and user defaults."
+            )
         elif self._pi_model_is_available(model):
             self.pi_model_row.set_subtitle(f"{model.provider} / {model.model_id}")
         else:
             self.pi_model_row.set_subtitle(f"{model.provider} / {model.model_id} is currently unavailable.")
 
     def _on_pi_model_selected(self, _row: Adw.ComboRow, _parameter: object) -> None:
-        if self._pi_model_applying or self._pi_model_closed:
+        if self._pi_model_applying or self._pi_model_closed or self._pi_runtime_catalog is None:
             return
-        self._pi_profile_edited = True
         preferred = self._selected_pi_thinking()
         self._update_pi_model_subtitle()
         self._populate_pi_thinking_row(preferred)
+        self._record_pi_profile_edit()
 
     def _on_pi_thinking_selected(self, _row: Adw.ComboRow, _parameter: object) -> None:
-        if self._pi_model_applying or self._pi_model_closed:
+        if self._pi_model_applying or self._pi_model_closed or not self.pi_thinking_row.get_sensitive():
             return
-        self._pi_profile_edited = True
+        self._record_pi_profile_edit()
         thinking = self._selected_pi_thinking()
         self.pi_thinking_row.set_subtitle(f"Passed to Pi as --thinking {thinking}." if thinking
                                           else "Inherit Pi reasoning; no app effort override.")
@@ -1499,20 +1542,12 @@ class SettingsWindow(Adw.ApplicationWindow):
     def _load_pi_models(self) -> None:
         if self._pi_model_closed:
             return
-        desired_profile = (
-            self._selected_pi_profile() if self._pi_profiles_ready
-            else self._pending_pi_profile
-        )
-        self._pending_pi_profile = desired_profile
-        self._pi_profiles_ready = False
+        self._pi_models_loading = True
+        self._pi_runtime_catalog = None
         self._pi_model_generation += 1
         generation = self._pi_model_generation
-        self.pi_model_row.set_sensitive(False)
-        self.pi_model_row.set_subtitle("Loading models authorized in Pi...")
-        self.pi_thinking_row.set_sensitive(False)
-        self.pi_thinking_row.set_subtitle("Loading thinking capabilities...")
         self.pi_model_refresh_button.set_sensitive(False)
-        self.profile_selector.set_sensitive(False)
+        self._show_pi_profile()
 
         def worker() -> None:
             try:
@@ -1526,7 +1561,6 @@ class SettingsWindow(Adw.ApplicationWindow):
                 generation,
                 catalog,
                 error,
-                desired_profile,
             )
 
         threading.Thread(
@@ -1540,18 +1574,24 @@ class SettingsWindow(Adw.ApplicationWindow):
         generation: int,
         catalog: PiRuntimeCatalog | None,
         error: str,
-        desired_profile: PiAgentProfile | None,
     ) -> bool:
         if self._pi_model_closed or generation != self._pi_model_generation:
             return False
         self.pi_model_refresh_button.set_sensitive(True)
-        self.profile_selector.set_sensitive(True)
         self._catalog_error = error
-        self._pending_pi_profile = desired_profile
         self._pi_runtime_catalog = catalog if not error else None
-        self._pi_profiles_ready = catalog is not None and not error
-        desired = desired_profile
-        if not self._pi_profiles_ready:
+        self._pi_models_loading = False
+        self._show_pi_profile()
+        return False
+
+    def _show_pi_profile(self) -> None:
+        # Paint the current draft, never the profile that happened to be open
+        # when discovery started. Repainting does not commit displayed fallbacks.
+        catalog = self._pi_runtime_catalog
+        desired = self._selected_pi_profile()
+        is_review = self._editing_profile != "default"
+        fallback = "Use app default" if is_review else "Use Pi defaults"
+        if catalog is None:
             self._pi_model_applying = True
             try:
                 model = (
@@ -1559,34 +1599,35 @@ class SettingsWindow(Adw.ApplicationWindow):
                     if desired is not None else None
                 )
                 self._pi_model_options = [model]
-                fallback = "Use app default" if self._editing_deep else "Use Pi defaults"
-                label = f"{model.label} (configured; unavailable)" if model else fallback
+                suffix = " (configured; unavailable)" if not self._pi_models_loading else ""
+                label = model.label + suffix if model is not None else fallback
                 self.pi_model_row.set_model(Gtk.StringList.new([label]))
                 self.pi_model_row.set_selected(0)
                 self.pi_model_row.set_sensitive(False)
-                self.pi_model_row.set_subtitle(error or "Pi models unavailable.")
+                self.pi_model_row.set_subtitle(
+                    "Loading models authorized in Pi..." if self._pi_models_loading
+                    else self._catalog_error or "Pi models unavailable."
+                )
                 thinking = desired.thinking if desired else ""
                 self._pi_thinking_options = [thinking]
-                self.pi_thinking_row.set_model(Gtk.StringList.new(
-                    [thinking.title()] if thinking else ["Inherited (unavailable)"]
-                ))
+                inherited = fallback if desired is None else "Use Pi default"
+                self.pi_thinking_row.set_model(Gtk.StringList.new([thinking.title() if thinking else inherited]))
                 self.pi_thinking_row.set_selected(0)
                 self.pi_thinking_row.set_sensitive(False)
                 self.pi_thinking_row.set_subtitle(
-                    "The configured value is preserved." if desired else "Inherited together with the model."
+                    "Loading thinking capabilities..." if self._pi_models_loading
+                    else ("The configured value is preserved." if desired else "Inherited together with the model.")
                 )
             finally:
                 self._pi_model_applying = False
-            return False
+            return
 
         available_keys = {model.settings_key for model in catalog.models}
         options: list[PiModel | None] = [None]
         labels = [
             f"Use Pi defaults ({catalog.default_model.label})"
-            if catalog.default_model else "Use Pi defaults"
+            if not is_review and catalog.default_model else fallback
         ]
-        if self._editing_deep:
-            labels[0] = "Use app default"
         if desired is not None and (desired.provider, desired.model) not in available_keys:
             unavailable = PiModel(provider=desired.provider, model_id=desired.model, name=desired.model)
             options.append(unavailable)
@@ -1607,7 +1648,6 @@ class SettingsWindow(Adw.ApplicationWindow):
             self._pi_model_applying = False
         self._update_pi_model_subtitle()
         self._populate_pi_thinking_row(desired.thinking if desired else "")
-        return False
 
     def _build_token_row(self) -> Adw.EntryRow:
         password_row_cls = getattr(Adw, "PasswordEntryRow", None)
@@ -1725,24 +1765,21 @@ class SettingsWindow(Adw.ApplicationWindow):
             reader_font_family = self.reader_font_family_values[selected_font_family_index]
         else:
             reader_font_family = previous_config.reader_font_family
-        # Preserve retired settings during round trips without exposing them.
-        bare_statute_law_code = previous_config.default_bare_statute_law_code
-        agent_runtime_profile, deep_profile, deep_tasks = self._profile_draft()
-        profile_changed = (agent_runtime_profile, deep_profile, deep_tasks) != (
-            previous_config.agent_runtime_profile, previous_config.deep_review_profile, previous_config.deep_review_tasks)
-        config = AppConfig(
+        profiles, assignments = self._profile_draft()
+        profile_changes = dict(
+            agent_runtime_profile=profiles["default"],
+            quick_review_profile=profiles["quick"],
+            quick_review_tasks=frozenset(task for task, owner in assignments.items() if owner == "quick"),
+            deep_review_profile=profiles["deep"],
+            deep_review_tasks=frozenset(task for task, owner in assignments.items() if owner == "deep"),
+        )
+        profile_changed = any(getattr(previous_config, key) != value for key, value in profile_changes.items())
+        # Keep the loaded revision and all settings that this editor does not expose.
+        config = replace(
+            previous_config,
             courtlistener_token=token,
             concordance_file_path=concordance_path,
             prior_briefs_folder=folder,
-            retired_prompt_settings=previous_config.retired_prompt_settings,
-            appeal_issue_presets=previous_config.appeal_issue_presets,
-            appeal_issue_labels=previous_config.appeal_issue_labels,
-            agent_runtime_profile=agent_runtime_profile,
-            deep_review_profile=deep_profile,
-            deep_review_tasks=deep_tasks,
-            legacy_agent_settings=previous_config.legacy_agent_settings,
-            extra_settings=previous_config.extra_settings,
-            _settings_revision=previous_config._settings_revision,
             reader_font_size_pt=coerce_reader_font_size(
                 int(round(self.reader_font_size_row.get_value()))
             ),
@@ -1753,9 +1790,7 @@ class SettingsWindow(Adw.ApplicationWindow):
             linked_text_color=self._search_color_value(
                 self.linked_text_color_control, DEFAULT_LINKED_TEXT_COLOR
             ),
-            default_bare_statute_law_code=normalize_bare_statute_law_code(
-                bare_statute_law_code
-            ),
+            **profile_changes,
         )
         try:
             save_config(config)
@@ -1763,9 +1798,6 @@ class SettingsWindow(Adw.ApplicationWindow):
             self.status_label.set_text(f"Unable to save settings: {exc}")
             return
         self._loaded_config = config
-        self._original_pi_profile = agent_runtime_profile
-        self._pending_pi_profile = deep_profile if self._editing_deep else agent_runtime_profile
-        self._pi_profile_edited = False
         self.prior_briefs_folder_row.set_text(folder or str(DEFAULT_PRIOR_BRIEFS_DIR))
         self._session.accept()
         try:

@@ -118,10 +118,10 @@ Pi, read documents or open browsers (they may check Node's version).
 
 Install/authorize Pi separately following Pi's official instructions. Open Law
 Lens does not store provider credentials or choose a provider for a new user.
-Standalone model discovery ignores the tracked personal project fallback. The
-single shared Agent Model selection in Settings applies to every new Agent
-session; otherwise the user's Pi defaults apply. Every new Agent request, in
-both storage modes, verifies executable/terminal/launcher availability and its
+Standalone model discovery ignores the tracked personal project fallback.
+Agent Model settings route each new session to its configured review profile,
+Default, or Pi defaults. Every new Agent request, in both storage modes,
+verifies executable/terminal/launcher availability and its
 authorized model before preparing private source text or a run workspace. All fixed workflows expose only
 `read,bash,grep,find,ls`; no general web-search tool is available. Closed-corpus
 workflows keep their source restrictions. Baseline extraction works without

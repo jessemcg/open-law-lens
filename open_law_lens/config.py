@@ -29,6 +29,10 @@ CONFIG_KEY_APPEAL_ISSUE_LABELS = "appeal_issue_labels"
 CONFIG_KEY_AGENT_RUNTIME_PROFILE = "agent_runtime_profile"
 CONFIG_KEY_AGENT_RUNTIME_PROFILES = "agent_runtime_profiles"
 CONFIG_KEY_AGENT_RUNTIME_PROFILES_VERSION = "agent_runtime_profiles_version"
+CONFIG_KEY_QUICK_REVIEW_PROFILE = "quick_review_profile"
+CONFIG_KEY_QUICK_REVIEW_TASKS = "quick_review_tasks"
+CONFIG_KEY_DEEP_REVIEW_PROFILE = "deep_review_profile"
+CONFIG_KEY_DEEP_REVIEW_TASKS = "deep_review_tasks"
 CONFIG_KEY_READER_FONT_SIZE_PT = "reader_font_size_pt"
 CONFIG_KEY_READER_FONT_FAMILY = "reader_font_family"
 CONFIG_KEY_SEARCH_MATCH_COLOR = "search_match_color"
@@ -41,14 +45,15 @@ AGENT_PROFILE_PRIOR_BRIEFS = "prior_briefs"
 AGENT_PROFILE_ASSESS_ARGUMENT = "assess_argument"
 AGENT_PROFILE_SUBSEQUENT_TREATMENT = "subsequent_treatment"
 TASK_SCRUTINIZE = "scrutinize_arguments"
-DEEP_REVIEW_TASKS = {
+REVIEW_TASKS = {
+    AGENT_PROFILE_RESEARCH_CACHE: "This Authority",
+    AGENT_PROFILE_LAW: "Law",
+    AGENT_PROFILE_PRIOR_BRIEFS: "Prior Briefs",
     AGENT_PROFILE_ASSESS_ARGUMENT: "Case Question",
     TASK_SCRUTINIZE: "Scrutinize Arguments",
-    AGENT_PROFILE_LAW: "Law",
-    AGENT_PROFILE_RESEARCH_CACHE: "This Authority",
-    AGENT_PROFILE_PRIOR_BRIEFS: "Prior Briefs",
     AGENT_PROFILE_SUBSEQUENT_TREATMENT: "Subsequent Treatment",
 }
+INITIAL_QUICK_REVIEW_TASKS = frozenset({AGENT_PROFILE_RESEARCH_CACHE})
 AGENT_PROFILE_KEYS: tuple[str, ...] = (
     AGENT_PROFILE_LAW,
     AGENT_PROFILE_RESEARCH_CACHE,
@@ -195,6 +200,8 @@ class AppConfig:
     agent_runtime_profile: PiAgentProfile | None = None
     deep_review_profile: PiAgentProfile | None = None
     deep_review_tasks: frozenset[str] = frozenset()
+    quick_review_profile: PiAgentProfile | None = None
+    quick_review_tasks: frozenset[str] = INITIAL_QUICK_REVIEW_TASKS
     # Opaque inactive JSON, preserving values and presence (including the version).
     legacy_agent_settings: dict[str, Any] = field(default_factory=dict, repr=False)
     extra_settings: dict[str, Any] = field(default_factory=dict, repr=False)
@@ -296,6 +303,12 @@ def shared_profile_from_json(raw: dict[str, Any]) -> PiAgentProfile | None:
     return normalize_agent_runtime_profile(value) if isinstance(value, dict) and "thinking" in value else None
 
 
+def _review_tasks_from_json(value: Any) -> frozenset[str]:
+    if not isinstance(value, list):
+        return frozenset()
+    return frozenset(task for task in REVIEW_TASKS if task in value)
+
+
 def reader_font_css(font_family: str) -> str:
     normalized = normalize_reader_font_family(font_family)
     for name, css in READER_FONT_FAMILY_OPTIONS:
@@ -318,6 +331,10 @@ def load_config(path: Path = CONFIG_PATH) -> AppConfig:
     token = raw.get(CONFIG_KEY_COURTLISTENER_TOKEN, "")
     concordance_path = os.environ.get(ENV_CONCORDANCE_FILE, raw.get(CONFIG_KEY_CONCORDANCE_FILE_PATH, ""))
     appeal_issue_presets = normalize_appeal_issue_presets(raw.get(CONFIG_KEY_APPEAL_ISSUE_PRESETS))
+    deep_tasks = _review_tasks_from_json(raw.get(CONFIG_KEY_DEEP_REVIEW_TASKS))
+    # Suggest only on first use; an explicit empty or malformed value is not missing.
+    quick_tasks = (_review_tasks_from_json(raw[CONFIG_KEY_QUICK_REVIEW_TASKS])
+                   if CONFIG_KEY_QUICK_REVIEW_TASKS in raw else INITIAL_QUICK_REVIEW_TASKS)
     return AppConfig(
         courtlistener_token=str(token).strip(),
         concordance_file_path=str(concordance_path).strip(),
@@ -331,10 +348,10 @@ def load_config(path: Path = CONFIG_PATH) -> AppConfig:
             raw.get(CONFIG_KEY_APPEAL_ISSUE_LABELS), appeal_issue_presets,
         ),
         agent_runtime_profile=shared_profile_from_json(raw),
-        deep_review_profile=normalize_agent_runtime_profile(raw.get("deep_review_profile")),
-        deep_review_tasks=frozenset(task for task in DEEP_REVIEW_TASKS
-                                    if task in raw["deep_review_tasks"])
-            if isinstance(raw.get("deep_review_tasks"), list) else frozenset(),
+        deep_review_profile=normalize_agent_runtime_profile(raw.get(CONFIG_KEY_DEEP_REVIEW_PROFILE)),
+        deep_review_tasks=deep_tasks,
+        quick_review_profile=normalize_agent_runtime_profile(raw.get(CONFIG_KEY_QUICK_REVIEW_PROFILE)),
+        quick_review_tasks=quick_tasks - deep_tasks,
         legacy_agent_settings={key: raw[key] for key in (
             CONFIG_KEY_AGENT_RUNTIME_PROFILES, CONFIG_KEY_AGENT_RUNTIME_PROFILES_VERSION,
         ) if key in raw},
@@ -369,8 +386,10 @@ def save_config(config: AppConfig, path: Path = CONFIG_PATH) -> None:
         CONFIG_KEY_APPEAL_ISSUE_PRESETS: appeal_issue_presets,
         CONFIG_KEY_APPEAL_ISSUE_LABELS: normalize_appeal_issue_labels(appeal_issue_labels, appeal_issue_presets),
         CONFIG_KEY_AGENT_RUNTIME_PROFILE: profile_json(config.agent_runtime_profile),
-        "deep_review_profile": profile_json(config.deep_review_profile),
-        "deep_review_tasks": sorted(config.deep_review_tasks),
+        CONFIG_KEY_DEEP_REVIEW_PROFILE: profile_json(config.deep_review_profile),
+        CONFIG_KEY_DEEP_REVIEW_TASKS: sorted(config.deep_review_tasks & REVIEW_TASKS.keys()),
+        CONFIG_KEY_QUICK_REVIEW_PROFILE: profile_json(config.quick_review_profile),
+        CONFIG_KEY_QUICK_REVIEW_TASKS: sorted((config.quick_review_tasks - config.deep_review_tasks) & REVIEW_TASKS.keys()),
         CONFIG_KEY_READER_FONT_SIZE_PT: coerce_reader_font_size(config.reader_font_size_pt),
         CONFIG_KEY_READER_FONT_FAMILY: normalize_reader_font_family(config.reader_font_family),
         CONFIG_KEY_SEARCH_MATCH_COLOR: normalize_search_color(config.search_match_color, DEFAULT_SEARCH_MATCH_COLOR),

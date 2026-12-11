@@ -157,6 +157,72 @@ class ConfigTests(unittest.TestCase):
             save_config(load_config(path), path)
             self.assertNotIn('agent_runtime_profiles', json.loads(path.read_text()))
 
+    def test_quick_tasks_suggest_this_authority_only_when_absent_and_not_deep(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'config.json'
+            self.assertEqual(load_config(path).quick_review_tasks, {'research_cache'})
+            self.assertIsNone(load_config(path).quick_review_profile)
+            self.assertFalse(path.exists())
+            for raw, expected in (
+                ({'unrelated': True}, {'research_cache'}),
+                ({'deep_review_tasks': ['law']}, {'research_cache'}),
+                ({'deep_review_tasks': ['research_cache']}, set()),
+                ({'quick_review_tasks': []}, set()),
+                ({'quick_review_tasks': None}, set()),
+                ({'quick_review_tasks': 'research_cache'}, set()),
+                ({'quick_review_tasks': {'research_cache': True}}, set()),
+                ({'quick_review_tasks': [None, {}, [], 'unknown']}, set()),
+            ):
+                with self.subTest(raw=raw):
+                    path.write_text(json.dumps(raw))
+                    before = path.read_bytes()
+                    self.assertEqual(load_config(path).quick_review_tasks, expected)
+                    self.assertEqual(path.read_bytes(), before)
+
+    def test_review_task_conflicts_and_model_only_choices_round_trip(self):
+        default = {'provider': 'old', 'model': 'law', 'thinking': 'low'}
+        quick = {'provider': 'synthetic-a', 'model': 'fast'}
+        deep = {'provider': 'synthetic-b', 'model': 'careful'}
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'config.json'
+            path.write_text(json.dumps({
+                'agent_runtime_profiles': {'law': default},
+                'deep_review_profile': deep, 'quick_review_profile': quick,
+                'deep_review_tasks': ['research_cache', 'law', 'unknown'],
+                'quick_review_tasks': ['research_cache', 'prior_briefs', 'prior_briefs', 'unknown'],
+                'unrelated': {'keep': True},
+            }))
+            before = path.read_bytes()
+            config = load_config(path)
+            self.assertEqual(config.agent_runtime_profile, PiAgentProfile(**default))
+            self.assertEqual(config.deep_review_profile, PiAgentProfile(**deep, thinking=''))
+            self.assertEqual(config.quick_review_profile, PiAgentProfile(**quick, thinking=''))
+            self.assertEqual(config.deep_review_tasks, {'research_cache', 'law'})
+            self.assertEqual(config.quick_review_tasks, {'prior_briefs'})
+            self.assertEqual(path.read_bytes(), before)
+            save_config(config, path)
+            raw = json.loads(path.read_bytes())
+            self.assertEqual(raw['deep_review_tasks'], ['law', 'research_cache'])
+            self.assertEqual(raw['quick_review_tasks'], ['prior_briefs'])
+            self.assertEqual(raw['quick_review_profile'], quick)
+            self.assertEqual(raw['deep_review_profile'], deep)
+            self.assertEqual(raw['agent_runtime_profiles'], {'law': default})
+            self.assertEqual(raw['unrelated'], {'keep': True})
+
+    def test_opt_out_persists_after_save_and_reopen(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'config.json'
+            first = load_config(path)
+            self.assertEqual(first.quick_review_tasks, {'research_cache'})
+            quick = PiAgentProfile('synthetic', 'fast', 'off')
+            save_config(replace(first, quick_review_tasks=frozenset(), quick_review_profile=quick), path)
+            self.assertEqual(json.loads(path.read_bytes())['quick_review_tasks'], [])
+            reopened = load_config(path)
+            self.assertFalse(reopened.quick_review_tasks)
+            self.assertEqual(reopened.quick_review_profile, quick)
+            save_config(replace(reopened, reader_font_size_pt=20), path)
+            self.assertFalse(load_config(path).quick_review_tasks)
+
     def test_retired_reasoning_flags_are_not_reactivated(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / 'config.json'

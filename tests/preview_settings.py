@@ -198,11 +198,11 @@ def activate(application):
             elif state in ('unavailable', 'failure'):
                 settings._pi_model_generation += 1
                 settings.pi_model_refresh_button.set_sensitive(True)
+                settings._profile_drafts['default'] = PiAgentProfile('synthetic', 'model-2', 'high')
                 settings._finish_pi_model_load(
                     settings._pi_model_generation,
                     PiRuntimeCatalog(MODELS[:1], MODELS[0], 'medium') if state == 'unavailable' else None,
-                    'Synthetic refresh failure' if state == 'failure' else '',
-                    PiAgentProfile(provider='synthetic', model='model-2', thinking='high'))
+                    'Synthetic refresh failure' if state == 'failure' else '')
             return True
 
         def checked_render():
@@ -226,6 +226,18 @@ def activate(application):
     phase = 0
     unsaved = None
     saved_bytes = None
+    authority_key = ui.AGENT_PROFILE_RESEARCH_CACHE
+    law_key = ui.AGENT_PROFILE_LAW
+    treatment_key = ui.AGENT_PROFILE_SUBSEQUENT_TREATMENT
+    quick = PiAgentProfile('synthetic', 'model-3', 'off')
+    deep = PiAgentProfile('synthetic', 'model-1', 'high')
+
+    def assert_saved_profiles():
+        config = load_config()
+        assert config.agent_runtime_profile == unsaved
+        assert config.quick_review_profile == quick
+        assert config.deep_review_profile == deep
+        return config
 
     def check():
         nonlocal phase, unsaved, settings, saved_bytes
@@ -252,7 +264,7 @@ def activate(application):
                 assert not settings._app_update.button.get_sensitive()
                 assert category_list.get_row_at_index(6) is None
                 agent = settings.settings_categories['Agent Model']
-                assert agent.get_subtitle() == 'Default model and optional Deep Review assignments'
+                assert agent.get_subtitle() == 'Default model and optional review profiles'
                 combos = [w for w in walk(agent) if isinstance(w, ui.Adw.ComboRow)]
                 assert [w.get_title() for w in combos] == ['Model', 'Thinking Effort']
                 assert isinstance(settings.pi_model_row.get_parent(), ui.Gtk.ListBox)
@@ -281,33 +293,63 @@ def activate(application):
                 settings.reader_font_size_row.set_value(17)
                 settings.pi_model_row.set_selected(3)  # Long synthetic model label.
                 unsaved = settings._selected_pi_profile()
+                authority = settings.task_checks[authority_key]
+                assert len(settings.task_checks) == 6
+                settings.profile_selector.set_selected(1)
+                assert settings.profile_tasks_label.get_text() == 'Use Quick Review for'
+                assert authority.get_active()
+                settings.pi_model_row.set_selected(4)
+                settings.pi_thinking_row.set_selected(1)
+                assert settings._selected_pi_profile() == quick
+                settings.profile_selector.set_selected(2)
+                assert settings.profile_tasks_label.get_text() == 'Use Deep Review for'
+                assert not authority.get_active() and authority.get_label() == 'This Authority (Quick Review)'
+                settings.pi_model_row.set_selected(2)
+                settings.pi_thinking_row.set_selected(4)
+                assert settings._selected_pi_profile() == deep
+                authority.set_active(True)
+                settings.task_checks[treatment_key].set_active(True)
+                settings.profile_selector.set_selected(1)
+                assert not authority.get_active() and authority.get_label() == 'This Authority (Deep Review)'
+                authority.set_active(True)
+                settings.profile_selector.set_selected(2)
+                assert not authority.get_active() and authority.get_label() == 'This Authority (Quick Review)'
                 choose()
                 assert parent._appeal_fact_pattern_path_override == ALTERNATIVE
                 settings._on_reset_appeal_fact_pattern(None)
                 assert parent._appeal_fact_pattern_path_override is None
                 assert settings.appeal_fact_pattern_entry.get_text() == str(SOCF)
                 refresh()
-                # Saving while discovery is in flight must preserve the unsaved pair.
+                # Switch editors and save while discovery is in flight.
+                assert settings._pi_models_loading and not settings.pi_model_row.get_sensitive()
+                settings.profile_selector.set_selected(1)
+                assert settings._selected_pi_profile() == quick
                 settings._on_save_clicked(None)
-                assert load_config().agent_runtime_profile == unsaved
+                config = assert_saved_profiles()
+                assert config.quick_review_tasks == {authority_key}
+                assert config.deep_review_tasks == {treatment_key}
                 assert 'Agent model changes apply to new sessions.' in settings.status_label.get_text()
                 phase = 1
             elif phase == 1:
-                assert settings._selected_pi_profile() == unsaved
+                assert settings._selected_pi_profile() == quick
+                assert settings._selected_pi_model() == MODELS[3]
                 assert settings.token_row.get_text() == 'unsaved synthetic token'
                 assert settings.settings_categories['General'].get_expanded()
                 refresh(True)
                 phase = 2
             elif phase == 2:
-                assert not settings._pi_profiles_ready
-                assert settings._pending_pi_profile == unsaved
-                before = CONFIG.read_bytes()
+                assert settings._pi_runtime_catalog is None
+                assert settings._selected_pi_profile() == quick
+                settings.task_checks[law_key].set_active(True)
+                before, draft = CONFIG.read_bytes(), settings._draft_snapshot()
                 with patch.object(ui, 'save_config', side_effect=OSError('synthetic write failure')):
                     settings._on_save_clicked(None)
                 assert 'Unable to save settings' in settings.status_label.get_text()
                 assert CONFIG.read_bytes() == before
+                assert settings._draft_snapshot() == draft != settings._session.baseline
                 settings._on_save_clicked(None)
-                assert load_config().agent_runtime_profile == unsaved
+                assert assert_saved_profiles().quick_review_tasks == {authority_key, law_key}
+                settings.profile_selector.set_selected(0)
                 refresh(missing=True)
                 phase = 3
             elif phase == 3:
@@ -315,7 +357,7 @@ def activate(application):
                 assert 'unavailable' in settings.pi_model_row.get_subtitle()
                 assert not settings.pi_thinking_row.get_sensitive()
                 settings._on_save_clicked(None)
-                assert load_config().agent_runtime_profile == unsaved
+                assert_saved_profiles()
                 refresh()
                 phase = 4
             elif phase == 4:
@@ -328,8 +370,13 @@ def activate(application):
                 assert settings._selected_pi_profile() is None
                 assert settings._selected_pi_thinking() == ''  # effort stays inherited
                 assert not settings.pi_thinking_row.get_sensitive()
+                settings.profile_selector.set_selected(1)
+                settings.task_checks[authority_key].set_active(False)
+                settings.task_checks[law_key].set_active(False)
                 settings._on_save_clicked(None)
                 raw = json.loads(CONFIG.read_text())
+                assert raw['quick_review_tasks'] == []
+                assert raw['deep_review_tasks'] == [treatment_key]
                 assert raw['agent_runtime_profile'] is None
                 assert raw['agent_runtime_profiles'] == PROFILES
                 assert raw['agent_runtime_profiles_version'] == {'opaque': 2}
@@ -347,6 +394,14 @@ def activate(application):
                 assert settings.prior_briefs_folder_row.get_text() == str(BRIEFS)
                 settings.token_row.set_text('discard me')
                 settings.pi_model_row.set_selected(2)
+                settings.profile_selector.set_selected(1)
+                assert settings._selected_pi_profile() == quick
+                assert not settings.task_checks[authority_key].get_active()
+                settings.task_checks[authority_key].set_active(True)
+                settings.pi_model_row.set_selected(0)
+                settings.profile_selector.set_selected(2)
+                assert settings._selected_pi_profile() == deep
+                settings.pi_model_row.set_selected(0)
                 choose()
                 refresh()
                 generation = settings._pi_model_generation
@@ -354,12 +409,12 @@ def activate(application):
                 assert not settings._pi_model_closed
                 settings._session.dialog.response('discard')
                 assert settings._pi_model_closed and settings._pi_model_generation > generation
-                assert not settings._finish_pi_model_load(generation, CATALOG, '', unsaved)
+                assert not settings._finish_pi_model_load(generation, CATALOG, '')
                 assert CONFIG.read_bytes() == saved_bytes
                 assert parent._appeal_fact_pattern_path_override == ALTERNATIVE
                 assert 'appeal_fact_pattern' not in CONFIG.read_text()
-                print('PASS actual Settings: shared boxed categories/single pair/Law fallback/read-only load/'
-                      'Save during loading/unsaved refresh/failure/recovery/unavailable retention/'
+                print('PASS actual Settings: shared boxed categories/three independent drafts/Law fallback/'
+                      'task transfer both ways/opt-out/Save during loading/failed Save/refresh recovery/'
                       'nonreasoning clamp/defaults/save-reopen/legacy compatibility/close guards/'
                       'other controls/session-only facts', flush=True)
                 application.quit()

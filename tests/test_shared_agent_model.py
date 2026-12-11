@@ -65,8 +65,10 @@ class SharedAgentModelTests(unittest.TestCase):
         default = PiAgentProfile('synthetic', 'fast', 'low')
         deep = PiAgentProfile('synthetic', 'careful', 'high')
         assigned = frozenset((ui.TASK_SCRUTINIZE, ui.AGENT_PROFILE_ASSESS_ARGUMENT))
-        config = AppConfig(agent_runtime_profile=default, deep_review_profile=deep, deep_review_tasks=assigned)
-        for task in ui.DEEP_REVIEW_TASKS:
+        quick = PiAgentProfile('other-provider', 'quicker', 'off')
+        config = AppConfig(agent_runtime_profile=default, deep_review_profile=deep, deep_review_tasks=assigned,
+                           quick_review_profile=quick)
+        for task in ui.REVIEW_TASKS:
             with self.subTest(task=task):
                 owner = SimpleNamespace(_agent_terminal=object(), _update_thread=InlineThread,
                                         _agent_request_current=lambda _: True)
@@ -77,7 +79,7 @@ class SharedAgentModelTests(unittest.TestCase):
                      patch.object(ui.task_prerequisites, 'model_check', return_value=ui.task_prerequisites.Result()) as check, \
                      patch.object(ui.GLib, 'idle_add', side_effect=lambda callback: callback()):
                     ui.OpenLawLensWindow._begin_agent_request(owner, True, lambda: launched.append(ui._AGENT_REQUEST.get().profile), task)
-                expected = deep if task in assigned else default
+                expected = deep if task in assigned else quick if task == ui.AGENT_PROFILE_RESEARCH_CACHE else default
                 check.assert_called_once_with(expected)
                 self.assertEqual(launched, [expected])
 

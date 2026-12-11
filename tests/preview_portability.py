@@ -66,7 +66,7 @@ def activate(application):
         nonlocal settings, phase
         try:
             assert time.monotonic() < deadline, 'Synthetic GUI acceptance timed out'
-            if not settings._pi_profiles_ready:
+            if settings._pi_runtime_catalog is None:
                 return True
             if phase == 0:
                 assert settings.reader_font_size_row.get_value() == 14

@@ -74,7 +74,11 @@ and save it in the app menu under **Settings**. Enter a case citation such as
 
 For optional AI features, open Pi and use `/login` to enter an API key or sign in.
 In **Settings → Agent Model**, choose a default model and thinking effort for
-new sessions. Optionally assign a **Deep Review** profile to selected tasks.
+new sessions. For **This Authority**, edit **Quick Review**, choose your fastest
+authorized Pi model, optionally set **Thinking Effort** to **Off** or a low
+supported level, and click **Save**. **This Authority** starts checked unless
+it already belongs to **Deep Review**. Uncheck a task in its review profile and
+save to return it to **Default**.
 See the [user guide](docs/user-guide.md) for research, prior briefs, and reader tools.
 
 AI questions may send selected facts and research to your chosen provider and

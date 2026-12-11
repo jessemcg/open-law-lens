@@ -16,29 +16,43 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from open_law_lens import app as ui
+from open_law_lens.config import PiAgentProfile, load_config, save_config
+from open_law_lens.pi_runtime import PiModel, PiRuntimeCatalog
 from test_research_cache_sidebar import rows, seed
 from test_this_authority import ANSWER, LONG_QUOTE, REPEATED, UNMATCHED, case_payload
 
 FAKE_PI = '''
 import json, os, pathlib, socket, sys, time
 root = pathlib.Path.cwd()
-assert os.environ['OPEN_LAW_LENS_AGENT_PROFILE_KEY'] == 'research_cache'
-assert os.environ['OPEN_LAW_LENS_CASE_RECOVERY'] == 'closed'
-for key in ('LIBRARY_DB', 'CACHE_DIR', 'CONFIG', 'CASE_ROOTS', 'CURRENT_CASE_FILE', 'PRIOR_BRIEFS_DIR', 'PRIOR_BRIEFS_DB'):
-    assert pathlib.Path(os.environ['OPEN_LAW_LENS_' + key]).parent == root
-assert 'COURTLISTENER_TOKEN' not in os.environ
+workflow = os.environ.get('OPEN_LAW_LENS_AGENT_PROFILE_KEY') or 'law'
+selection = tuple(sys.argv[sys.argv.index(flag) + 1] for flag in ('--provider', '--model', '--thinking'))
+assert selection == SELECTIONS[workflow], (workflow, selection)
 assert sys.argv[sys.argv.index('--tools') + 1] == 'read,bash,grep,find,ls'
 system = (root / '.pi/SYSTEM.md').read_text()
-assert system.count('name: this-authority') == 1 and 'name: legal-researcher' not in system
 assert '--no-skills' in sys.argv and '--no-extensions' in sys.argv
-manifest = json.loads((root / 'authority/manifest.json').read_text())
-metadata = json.loads((root / 'authority/metadata.json').read_text())
-body = ''.join((root / 'authority' / p['name']).read_text() for p in manifest['parts'])
-assert body == SOURCE_TEXTS[metadata['source']['type']]
-assert set(p.name for p in root.iterdir()) <= {'question.txt', 'authority', '.pi', 'tmp', 'uv-cache', 'pi-sessions'}
+if workflow == 'research_cache':
+    assert os.environ['OPEN_LAW_LENS_AGENT_MODE'] == 'authority'
+    assert os.environ['OPEN_LAW_LENS_CASE_RECOVERY'] == 'closed'
+    for key in ('LIBRARY_DB', 'CACHE_DIR', 'CONFIG', 'CASE_ROOTS', 'CURRENT_CASE_FILE', 'PRIOR_BRIEFS_DIR', 'PRIOR_BRIEFS_DB'):
+        assert pathlib.Path(os.environ['OPEN_LAW_LENS_' + key]).parent == root
+    assert 'COURTLISTENER_TOKEN' not in os.environ
+    assert system.count('name: this-authority') == 1 and 'name: legal-researcher' not in system
+    manifest = json.loads((root / 'authority/manifest.json').read_text())
+    metadata = json.loads((root / 'authority/metadata.json').read_text())
+    kind = metadata['source']['type']
+    body = ''.join((root / 'authority' / p['name']).read_text() for p in manifest['parts'])
+    assert body == SOURCE_TEXTS[kind]
+    assert set(p.name for p in root.iterdir()) <= {'question.txt', 'authority', '.pi', 'tmp', 'uv-cache', 'pi-sessions'}
+    answer = CASE_ANSWER if kind == 'case' else ENACTMENT_ANSWER
+else:
+    assert os.environ['OPEN_LAW_LENS_AGENT_MODE'] == 'general'
+    assert os.environ['OPEN_LAW_LENS_CASE_RECOVERY'] == 'research'
+    assert 'name: legal-researcher' in system
+    skill = 'law-question' if workflow == 'law' else 'subsequent-treatment'
+    assert f'name: {skill}' in system
+    answer = '# Synthetic Research Answer\\n\\nA synthetic answer.'
 path = root / 'pi-sessions/session.jsonl'
-path.write_text(json.dumps({'type': 'session', 'cwd': str(root)}) + '\\n')
-answer = CASE_ANSWER if metadata['source']['type'] == 'case' else ENACTMENT_ANSWER
+path.write_text(json.dumps({'type': 'session', 'cwd': str(root), 'synthetic_selection': selection}) + '\\n')
 
 def turn(n, text):
     with path.open('a') as f:
@@ -132,30 +146,51 @@ def run(root):
     (root / 'runtime').mkdir(mode=0o700)
     fake_pi = root / 'fake-pi'
     sources = {'case': case_payload().authority.text, 'statute': STATUTE['text'], 'rule': RULE['text']}
+    selections = {'research_cache': ('quick-provider', 'fast', 'off'),
+                  'subsequent_treatment': ('deep-provider', 'careful', 'high'),
+                  'law': ('default-provider', 'regular', 'low')}
+    quick, deep, default = (PiAgentProfile(*p) for p in selections.values())
+    config_path = root / 'config.json'
+    save_config(replace(load_config(config_path), courtlistener_token='synthetic-token',
+                        agent_runtime_profile=default, quick_review_profile=quick,
+                        deep_review_profile=deep, deep_review_tasks=frozenset({'subsequent_treatment'})), config_path)
     fake_pi.write_text(f'#!{sys.executable}\nCASE_ANSWER = {ANSWER!r}\nENACTMENT_ANSWER = {ENACTMENT_ANSWER!r}\n'
-                       f'SOURCE_TEXTS = {sources!r}\n' + FAKE_PI)
+                       f'SOURCE_TEXTS = {sources!r}\nSELECTIONS = {selections!r}\n' + FAKE_PI)
     fake_pi.chmod(0o700)
     speech = root / 'speech.txt'
     speech.write_text('A dictated new question {literal}.\n')
     model_gate = threading.Event()
     model_gate.set()
-    requested, result = [], [ui.task_prerequisites.Result()]
+    requested = []
+    authorized = [PiModel(provider, model, model) for provider, model, _ in selections.values()]
+    model_check = ui.task_prerequisites.model_check
 
-    def model_check(_profile):
-        requested.append(result[0])
+    def record_model_check(profile):
+        requested.append(profile)
         assert model_gate.wait(5)
-        return requested[-1]
+        return model_check(profile)
+
+    def assign_authority_to_deep(use_deep):
+        config = load_config(config_path)
+        authority = frozenset({'research_cache'})
+        save_config(replace(config, quick_review_tasks=frozenset() if use_deep else authority,
+                            deep_review_tasks=config.deep_review_tasks | authority if use_deep
+                            else config.deep_review_tasks - authority), config_path)
 
     def forbid(*args, **kwargs):
         raise AssertionError('Unexpected network request or current-case export')
 
     with (patch.object(ui.OpenLawLensWindow, '_refresh_case_suggestion_index_async'),
           patch.object(ui.OpenLawLensWindow, '_refresh_current_case_context'),
-          patch.object(ui.OpenLawLensWindow, '_current_case_context_for_launch', side_effect=forbid),
+          patch.object(ui.OpenLawLensWindow, '_current_case_context_for_launch', side_effect=forbid) as current_case,
           patch.object(ui.CourtListenerClient, 'fetch_url', side_effect=forbid),
+          patch.object(ui, 'load_config', side_effect=lambda: load_config(config_path)),
+          patch.object(ui, 'courtlistener_token', side_effect=lambda: load_config(config_path).courtlistener_token),
           patch.object(ui, 'find_pi_executable', return_value=str(fake_pi)),
           patch.object(ui.task_prerequisites.pi_runtime, 'require_pi_executable', return_value=str(fake_pi)),
-          patch.object(ui.task_prerequisites, 'model_check', side_effect=model_check),
+          patch.object(ui.task_prerequisites.pi_runtime, 'available_pi_runtime_catalog',
+                       side_effect=lambda: PiRuntimeCatalog(tuple(authorized), authorized[-1], 'low')),
+          patch.object(ui.task_prerequisites, 'model_check', side_effect=record_model_check),
           patch.object(ui, 'DEFAULT_SPEECH_QUESTION_FILE', speech),
           patch('open_law_lens.paths.runtime_root', return_value=root / 'runtime')):
         app = ui.OpenLawLensApp()
@@ -206,6 +241,7 @@ def run(root):
             model_gate.clear()
             window.agent_question_entry.emit('activate')
             wait(lambda: len(requested) == 1)
+            assert requested == [quick]
             assert not list(ui.workspace_root().glob('workspace.*'))
             window.client.cache.upsert_statute(STATUTE)
             window._open_statute_in_reader(STATUTE)
@@ -217,11 +253,19 @@ def run(root):
             assert window._composer_message_label.get_text() == description
             assert window._argument_analysis_choice_slot.get_next_sibling() is window._agent_ask_row
             assert 'Synthetic v. Reader' in window._agent_followup_entry.get_tooltip_text()
+            assign_authority_to_deep(True)
+            window.reload_settings()
+            assert ui.shared_agent_profile(load_config(config_path), 'research_cache') == deep
+            session = window._agent_session_log_path
             window._agent_followup_entry.set_text('Followup about the same case')
             window._agent_followup_entry.emit('activate')
             wait(lambda: window._agent_answer_turn_count == 2 and not window._agent_answer_finishing)
-            transcript = window._agent_session_log_path.read_text()
+            assert window._agent_session_log_path == session and requested == [quick]
+            assert window._agent_authority_view.authority.identity == payload.authority.identity
+            transcript = session.read_text()
+            assert json.loads(transcript.splitlines()[0])['synthetic_selection'] == list(selections['research_cache'])
             assert 'Followup about the same case' in transcript and window._reader_text == STATUTE['text']
+            assign_authority_to_deep(False)
             click_quote(window, UNMATCHED, linked=False)
             click_quote(window, LONG_QUOTE)
             wait(lambda: window._reader_authority_view is not None and window._reader_authority_view.authority.identity.kind == 'case')
@@ -240,12 +284,15 @@ def run(root):
 
             # Fail model readiness and separately supersede staged work. Both keep the active case answer.
             old_workspace = window._agent_workspace_path
-            result[0] = ui.task_prerequisites.Result(ui.task_prerequisites.Reason.MODELS_EMPTY)
+            removed = authorized.pop(0)  # Default and Deep are still authorized; neither can replace Quick.
             window._open_statute_in_reader(STATUTE)
-            window.agent_question_entry.emit('activate')
-            wait(lambda: len(requested) == 2 and not window._agent_request_pending)
+            with patch.object(window, '_set_status', wraps=window._set_status) as status:
+                window.agent_question_entry.emit('activate')
+                wait(lambda: len(requested) == 2 and not window._agent_request_pending)
+                status.assert_called_with(ui.task_prerequisites.MESSAGES[ui.task_prerequisites.Reason.MODEL])
+            assert requested[-1] == quick
             assert window._agent_workspace_path == old_workspace and window._agent_last_answer_text == ANSWER
-            result[0] = ui.task_prerequisites.Result()
+            authorized.insert(0, removed)
             with patch.object(ui, '_authority_launch_resources_ready', return_value=False):
                 window.agent_question_entry.emit('activate')
             assert len(requested) == 2 and window._agent_workspace_path == old_workspace
@@ -291,6 +338,23 @@ def run(root):
             ids = {e['answer_id'] for e in window.client.cache.list_agent_answer_entries() if e['mode'] == 'authority'}
             assert len(ids) == 2
             window.client.library.save_research_set('Synthetic Authority', window.client.cache)
+
+            rule_workspace = window._agent_workspace_path
+            window._start_later_treatment_agent(payload.cluster, '42', '100 Cal.App.5th 20')
+            wait(lambda: window._agent_workspace_path != rule_workspace and window._agent_answer_eligible
+                 and not window._agent_answer_finishing)
+            assert requested[-1] == deep
+            treatment_workspace = window._agent_workspace_path
+            current_case.side_effect = None
+            current_case.return_value = (None, False, '')
+            window._set_agent_mode('general')
+            window.agent_question_entry.set_text('Synthetic Law question')
+            window.agent_question_entry.emit('activate')
+            wait(lambda: window._agent_workspace_path != treatment_workspace and window._agent_answer_eligible
+                 and not window._agent_answer_finishing)
+            assert requested[-1] == default
+            print('PASS — checked and launched Quick, Deep and Default; unavailable Quick kept the answer; '
+                  'live follow-up kept its original model and authority', flush=True)
             window._stop_agent()
             window.close()
         finally:

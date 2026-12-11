@@ -21,20 +21,22 @@ class FakeComboRow:
     def set_selected(self, value): self.selected = value
     def set_model(self, value): self.model = value
     def set_sensitive(self, value): self.sensitive = value
+    def get_sensitive(self): return self.sensitive
     def set_subtitle(self, value): self.subtitle = value
 
 
 def model_window(original=None):
     window = SimpleNamespace(
         _pi_model_closed=False, _pi_model_generation=1, _pi_model_applying=False,
-        _pi_profiles_ready=False, _pi_runtime_catalog=None,
+        _pi_models_loading=True, _pi_runtime_catalog=None,
         pi_model_row=FakeComboRow(), pi_thinking_row=FakeComboRow(),
         _pi_model_options=[], _pi_thinking_options=[],
-        _original_pi_profile=original, _pending_pi_profile=original,
-        pi_model_refresh_button=FakeComboRow(), profile_selector=FakeComboRow(), _editing_deep=False,
+        _profile_drafts={'default': original, 'quick': None, 'deep': None},
+        pi_model_refresh_button=FakeComboRow(), _editing_profile='default',
     )
     for name in ('_selected_pi_model', '_selected_pi_thinking', '_selected_pi_profile',
-                 '_pi_model_is_available', '_populate_pi_thinking_row', '_update_pi_model_subtitle'):
+                 '_pi_model_is_available', '_populate_pi_thinking_row', '_update_pi_model_subtitle',
+                 '_record_pi_profile_edit', '_show_pi_profile'):
         setattr(window, name, MethodType(getattr(SettingsWindow, name), window))
     return window
 
@@ -49,9 +51,9 @@ class PiModelSettingsUiTests(unittest.TestCase):
         strings.start()
         self.addCleanup(strings.stop)
 
-    def finish(self, window, desired=None, catalog='default', error=''):
+    def finish(self, window, catalog='default', error=''):
         self.assertFalse(SettingsWindow._finish_pi_model_load(
-            window, 1, self.catalog if catalog == 'default' else catalog, error, desired))
+            window, 1, self.catalog if catalog == 'default' else catalog, error))
 
     def test_single_pair_no_workflow_rendering_or_duplicate_heading(self):
         source = inspect.getsource(SettingsWindow._build_agent_model_settings_page)
@@ -68,7 +70,6 @@ class PiModelSettingsUiTests(unittest.TestCase):
             self.assertNotIn(retired, source)
         self.assertEqual(source.count('= Gtk.ScrolledWindow()'), 1)
         self.assertIn('Gtk.Button(label="Save")', source)
-        self.assertIn('retired_prompt_settings=previous_config.retired_prompt_settings', source)
         self.assertNotIn('set_expanded(True)', source)
 
     def test_categories_share_one_boxed_preferences_group(self):
@@ -78,7 +79,7 @@ class PiModelSettingsUiTests(unittest.TestCase):
         loop = source.split('for title, subtitle in', 1)[1].split('general = self.settings_categories', 1)[0]
         self.assertIn('categories_group.add(category)', loop)
         self.assertNotIn('Adw.PreferencesGroup()', loop)
-        self.assertIn('Default model and optional Deep Review assignments', loop)
+        self.assertIn('Default model and optional review profiles', loop)
 
     def test_defaults_inherit_effective_effort(self):
         window = model_window()
@@ -91,7 +92,7 @@ class PiModelSettingsUiTests(unittest.TestCase):
     def test_catalog_adjustment_alone_preserves_saved_effort(self):
         profile = PiAgentProfile(self.plain.provider, self.plain.model_id, 'high')
         window = model_window(profile)
-        self.finish(window, profile)
+        self.finish(window)
         self.assertEqual(window._selected_pi_thinking(), 'off')
         self.assertEqual(window._selected_pi_profile(), profile)
 
@@ -107,8 +108,8 @@ class PiModelSettingsUiTests(unittest.TestCase):
                                            (self.fast, 'max', 'high'),
                                            (self.plain, 'high', 'off')):
             with self.subTest(model=model.model_id):
-                window = model_window()
-                self.finish(window, PiAgentProfile(model.provider, model.model_id, requested))
+                window = model_window(PiAgentProfile(model.provider, model.model_id, requested))
+                self.finish(window)
                 self.assertEqual(window._selected_pi_model(), model)
                 self.assertEqual(window._selected_pi_thinking(), expected)
                 self.assertTrue(window.pi_thinking_row.sensitive)
@@ -118,7 +119,7 @@ class PiModelSettingsUiTests(unittest.TestCase):
     def test_unavailable_model_preserved_and_can_choose_defaults(self):
         profile = PiAgentProfile('missing', 'retired', 'xhigh')
         window = model_window(profile)
-        self.finish(window, profile)
+        self.finish(window)
         self.assertEqual(window._selected_pi_profile(), profile)
         self.assertIn('configured; unavailable', window.pi_model_row.model[1])
         self.assertFalse(window.pi_thinking_row.sensitive)
@@ -128,19 +129,20 @@ class PiModelSettingsUiTests(unittest.TestCase):
         saved = PiAgentProfile('synthetic', 'full', 'max')
         draft = PiAgentProfile('synthetic', 'fast', 'low')
         window = model_window(saved)
-        self.finish(window, draft, catalog=None, error='Synthetic failure')
-        self.assertEqual(window._pending_pi_profile, draft)
-        self.assertEqual(window._original_pi_profile, saved)
+        window._editing_profile = 'quick'
+        window._profile_drafts['quick'] = draft
+        self.finish(window, catalog=None, error='Synthetic failure')
+        self.assertEqual(window._profile_drafts['default'], saved)
         self.assertEqual(window._selected_pi_profile(), draft)
-        self.assertFalse(window._pi_profiles_ready)
+        self.assertIsNone(window._pi_runtime_catalog)
         self.assertIn('Synthetic failure', window.pi_model_row.subtitle)
-        self.finish(window, draft)
+        self.finish(window)
         self.assertEqual(window._selected_pi_profile(), draft)
-        self.assertTrue(window._pi_profiles_ready)
+        self.assertIs(window._pi_runtime_catalog, self.catalog)
 
     def test_close_and_stale_generation_ignore_callbacks(self):
         window = model_window()
-        self.assertFalse(SettingsWindow._finish_pi_model_load(window, 0, self.catalog, '', None))
+        self.assertFalse(SettingsWindow._finish_pi_model_load(window, 0, self.catalog, ''))
         self.assertFalse(window.pi_model_refresh_button.sensitive)
         SettingsWindow._on_settings_close_request(window)
         self.assertTrue(window._pi_model_closed)

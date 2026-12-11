@@ -423,17 +423,29 @@ The GUI, CLI and newly prepared agent snapshots use the same resolver. Existing
 agent sessions keep their original snapshot; changing Settings never retargets
 follow-ups. See [source-location validation](settings-source-locations.md).
 
-**Agent Model** starts every task on **Default**. To use more reasoning for
-particular tasks, switch the profile editor to **Deep Review**, select a model
-(it can be the same one) and its **Thinking Effort**, then check the tasks under
-**Use Deep Review for** and save. For example, check **Case Question** and
-**Scrutinize Arguments** to use that profile for those tasks only. Uncheck a
-task to return it to Default without deleting your Deep Review settings.
-**Use app default** in Deep Review inherits both Default settings. Changes apply
-to new sessions; existing sessions and follow-ups keep their launch-time
-selection and workflow. Until a shared choice is explicitly
-saved, the existing saved Law selection supplies the starting pair (not unsaved
-Settings edits). If that selection is absent or invalid, Pi defaults apply.
+**Agent Model** uses **Default** for tasks without a model override. To set up
+**This Authority**, choose **Quick Review** under **Edit profile**, select your
+fastest authorized Pi model, optionally set **Thinking Effort** to **Off** or a
+low supported level, and click **Save**. On first use, **This Authority** starts
+checked unless it's already assigned to **Deep Review**. Updating the app does
+not change which model any task uses: Quick Review has no model until you pick
+one. Quick Review routes requests to your choice; it doesn't guarantee faster
+provider responses.
+
+Use **Deep Review** the same way for tasks you want to run with a different
+model or effort. Both review profiles offer **This Authority**, **Law**,
+**Prior Briefs**, **Case Question**, **Scrutinize Arguments**, and **Subsequent
+Treatment**. If a task is assigned to the other profile, its name appears next
+to the task. Checking it moves it to the profile you're editing. To return a
+task to **Default**, uncheck it in the profile that owns it and save; this
+keeps both model choices. To keep a profile's assignments but stop overriding
+the model and effort, select **Use app default** and save.
+
+Changes apply to new sessions. Live follow-ups keep their original model and,
+for **This Authority**, the case, statute, or rule originally submitted. When
+no Default profile has ever been saved, a valid saved legacy Law selection
+supplies that starting pair. Otherwise a Default profile with no model uses Pi
+defaults.
 
 **Use Pi defaults** inherits both model and effort; the disabled effort row shows
 the effective inherited effort when discovery succeeds. Explicit models expose
