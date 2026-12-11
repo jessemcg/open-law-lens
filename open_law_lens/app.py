@@ -165,6 +165,7 @@ from .pi_runtime import (
     find_pi_executable,
     find_pi_node_executable,
 )
+from .brief_case_search import BriefCaseMatcher
 from .prior_briefs import (
     DEFAULT_PRIOR_BRIEFS_DIR, PriorBrief, PriorBriefError, PriorBriefLibrary,
     prior_briefs_dir,
@@ -2066,6 +2067,9 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
         self._brief_search_total_matches = 0
         self._brief_search_query = ""
         self._brief_search_warning = ""
+        self._case_search_origin: dict[str, Any] | None = None
+        self._last_case_payload: CaseReaderPayload | None = None
+        self._imported_case_display: tuple[DisplayText, str, str] | None = None
         self._brief_search_generation = 0
         self._rendering_brief_search_hit = False
         self._case_agent_text_sources: list[CaseTextSource] = []
@@ -3427,6 +3431,13 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
 
         self.reader_clipboard_button = self._build_reader_clipboard_button()
         self.reader_header_action_box.append(self.reader_clipboard_button)
+        self.case_briefs_button = Gtk.Button(icon_name="folder-saved-search-symbolic")
+        self.case_briefs_button.add_css_class("reader-masthead-action-button")
+        self.case_briefs_button.set_tooltip_text("Find in Prior Briefs")
+        self.case_briefs_button.update_property([Gtk.AccessibleProperty.LABEL], ["Find in Prior Briefs"])
+        self.case_briefs_button.set_visible(False)
+        self.case_briefs_button.connect("clicked", self._find_case_in_briefs)
+        self.reader_header_action_box.append(self.case_briefs_button)
 
         self.reader_subsequent_treatment_button = Gtk.Button(icon_name="citation-tree-symbolic")
         self.reader_subsequent_treatment_button.add_css_class("reader-masthead-action-button")
@@ -3499,6 +3510,18 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
         frame.set_vexpand(True)
         frame.set_halign(Gtk.Align.FILL)
         frame.append(self.reader_header_box)
+        self.case_briefs_bar = Gtk.Box(spacing=6, halign=Gtk.Align.CENTER)
+        self.case_briefs_bar.set_visible(False)
+        self.case_briefs_count = Gtk.Label()
+        self.case_briefs_bar.append(self.case_briefs_count)
+        for label, direction in (("Previous", -1), ("Next", 1)):
+            button = Gtk.Button(label=label)
+            button.connect("clicked", lambda _, d=direction: self._move_brief_search_match(d))
+            self.case_briefs_bar.append(button)
+        back = Gtk.Button(label="Back to case")
+        back.connect("clicked", self._back_from_case_briefs)
+        self.case_briefs_bar.append(back)
+        frame.append(self.case_briefs_bar)
         frame.append(reader_scroller)
         reader_overlay = Gtk.Overlay()
         reader_overlay.set_hexpand(True)
@@ -4250,6 +4273,8 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
         if close_settings_before_parent(self.get_application()):
             return True
         self._agent_requests_closed = True
+        if getattr(self, '_case_search_origin', None):
+            self._clear_brief_search_session()
         self._case_load_generation = getattr(self, '_case_load_generation', 0) + 1
         self._stop_agent_answer_polling()
         self._capture_current_reader_position()
@@ -4910,6 +4935,7 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
             schedule_restore = getattr(self, "_schedule_reader_position_restore", None)
             if schedule_restore is not None:
                 schedule_restore()
+        self._last_case_payload = payload
         self._set_reader_busy(False)
         self._finish_case_quality_status(
             payload.cluster_id,
@@ -4931,6 +4957,13 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
     ) -> None:
         masthead = reader_masthead(text, subtitle)
         header = masthead.title
+        if getattr(self, '_case_search_origin', None) and not self._rendering_brief_search_hit:
+            self._clear_brief_search_session()
+        if hasattr(self, 'case_briefs_button'):
+            self.case_briefs_button.set_visible(bool(cluster))
+        if not getattr(self, '_rendering_brief_search_hit', False):
+            self._last_case_payload = None
+            self._imported_case_display = None
         self._reader_header_citation = citation
         self._reader_display_cluster = cluster
         source_label = getattr(self, "reader_source_label", None)
@@ -5770,6 +5803,33 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
             populate_research_cache=populate_research_cache,
         )
 
+    def _find_case_in_briefs(self, _button: Gtk.Button) -> None:
+        cluster = self._reader_display_cluster
+        if not cluster or (self._last_case_payload is None and self._imported_case_display is None):
+            self._show_toast("Wait for the case to finish loading.")
+            return
+        self._clear_brief_search_session()
+        self._case_search_origin = cluster
+        self.case_briefs_button.set_sensitive(False)
+        query = cluster_short_title(cluster)
+        self._show_toast(f"Searching prior briefs for {query}…")
+        self._update_thread(target=self._brief_phrase_search_worker,
+                            args=(query, self._brief_search_generation, BriefCaseMatcher(cluster),
+                                  self.prior_briefs, self._case_load_generation), daemon=True).start()
+
+    def _back_from_case_briefs(self, _button: Gtk.Button) -> None:
+        cluster = self._case_search_origin
+        if cluster is None:
+            return
+        payload = self._last_case_payload
+        imported = self._imported_case_display
+        self._clear_brief_search_session()
+        generation = self._begin_case_load(cluster)
+        if payload is not None:
+            self._start_reader_payload_render(replace(payload, generation=generation, opinion_ids=()))
+        elif imported is not None:
+            self._display_imported_case_text(cluster, *imported)
+
     def _start_brief_phrase_search(self, query: str) -> None:
         query = query.strip()
         if not query:
@@ -5785,14 +5845,18 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
             daemon=True,
         ).start()
 
-    def _brief_phrase_search_worker(self, query: str, generation: int) -> None:
-        library = self.prior_briefs
+    def _brief_phrase_search_worker(self, query: str, generation: int,
+                                    matcher: BriefCaseMatcher | None = None,
+                                    library: PriorBriefLibrary | None = None,
+                                    reader_generation: int | None = None) -> None:
+        library = library if library is not None else self.prior_briefs
         try:
             sync_result = library.sync()
             groups = [
                 PriorBriefPhraseGroup(brief=brief, spans=spans)
-                for brief in library.search_phrase_briefs(query)
-                if (spans := tuple(quote_match_spans(brief.text, query)))
+                for brief in (library.iter_briefs() if matcher else library.search_phrase_briefs(query))
+                if (spans := (matcher.spans(smart_quote_display_text(normalize_malformed_quote_stacks(brief.text)))
+                              if matcher else tuple(quote_match_spans(brief.text, query))))
             ]
             GLib.idle_add(
                 self._finish_brief_phrase_search,
@@ -5800,6 +5864,7 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
                 generation,
                 groups,
                 len(sync_result.errors),
+                reader_generation,
             )
         except (PriorBriefError, OSError, ValueError, sqlite3.Error) as exc:
             GLib.idle_add(
@@ -5814,11 +5879,15 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
         generation: int,
         groups: list[PriorBriefPhraseGroup],
         error_count: int,
+        reader_generation: int | None = None,
     ) -> bool:
-        if (
-            generation != self._brief_search_generation
-            or self._selected_agent_mode != QUERY_MODE_BRIEF_SEARCH
-        ):
+        if generation != self._brief_search_generation:
+            return False
+        if reader_generation is not None:
+            if reader_generation != self._case_load_generation or not self._case_search_origin:
+                self._clear_brief_search_session()
+                return False
+        elif self._selected_agent_mode != QUERY_MODE_BRIEF_SEARCH:
             return False
         self._brief_search_groups = groups
         self._brief_search_query = query
@@ -5829,6 +5898,10 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
             f" · {error_count} indexing error(s)" if error_count else ""
         )
         if not groups:
+            if reader_generation is not None:
+                self._show_toast(f"No matches for {query} in prior briefs." + self._brief_search_warning)
+                self._clear_brief_search_session()
+                return False
             self._set_status(
                 f'No prior briefs contain the exact phrase "{query}".'
                 + self._brief_search_warning
@@ -5844,10 +5917,18 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
     ) -> bool:
         if generation != self._brief_search_generation:
             return False
+        if getattr(self, '_case_search_origin', None):
+            self._clear_brief_search_session()
+            self._show_toast(f"Unable to search Prior Brief Library: {error}", error=True)
+            return False
         self._set_status(f"Unable to search Prior Brief Library: {error}")
         return False
 
     def _clear_brief_search_session(self) -> None:
+        self._case_search_origin = None
+        if hasattr(self, 'case_briefs_bar'):
+            self.case_briefs_bar.set_visible(False)
+            self.case_briefs_button.set_sensitive(True)
         self._brief_search_generation += 1
         self._brief_search_groups = []
         self._brief_search_brief_index = -1
@@ -5928,12 +6009,18 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
             + self._brief_search_match_index
             + 1
         )
-        self._set_status(
+        message = (
             f"Match {global_index} of {self._brief_search_total_matches}"
             f" · Brief {self._brief_search_brief_index + 1}"
             f" of {len(self._brief_search_groups)}"
             + self._brief_search_warning
         )
+
+        if getattr(self, '_case_search_origin', None):
+            self.case_briefs_count.set_text(message)
+            self.case_briefs_bar.set_visible(True)
+        else:
+            self._set_status(message)
 
     def _apply_brief_search_tags(self, group: PriorBriefPhraseGroup) -> None:
         if (
@@ -5980,7 +6067,7 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
     ) -> bool:
         if (
             generation != self._brief_search_generation
-            or self._selected_agent_mode != QUERY_MODE_BRIEF_SEARCH
+            or (not getattr(self, '_case_search_origin', None) and self._selected_agent_mode != QUERY_MODE_BRIEF_SEARCH)
             or brief_index != self._brief_search_brief_index
             or match_index != self._brief_search_match_index
             or not (0 <= brief_index < len(self._brief_search_groups))
@@ -8224,8 +8311,18 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
             cluster,
             masthead.metadata,
         )
-        self._reader_source_url = str(saved.opinion.get("source_url") or "")
-        self._set_reader_source_provider(str(saved.opinion.get("source_provider") or cluster["source_provider"]))
+        self._display_imported_case_text(cluster, display, str(saved.opinion.get("source_url") or ""),
+                                         str(saved.opinion.get("source_provider") or cluster["source_provider"]))
+        self._set_status(success_status)
+        return True
+
+    def _display_imported_case_text(self, cluster: dict[str, Any], display: DisplayText,
+                                    source_url: str, provider: str) -> None:
+        self._imported_case_display = (display, source_url, provider)
+        self._reader_has_official_pagination = True
+        self._reader_pagination_mode = READER_PAGINATION_OFFICIAL
+        self._reader_source_url = source_url
+        self._set_reader_source_provider(provider)
         self._set_reader_text(
             display.text,
             display.page_markers,
@@ -8233,8 +8330,6 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
             citation_context=case_citation_context(cluster),
             excluded_case_citations=tuple(cluster_citation_texts(cluster)),
         )
-        self._set_status(success_status)
-        return True
 
     def _on_lookup_clicked(self, _widget: Gtk.Widget) -> None:
         entry_text = self.citation_entry.get_text().strip()

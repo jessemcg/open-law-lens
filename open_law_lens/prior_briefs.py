@@ -794,13 +794,16 @@ class PriorBriefLibrary:
         with self.connection() as conn:
             return int(conn.execute("SELECT COUNT(*) FROM briefs").fetchone()[0])
 
-    def list_briefs(self) -> list[PriorBrief]:
+    def iter_briefs(self) -> Iterator[PriorBrief]:
         self.ensure()
         with self.connection() as conn:
-            rows = conn.execute(
-                "SELECT * FROM briefs ORDER BY document_date DESC, title COLLATE NOCASE"
-            ).fetchall()
-        return [self._brief_from_row(row) for row in rows]
+            for row in conn.execute(
+                "SELECT * FROM briefs ORDER BY document_date DESC, title COLLATE NOCASE, relative_path"
+            ):
+                yield self._brief_from_row(row)
+
+    def list_briefs(self) -> list[PriorBrief]:
+        return list(self.iter_briefs())
 
     def read(self, brief_id: str) -> PriorBrief | None:
         self.ensure()

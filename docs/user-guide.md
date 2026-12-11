@@ -302,6 +302,8 @@ There are five Pi-backed workflows (plus local Search Briefs):
 - Subsequent Treatment: analyze verified later published cases treating the
   currently viewed case, within the fixed discovery and recovery ceilings below.
 
+While reading an opinion, click **Find in Prior Briefs** (the folder-search icon beside the case title). Lens updates the local brief index and opens the first matching passage. **Previous** and **Next** move between occurrences across briefs; **Back to case** returns to the opinion. The search recognizes full case names, known reporter citations, and supported `Name, supra` references after an identifying mention. It does not infer bare surnames, `Id.`, or `Ibid.` No AI query is sent.
+
 The separate **Search Briefs** scope performs a local, non-LLM exact-phrase
 search. It opens matching briefs newest-first in the main reader without adding
 them to the Research Cache. Use `Ctrl+S` to activate this mode, then `Ctrl+G`

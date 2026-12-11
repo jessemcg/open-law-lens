@@ -5,7 +5,7 @@ import unittest
 from collections.abc import Callable
 from pathlib import Path
 from types import MethodType, SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from open_law_lens.app import (
     QUERY_MODE_BRIEF_SEARCH,
@@ -375,6 +375,23 @@ class PriorBriefAppTests(unittest.TestCase):
             OpenLawLensWindow._on_agent_launch(window, object())  # type: ignore[arg-type]
 
         self.assertEqual(searches, ["beneficial relationship"])
+
+    def test_case_search_no_hits_preserves_reader_and_reports_index_errors(self) -> None:
+        window = SimpleNamespace(_brief_search_generation=2, _case_load_generation=3,
+                                 _case_search_origin={'id': 5}, _show_toast=Mock(),
+                                 _clear_brief_search_session=Mock(), _show_current_brief_search_hit=Mock())
+        OpenLawLensWindow._finish_brief_phrase_search(window, 'In re Example', 2, [], 1, 3)
+        self.assertIn('No matches for In re Example', window._show_toast.call_args.args[0])
+        self.assertIn('1 indexing error', window._show_toast.call_args.args[0])
+        window._clear_brief_search_session.assert_called_once()
+        window._show_current_brief_search_hit.assert_not_called()
+
+    def test_case_search_does_not_publish_after_navigation(self) -> None:
+        window = SimpleNamespace(_brief_search_generation=2, _case_load_generation=4,
+                                 _clear_brief_search_session=Mock(), _show_current_brief_search_hit=Mock())
+        OpenLawLensWindow._finish_brief_phrase_search(window, 'In re Example', 2, [], 0, 3)
+        window._clear_brief_search_session.assert_called_once()
+        window._show_current_brief_search_hit.assert_not_called()
 
     def test_cross_brief_navigation_cycles_occurrences_and_briefs(self) -> None:
         first = self._brief(
