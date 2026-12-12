@@ -142,7 +142,8 @@ class PriorBriefAppTests(unittest.TestCase):
             ) -> None:
                 self.headers.append((text, subtitle))
 
-            def _set_reader_text(self, text: str, *, style_spans=None) -> None:
+            def _set_reader_text(self, text: str, *, kind, heading_levels, style_spans=None) -> None:
+                self.outline = kind, heading_levels
                 self.rendered = text
                 self.rendered_style_spans = list(style_spans or [])
                 self.pending_targets_at_render.append(self._pending_quote_target)
@@ -184,6 +185,7 @@ class PriorBriefAppTests(unittest.TestCase):
                 ("B348009_RB_Breana_R", "June 8, 2026"),
             ],
         )
+        self.assertEqual(window.outline, ('brief', tuple(h.level for h in brief.heading_spans)))
         self.assertEqual(
             [span.kind for span in window.rendered_style_spans],
             ["heading", "brief-subheading"],
@@ -444,9 +446,12 @@ class PriorBriefAppTests(unittest.TestCase):
             "beneficial relationship",
             "2026-07-29",
         )
-        displays: list[dict[str, object]] = []
-
         class Window:
+            _display_prior_brief = OpenLawLensWindow._display_prior_brief
+            _clear_reader_position_key = OpenLawLensWindow._clear_reader_position_key
+            _reader_position_key = ('case', 'previous')
+            _set_reader_header = Mock()
+            _set_reader_text = Mock()
             _brief_search_groups = [
                 PriorBriefPhraseGroup(brief, ((0, len(brief.text)),))
             ]
@@ -455,13 +460,6 @@ class PriorBriefAppTests(unittest.TestCase):
             _brief_search_total_matches = 1
             _brief_search_warning = ""
             _rendering_brief_search_hit = False
-
-            def _display_prior_brief(
-                self,
-                displayed: PriorBrief,
-                **options: object,
-            ) -> None:
-                displays.append({"brief": displayed, **options})
 
             def _apply_brief_search_tags(
                 self,
@@ -472,19 +470,12 @@ class PriorBriefAppTests(unittest.TestCase):
             def _set_status(self, _text: str) -> None:
                 pass
 
-        OpenLawLensWindow._show_current_brief_search_hit(  # type: ignore[arg-type]
-            Window()
-        )
-
-        self.assertEqual(
-            displays,
-            [
-                {
-                    "brief": brief,
-                    "set_status": False,
-                    "persist_position": False,
-                }
-            ],
+        window = Window()
+        OpenLawLensWindow._show_current_brief_search_hit(window)
+        self.assertIsNone(window._reader_position_key)
+        self.assertIs(window._selected_prior_brief, brief)
+        window._set_reader_text.assert_called_once_with(
+            brief.text, kind='brief', heading_levels=(), style_spans=[],
         )
 
     def test_search_hit_scrolls_after_brief_layout_and_confirms_visibility(self) -> None:
@@ -768,6 +759,12 @@ class PriorBriefAppTests(unittest.TestCase):
         )
 
         self.assertFalse(result)
+        self.assertEqual(window.reader_view.scroll_count, 0)
+        window._reader_navigation = 2  # Outline superseded a retry for this exact match.
+        OpenLawLensWindow._scroll_brief_search_hit_after_layout(
+            window, window._brief_search_generation, brief.brief_id, 0,
+            window._brief_search_match_index, 1, 1,
+        )
         self.assertEqual(window.reader_view.scroll_count, 0)
 
 

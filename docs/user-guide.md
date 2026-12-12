@@ -668,11 +668,8 @@ Recognized case citations, California statutes, and California Rules of Court
 use the same automatic authority links as other reader content. These reports
 are display-only and are not added to any agent corpus.
 
-When the Current Case SOCF is open, a collapsible Outline appears beneath its
-sidebar row. The outline preserves the ODT heading hierarchy and each entry
-jumps directly to that section of the reader. It is independently scrollable
-so the Research Cache remains available below it. Headings and subheadings are
-rendered in bold in the SOCF reader.
+SOCF headings and subheadings appear in bold. Use **Outline ▾** in the reader
+title bar to navigate them without taking space from the Research Cache.
 
 ### California statute and rule links
 
@@ -726,6 +723,22 @@ No stored content or settings are changed.
 `tests/preview_reader_masthead.py --auto` checks the production masthead in a
 separately identified synthetic window with temporary state. See
 [masthead validation](reader-masthead-validation.md) for coverage and limits.
+
+### Reader outline
+
+Choose **Outline ▾** at the upper left of the white reader. The list opens near
+your reading position. It grows to fit its entries and scrolls only when the
+list is taller than the available screen space. Click an entry or use the arrow keys and Enter to bring
+it just below the title bar, as far as the end of the document allows. Escape
+or a click outside closes the list without moving your place or closing Find.
+
+Cases use opinion starts and displayed headings. The SOCF and prior briefs use
+ODT heading levels; saved answers and Current Case reports use Markdown headings.
+Statutes and rules list subdivisions and numbered paragraphs with short excerpts.
+When a document or opinion lacks useful headings, Lens uses displayed pages or,
+for long text without pages, up to five passages. Short unstructured documents
+and the separate live Answer and Session panes have no outline. Reopen an older
+document to use the outline; no resaving or indexing is required.
 
 ### Reader Copy Citation
 

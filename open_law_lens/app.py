@@ -46,7 +46,9 @@ from .agent import (
     resolved_agent_quote_spans,
 )
 from .answer_rendering import PreparedAnswer, prepare_answer
-from .answer_tables import table_lines
+from .answer_tables import table_layouts, table_lines
+from .reader_outline import OutlineSource
+from .reader_outline_view import OUTLINE_CSS, READER_NEUTRAL_HIGHLIGHT_BG, ReaderOutline, navigate
 from .answer_table_view import install_tables, text_iter_at_point
 from .authority_resolver import (
     CaseIdentity, case_identity_agrees, find_durable_case_by_citation,
@@ -247,17 +249,12 @@ READER_MASTHEAD_SOURCE_FG = "#626c77"
 READER_MASTHEAD_TITLE_FONT_SIZE_PT = 13
 READER_MASTHEAD_METADATA_FONT_SIZE_PT = 10.5
 READER_MASTHEAD_SOURCE_FONT_SIZE_PT = 9.5
-READER_COOL_GRAY_BG = "#e8edf3"
 READER_PAGE_MARKER_FG = "#344054"
 READER_PAGE_MARKER_SCALE = 0.9
 READER_RENDER_TEXT_CHUNK_SIZE = 8000
 READER_RENDER_TAG_CHUNK_SIZE = 250
 BRIEF_SEARCH_SCROLL_MAX_ATTEMPTS = 4
 BRIEF_SEARCH_SCROLL_RETRY_MS = 50
-CURRENT_CASE_OUTLINE_MAX_HEIGHT = 260
-CURRENT_CASE_OUTLINE_INDENT = 14
-CURRENT_CASE_OUTLINE_SCROLL_MAX_ATTEMPTS = 4
-CURRENT_CASE_OUTLINE_SCROLL_RETRY_MS = 50
 AGENT_PANEL_MIN_HEIGHT = 260
 AGENT_ANSWER_MIN_HEIGHT = 36
 AGENT_ANSWER_HEIGHT_PADDING = 4
@@ -667,6 +664,7 @@ class CaseReaderPayload:
     slip_source_url: str = ""
     slip_case_number: str = ""
     authority: AuthoritySource | None = None
+    opinion_ranges: tuple[tuple[int, int], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -726,7 +724,7 @@ def _normalize_current_case_document(
             page_markers=[],
             style_spans=[
                 DisplayStyleSpan(
-                    "current-case-outline-anchor",
+                    "socf-heading",
                     heading.start_offset,
                     heading.end_offset,
                 )
@@ -893,6 +891,7 @@ def build_case_reader_payload(
         quality_reason=quality.reason,
         opinion_source=opinion_source,
         source_provider=provider,
+        opinion_ranges=tuple(opinion_ranges),
         authority=authority,
         source_url=source_url,
         pagination_mode=resolved_pagination_mode,
@@ -2065,15 +2064,6 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
         self._current_case_context_toggle_guard = False
         self._current_case_documents: tuple[CurrentCaseDocument, ...] = ()
         self._current_case_document_list: Gtk.ListBox | None = None
-        self._current_case_outline_box: Gtk.Widget | None = None
-        self._current_case_outline_toggle: Gtk.ToggleButton | None = None
-        self._current_case_outline_icon: Gtk.Image | None = None
-        self._current_case_outline_label: Gtk.Label | None = None
-        self._current_case_outline_revealer: Gtk.Revealer | None = None
-        self._current_case_outline_list: Gtk.ListBox | None = None
-        self._current_case_outline_document: FactPatternDocument | None = None
-        self._current_case_outline_case_name = ""
-        self._current_case_outline_navigation_generation = 0
         self._agent_terminal: Any | None = None
         self._agent_pid: int | None = None
         self._agent_session_widget: Gtk.Widget | None = None
@@ -2543,38 +2533,6 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
             list.case-list row:selected label {{
               color: @window_fg_color;
             }}
-            button.current-case-outline-toggle {{
-              min-height: 24px;
-              padding: 2px 6px;
-              color: alpha(@window_fg_color, 0.68);
-            }}
-            button.current-case-outline-toggle:hover {{
-              background-color: alpha(@window_fg_color, 0.06);
-              color: @window_fg_color;
-            }}
-            .current-case-outline-frame,
-            .current-case-outline-frame > viewport {{
-              background: transparent;
-            }}
-            list.current-case-outline-list {{
-              background-color: transparent;
-            }}
-            list.current-case-outline-list row {{
-              border-radius: 5px;
-              margin: 1px 2px;
-              padding: 3px 4px;
-            }}
-            list.current-case-outline-list row:hover {{
-              background-color: alpha(@window_fg_color, 0.06);
-            }}
-            label.current-case-outline-label {{
-              font-size: 0.9rem;
-              color: alpha(@window_fg_color, 0.76);
-            }}
-            label.current-case-outline-level-one {{
-              font-weight: 600;
-              color: alpha(@window_fg_color, 0.9);
-            }}
             list.research-set-menu {{
               background-color: transparent;
             }}
@@ -2667,7 +2625,7 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
               font-size: 0.9rem;
               color: alpha(@window_fg_color, 0.72);
             }}
-            """.encode("utf-8") + RESEARCH_CACHE_CSS.encode("utf-8")
+            """.encode("utf-8") + (RESEARCH_CACHE_CSS + OUTLINE_CSS).encode("utf-8")
         )
         if self._css_provider is None and (display := Gdk.Display.get_default()):
             Gtk.StyleContext.add_provider_for_display(
@@ -2852,7 +2810,6 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
         row.set_child(row_box)
         list_box.append(row)
         box.append(list_box)
-        box.append(self._build_current_case_outline())
 
         document_list = Gtk.ListBox()
         document_list.add_css_class("case-list")
@@ -2951,54 +2908,6 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
         list_box.set_visible(bool(documents))
         if selected_replacement is not None:
             list_box.select_row(selected_replacement)
-
-    def _build_current_case_outline(self) -> Gtk.Widget:
-        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
-        box.set_hexpand(True)
-        box.set_visible(False)
-
-        toggle = Gtk.ToggleButton()
-        toggle.add_css_class("flat")
-        toggle.add_css_class("current-case-outline-toggle")
-        toggle.set_hexpand(True)
-        toggle.connect("toggled", self._on_current_case_outline_toggled)
-
-        toggle_content = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4)
-        icon = Gtk.Image(icon_name="go-next-symbolic")
-        toggle_content.append(icon)
-        label = Gtk.Label(label="Outline", xalign=0)
-        label.set_hexpand(True)
-        toggle_content.append(label)
-        toggle.set_child(toggle_content)
-        box.append(toggle)
-
-        outline_list = Gtk.ListBox()
-        outline_list.add_css_class("current-case-outline-list")
-        outline_list.set_selection_mode(Gtk.SelectionMode.NONE)
-        outline_list.connect(
-            "row-activated",
-            self._on_current_case_outline_row_activated,
-        )
-
-        scroller = Gtk.ScrolledWindow()
-        scroller.add_css_class("current-case-outline-frame")
-        scroller.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
-        scroller.set_max_content_height(CURRENT_CASE_OUTLINE_MAX_HEIGHT)
-        scroller.set_propagate_natural_height(True)
-        scroller.set_child(outline_list)
-
-        revealer = Gtk.Revealer()
-        revealer.set_transition_type(Gtk.RevealerTransitionType.SLIDE_DOWN)
-        revealer.set_child(scroller)
-        box.append(revealer)
-
-        self._current_case_outline_box = box
-        self._current_case_outline_toggle = toggle
-        self._current_case_outline_icon = icon
-        self._current_case_outline_label = label
-        self._current_case_outline_revealer = revealer
-        self._current_case_outline_list = outline_list
-        return box
 
     def _build_research_cache_header(self) -> Gtk.Widget:
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=1)
@@ -3435,7 +3344,7 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
             "page-marker",
             weight=Pango.Weight.SEMIBOLD,
             foreground=READER_PAGE_MARKER_FG,
-            background=READER_COOL_GRAY_BG,
+            background=READER_NEUTRAL_HIGHLIGHT_BG,
             scale=READER_PAGE_MARKER_SCALE,
         )
         self._reader_page_marker_star_tag = self.reader_buffer.create_tag(
@@ -3479,7 +3388,8 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
         self.reader_header_box.set_hexpand(True)
         self.reader_header_box.set_visible(False)
 
-        self.reader_header_leading_spacer = Gtk.Box()
+        self.reader_header_leading_spacer = Gtk.Box(orientation=Gtk.Orientation.VERTICAL,
+                                                    valign=Gtk.Align.CENTER, spacing=1)
         self.reader_header_leading_spacer.set_hexpand(False)
         self.reader_header_box.append(self.reader_header_leading_spacer)
 
@@ -3607,6 +3517,7 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
         reader_scroller.set_hexpand(True)
         reader_scroller.set_vexpand(True)
         reader_scroller.set_child(self.reader_view)
+        self._reader_outline = ReaderOutline(self, reader_scroller)
 
         frame = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
         frame.add_css_class("case-reader-frame")
@@ -3722,6 +3633,8 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
     def _set_reader_busy(self, busy: bool, text: str = "Loading...") -> None:
         if busy:
             OpenLawLensWindow._publish_reader_authority(self, None)
+        if outline := getattr(self, '_reader_outline', None):
+            outline.busy(busy)
         if self._reader_busy_box is None or self._reader_busy_spinner is None:
             return
         if self._reader_busy_label is not None:
@@ -4187,175 +4100,6 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
         if on_success is not None:
             GLib.idle_add(on_success, result)
 
-    def _on_current_case_outline_toggled(
-        self,
-        button: Gtk.ToggleButton,
-    ) -> None:
-        expanded = button.get_active()
-        if self._current_case_outline_icon is not None:
-            self._current_case_outline_icon.set_from_icon_name(
-                "go-down-symbolic" if expanded else "go-next-symbolic"
-            )
-        if self._current_case_outline_revealer is not None:
-            self._current_case_outline_revealer.set_reveal_child(expanded)
-
-    def _remove_current_case_outline_rows(self) -> None:
-        outline_list = self._current_case_outline_list
-        if outline_list is None:
-            return
-        while (row := outline_list.get_first_child()) is not None:
-            outline_list.remove(row)
-
-    def _clear_current_case_outline(self) -> None:
-        self._current_case_outline_navigation_generation += 1
-        self._current_case_outline_document = None
-        self._current_case_outline_case_name = ""
-        self._remove_current_case_outline_rows()
-        if self._current_case_outline_label is not None:
-            self._current_case_outline_label.set_text("Outline")
-        if self._current_case_outline_toggle is not None:
-            self._current_case_outline_toggle.set_active(False)
-        if self._current_case_outline_box is not None:
-            self._current_case_outline_box.set_visible(False)
-
-    def _hide_current_case_outline(self) -> None:
-        self._current_case_outline_navigation_generation += 1
-        if self._current_case_outline_toggle is not None:
-            self._current_case_outline_toggle.set_active(False)
-        if self._current_case_outline_box is not None:
-            self._current_case_outline_box.set_visible(False)
-
-    def _show_current_case_outline(
-        self,
-        case_name: str,
-        document: FactPatternDocument,
-    ) -> None:
-        self._current_case_outline_navigation_generation += 1
-        self._current_case_outline_document = document
-        self._current_case_outline_case_name = case_name
-        self._remove_current_case_outline_rows()
-        if not document.headings:
-            if self._current_case_outline_box is not None:
-                self._current_case_outline_box.set_visible(False)
-            return
-
-        outline_list = self._current_case_outline_list
-        if outline_list is not None:
-            for index, heading in enumerate(document.headings):
-                row = Gtk.ListBoxRow()
-                row.set_selectable(False)
-                row.set_activatable(True)
-                setattr(
-                    row,
-                    "_open_law_lens_current_case_heading_index",
-                    index,
-                )
-
-                label = Gtk.Label(label=heading.text, xalign=0)
-                label.add_css_class("current-case-outline-label")
-                if heading.level == 1:
-                    label.add_css_class("current-case-outline-level-one")
-                label.set_ellipsize(Pango.EllipsizeMode.END)
-                label.set_single_line_mode(True)
-                label.set_tooltip_text(heading.text)
-                label.set_margin_start(
-                    min(max(heading.level - 1, 0), 6)
-                    * CURRENT_CASE_OUTLINE_INDENT
-                )
-                row.set_child(label)
-                outline_list.append(row)
-
-        if self._current_case_outline_label is not None:
-            self._current_case_outline_label.set_text(
-                f"Outline ({len(document.headings)})"
-            )
-        if self._current_case_outline_box is not None:
-            self._current_case_outline_box.set_visible(True)
-        if self._current_case_outline_toggle is not None:
-            self._current_case_outline_toggle.set_active(True)
-
-    def _on_current_case_outline_row_activated(
-        self,
-        _list_box: Gtk.ListBox,
-        row: Gtk.ListBoxRow,
-    ) -> None:
-        index = getattr(
-            row,
-            "_open_law_lens_current_case_heading_index",
-            None,
-        )
-        document = self._current_case_outline_document
-        case_name = self._current_case_outline_case_name
-        if (
-            not isinstance(index, int)
-            or document is None
-            or not case_name
-            or not (0 <= index < len(document.headings))
-            or self._reader_position_key != ("socf", case_name)
-        ):
-            return
-        heading = document.headings[index]
-        self._current_case_outline_navigation_generation += 1
-        navigation_generation = self._current_case_outline_navigation_generation
-        GLib.idle_add(
-            self._scroll_current_case_heading_after_layout,
-            self._case_load_generation,
-            case_name,
-            heading.start_offset,
-            navigation_generation,
-            0,
-        )
-
-    def _scroll_current_case_heading_after_layout(
-        self,
-        load_generation: int,
-        case_name: str,
-        offset: int,
-        navigation_generation: int,
-        attempt: int,
-    ) -> bool:
-        document = self._current_case_outline_document
-        if (
-            load_generation != self._case_load_generation
-            or navigation_generation
-            != self._current_case_outline_navigation_generation
-            or case_name != self._current_case_outline_case_name
-            or self._reader_position_key != ("socf", case_name)
-            or document is None
-            or not (0 <= offset < len(document.text))
-        ):
-            return False
-        target_iter = self.reader_buffer.get_iter_at_offset(offset)
-        if attempt > 0:
-            target_rect = self.reader_view.get_iter_location(target_iter)
-            visible_rect = self.reader_view.get_visible_rect()
-            target_bottom = target_rect.y + max(1, target_rect.height)
-            visible_bottom = visible_rect.y + visible_rect.height
-            if (
-                visible_rect.height > 0
-                and visible_rect.y <= target_rect.y
-                and target_bottom <= visible_bottom
-            ):
-                return False
-        self.reader_view.scroll_to_iter(
-            target_iter,
-            0.15,
-            True,
-            0.0,
-            0.12,
-        )
-        if attempt + 1 < CURRENT_CASE_OUTLINE_SCROLL_MAX_ATTEMPTS:
-            GLib.timeout_add(
-                CURRENT_CASE_OUTLINE_SCROLL_RETRY_MS,
-                self._scroll_current_case_heading_after_layout,
-                load_generation,
-                case_name,
-                offset,
-                navigation_generation,
-                attempt + 1,
-            )
-        return False
-
     def app_update_blocked(self) -> str | None:
         if (getattr(self, "_update_workers", None) or getattr(self, "_prior_brief_save_dialogs", 0)
                 or self._browser_recovery_running
@@ -4383,6 +4127,8 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
         if close_settings_before_parent(self.get_application()):
             return True
         self._agent_requests_closed = True
+        if outline := getattr(self, '_reader_outline', None):
+            outline.clear()
         if getattr(self, '_case_search_origin', None):
             self._clear_brief_search_session()
         self._case_load_generation = getattr(self, '_case_load_generation', 0) + 1
@@ -4409,7 +4155,6 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
             self._current_case_name = case_name
             self._current_case_socf_path = None
             self._current_case_error = str(exc)
-            self._clear_current_case_outline()
             sync_documents = getattr(self, "_sync_current_case_document_rows", None)
             if sync_documents is not None:
                 sync_documents(case_name)
@@ -4435,14 +4180,6 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
                 self._current_case_context_toggle_guard = False
             return None
 
-        if (
-            self._current_case_outline_case_name
-            and (
-                self._current_case_outline_case_name != resolved.case_name
-                or self._current_case_socf_path != resolved.path
-            )
-        ):
-            self._clear_current_case_outline()
         self._current_case_name = resolved.case_name
         self._current_case_socf_path = resolved.path
         self._current_case_error = ""
@@ -4533,7 +4270,6 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
             return
         self._capture_current_reader_position()
         self._set_reader_position_key("socf", resolved.case_name)
-        self._clear_current_case_outline()
         self._case_load_generation += 1
         generation = self._case_load_generation
         self._selected_cluster = None
@@ -4622,7 +4358,7 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
     ) -> bool:
         if generation != self._case_load_generation:
             return False
-        self._set_reader_text(text, apply_markdown=True)
+        self._set_reader_text(text, kind='report', apply_markdown=True)
         self._set_status(f"Loaded {document.title}.")
         return False
 
@@ -4664,16 +4400,15 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
         document = _normalize_current_case_document(document)
         self._set_reader_text(
             document.text,
+            kind='socf', heading_levels=tuple(h.level for h in document.headings),
             style_spans=_current_case_style_spans(document),
         )
-        self._show_current_case_outline(resolved.case_name, document)
         self._set_status(f"Loaded the current-case SOCF for {resolved.case_name}.")
         return False
 
     def _apply_current_case_socf_error(self, message: str, generation: int) -> bool:
         if generation != self._case_load_generation:
             return False
-        self._clear_current_case_outline()
         self._set_reader_busy(False)
         self._reader_text = ""
         if self._pending_quote_target is not None and self._pending_quote_target.authority_type == "socf":
@@ -4703,19 +4438,12 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
     def _set_reader_position_key(self, item_type: str, authority_id: str) -> None:
         clean_id = str(authority_id or "").strip()
         self._reader_position_key = (item_type, clean_id) if clean_id else None
-        if item_type != "socf":
-            hide_outline = getattr(self, "_hide_current_case_outline", None)
-            if hide_outline is not None:
-                hide_outline()
         update_button = getattr(self, "_update_reader_highlight_button", None)
         if update_button is not None:
             update_button()
 
     def _clear_reader_position_key(self) -> None:
         self._reader_position_key = None
-        hide_outline = getattr(self, "_hide_current_case_outline", None)
-        if hide_outline is not None:
-            hide_outline()
         update_button = getattr(self, "_update_reader_highlight_button", None)
         if update_button is not None:
             update_button()
@@ -4728,16 +4456,19 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
         if offset is None:
             return
         generation = self._case_load_generation
-        GLib.idle_add(self._restore_reader_position, key, generation, offset)
+        GLib.idle_add(self._restore_reader_position, key, generation, offset,
+                      getattr(self, '_reader_navigation', 0))
 
     def _restore_reader_position(
         self,
         key: tuple[str, str],
         generation: int,
         offset: int,
+        serial: int = 0,
     ) -> bool:
         if (
-            generation != self._case_load_generation
+            serial != getattr(self, '_reader_navigation', 0)
+            or generation != self._case_load_generation
             or key != self._reader_position_key
             or self._pending_quote_target is not None
             or generation == getattr(self, '_authority_quote_position_generation', None)
@@ -4756,11 +4487,16 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
         style_spans: list[DisplayStyleSpan] | None = None,
         *,
         apply_markdown: bool = False,
+        kind: str = '',
+        heading_levels: tuple[int, ...] = (),
         citation_context: CitationContext | None = None,
         excluded_case_citations: tuple[str, ...] = (),
     ) -> bool:
         self._case_load_generation = getattr(self, '_case_load_generation', 0) + 1
         OpenLawLensWindow._publish_reader_authority(self, None)
+        outline = getattr(self, '_reader_outline', None)
+        if outline:
+            outline.clear()
         context = replace(citation_context or CitationContext(california=True),
                           declaration_source=text)
         if (
@@ -4806,6 +4542,20 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
         self._apply_reader_citation_italics(text)
         self._apply_reader_prior_brief_links(text, markdown_spans)
         install_tables(getattr(self, 'reader_view', None), markdown_spans)
+        if outline and kind and text.strip():
+            headings = tuple((span.start_offset, span.end_offset, level)
+                             for span, level in zip(style_spans or (), heading_levels))
+            if apply_markdown:
+                headings = tuple((a, b, int(tag[-1])) for a, b, tag in markdown_spans
+                                 if tag in ('heading1', 'heading2', 'heading3', 'heading4'))
+            outline.publish(OutlineSource(
+                self._reader_text, kind,
+                titles=(self.reader_header_label.get_text(), self.reader_header_metadata_label.get_text()),
+                headings=headings,
+                tables=tuple((t.start, t.end) for t in table_layouts(markdown_spans)),
+                pages=tuple((m.start_offset, m.end_offset, m.page_label, m.marker_text)
+                            for m in self._reader_page_markers),
+            ))
         generation = self._case_load_generation
         occupied = tuple((a, b) for a, b, kind in markdown_spans
                          if kind.startswith('prior_brief:'))
@@ -4920,6 +4670,8 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
         if not self._case_load_is_current(payload.generation, payload.cluster_id):
             return False
         OpenLawLensWindow._publish_reader_authority(self, None)
+        if outline := getattr(self, '_reader_outline', None):
+            outline.clear()
         if payload.cache_generation == self._research_cache_generation and payload.opinion_ids:
             self.client.cache.update_case_opinions(
                 payload.cluster,
@@ -5038,6 +4790,14 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
     def _finish_reader_payload_render(self, payload: CaseReaderPayload) -> bool:
         if not self._case_load_is_current(payload.generation, payload.cluster_id):
             return False
+        if (outline := getattr(self, '_reader_outline', None)) and payload.opinion_ranges:
+            outline.publish(OutlineSource(
+                self._reader_text, 'case', opinions=payload.opinion_ranges,
+                headings=tuple((s.start_offset, s.end_offset, 1) for s in payload.style_spans
+                               if s.kind == 'heading'),
+                pages=tuple((m.start_offset, m.end_offset, m.page_label, m.marker_text)
+                            for m in payload.page_markers),
+            ))
         apply_highlights = getattr(self, "_apply_saved_reader_highlights", None)
         if apply_highlights is not None:
             apply_highlights()
@@ -5075,6 +4835,8 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
         subtitle: str = "",
     ) -> None:
         OpenLawLensWindow._publish_reader_authority(self, None)
+        if outline := getattr(self, '_reader_outline', None):
+            outline.clear()
         masthead = reader_masthead(text, subtitle)
         header = masthead.title
         if getattr(self, '_case_search_origin', None) and not self._rendering_brief_search_hit:
@@ -6173,7 +5935,7 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
             group.brief.brief_id,
             self._brief_search_brief_index,
             self._brief_search_match_index,
-            0,
+            0, navigate(self),
         )
 
     def _scroll_brief_search_hit_after_layout(
@@ -6183,9 +5945,11 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
         brief_index: int,
         match_index: int,
         attempt: int,
+        serial: int = 0,
     ) -> bool:
         if (
-            generation != self._brief_search_generation
+            serial != getattr(self, '_reader_navigation', 0)
+            or generation != self._brief_search_generation
             or (not getattr(self, '_case_search_origin', None) and self._selected_agent_mode != QUERY_MODE_BRIEF_SEARCH)
             or brief_index != self._brief_search_brief_index
             or match_index != self._brief_search_match_index
@@ -6222,7 +5986,7 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
                 brief_id,
                 brief_index,
                 match_index,
-                attempt + 1,
+                attempt + 1, serial,
             )
         return False
 
@@ -6255,12 +6019,17 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
             else:
                 self._move_reader_find_match(-1 if has_shift else 1)
             return True
+        outline = getattr(self, '_reader_outline', None)
+        if keyval == Gdk.KEY_Escape and outline and outline.popover.get_visible():
+            outline.popover.popdown()
+            return True
         if keyval == Gdk.KEY_Escape and self._reader_find_bar is not None and self._reader_find_bar.get_visible():
             self._close_reader_find(clear_entry=False)
             return True
         return False
 
     def _open_reader_find(self) -> None:
+        navigate(self)
         if self._reader_find_bar is None or self._reader_find_entry is None:
             return
         if getattr(self, '_reader_find_verified_quote', False):
@@ -6369,6 +6138,7 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
             self.reader_buffer.apply_tag(self._reader_find_current_tag, start_iter, end_iter)
             self.reader_buffer.place_cursor(start_iter)
             if scroll_to_match:
+                navigate(self)
                 self.reader_view.scroll_to_iter(start_iter, 0.15, True, 0.0, 0.2)
 
     def _update_reader_find_count(self) -> None:
@@ -7069,6 +6839,8 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
             self._clear_brief_search_session()
         self._research_cache_generation += 1
         self._case_load_generation += 1
+        if outline := getattr(self, '_reader_outline', None):
+            outline.rebind()
         self._install_css()
         colors = load_config()
         for tag, color in (
@@ -8114,6 +7886,8 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
         )
 
     def _republish_reader_baseline(self) -> None:
+        if outline := getattr(self, '_reader_outline', None):
+            outline.rebind()
         payload = self._last_case_payload
         if payload is not None and self._case_load_is_current(payload.generation, payload.cluster_id):
             self._publish_reader_authority(payload)
@@ -8748,7 +8522,7 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
         self._reader_page_markers = []
         self._set_reader_busy(False)
         self._set_reader_header(title, None, None, masthead.metadata)
-        self._set_reader_text(text, apply_markdown=True)
+        self._set_reader_text(text, kind='answer', apply_markdown=True)
         self._set_status(f"Loaded saved answer: {title}")
         if answer.get('mode') == AGENT_MODE_AUTHORITY:
             self._prepare_saved_authority_links(text, answer.get('authority_qa'), origin)
@@ -9904,7 +9678,7 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
             masthead = prior_brief_reader_masthead(brief)
             self._set_reader_header(masthead.title, None, None, masthead.metadata)
             self._set_reader_text(
-                brief.text,
+                brief.text, kind='brief', heading_levels=tuple(h.level for h in brief.heading_spans),
                 style_spans=_prior_brief_style_spans(brief),
             )
             self._set_status(f"Loaded {brief.title} from Research Cache.")
@@ -9948,7 +9722,7 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
             html_text=GLib.markup_escape_text(citation_text),
         ) if citation_text else None
         self._set_reader_header(header, formatted, None, masthead.metadata)
-        self._set_reader_text(str(statute.get("text") or "No statute text found."),
+        self._set_reader_text(str(statute.get("text") or "No statute text found."), kind='statute',
                               citation_context=CitationContext(california=True,
                                   owning_code=str(statute.get('law_code') or '')))
         OpenLawLensWindow._publish_reader_authority(self, build_enactment_authority('statute', statute))
@@ -9980,7 +9754,7 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
             html_text=GLib.markup_escape_text(citation_text),
         ) if citation_text else None
         self._set_reader_header(header, formatted, None, masthead.metadata)
-        self._set_reader_text(str(rule.get("text") or "No rule text found."),
+        self._set_reader_text(str(rule.get("text") or "No rule text found."), kind='rule',
                               citation_context=CitationContext(california=True,
                                   official_rule=str(rule.get('rule_number') or '')))
         OpenLawLensWindow._publish_reader_authority(self, build_enactment_authority('rule', rule))
@@ -12857,7 +12631,7 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
         if target is not None and target.end_offset > target.offset:
             self._pending_quote_target = target
         self._set_reader_text(
-            brief.text,
+            brief.text, kind='brief', heading_levels=tuple(h.level for h in brief.heading_spans),
             style_spans=_prior_brief_style_spans(brief),
         )
         if set_status:
@@ -13064,6 +12838,7 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
                     cursor = b
         buffer.apply_tag(tag, buffer.get_iter_at_offset(cursor), buffer.get_iter_at_offset(end))
         buffer.place_cursor(start_iter)
+        navigate(self)
         self.reader_view.scroll_to_iter(start_iter, 0.15, True, 0.0, 0.2)
 
     def _on_agent_terminal_style_changed(self, *_args: object) -> None:

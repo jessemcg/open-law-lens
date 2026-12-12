@@ -7,7 +7,7 @@ import tempfile
 import unittest
 from importlib import resources
 from pathlib import Path
-from types import SimpleNamespace
+from types import MethodType, SimpleNamespace
 from unittest.mock import MagicMock, Mock, patch
 
 from open_law_lens.app import (
@@ -122,7 +122,7 @@ class AppReaderPayloadTests(unittest.TestCase):
         old = SimpleNamespace(source_dir=Path('/tmp/old-archive'))
         new = SimpleNamespace(source_dir=Path('/tmp/new-archive'))
         window = SimpleNamespace(
-            prior_briefs=old, _clear_brief_search_session=Mock(),
+            prior_briefs=old, _clear_brief_search_session=Mock(), _reader_outline=Mock(),
             _research_cache_generation=0, _case_load_generation=0,
             _reader_find_tag=None, _reader_brief_search_tag=None,
             _reader_find_current_tag=None, _reader_brief_search_current_tag=None,
@@ -139,6 +139,7 @@ class AppReaderPayloadTests(unittest.TestCase):
         ):
             OpenLawLensWindow.reload_settings(window)
             self.assertIs(window.prior_briefs, new)
+            window._reader_outline.rebind.assert_called_once()
             window._clear_brief_search_session.assert_called_once()
             self.assertIn('Update Prior Brief Library', window._set_status.call_args.args[0])
             OpenLawLensWindow.reload_settings(window)
@@ -1343,12 +1344,10 @@ class AppReaderPayloadTests(unittest.TestCase):
             _current_case_name="",
             _current_case_socf_path=None,
             _current_case_error="",
-            _current_case_outline_case_name="",
             _current_case_context_title=title,
             _current_case_context_subtitle=subtitle,
             _current_case_context_check=check,
             _current_case_context_toggle_guard=False,
-            _clear_current_case_outline=MagicMock(),
             _sync_current_case_document_rows=sync_documents,
         )
 
@@ -1385,12 +1384,10 @@ class AppReaderPayloadTests(unittest.TestCase):
             _current_case_name="B123456_Test",
             _current_case_socf_path=None,
             _current_case_error="SOCF ODT not found",
-            _current_case_outline_case_name="",
             _current_case_context_title=title,
             _current_case_context_subtitle=subtitle,
             _current_case_context_check=check,
             _current_case_context_toggle_guard=False,
-            _clear_current_case_outline=MagicMock(),
             _sync_current_case_document_rows=sync_documents,
         )
         current_case = CurrentCaseSocf(
@@ -1760,7 +1757,9 @@ class AppReaderPayloadTests(unittest.TestCase):
                 window
             )
 
-        idle_add.assert_called_once_with(restore, ("rule", "CRC:8.11"), 4, 77)
+        idle_add.assert_called_once_with(restore, ("rule", "CRC:8.11"), 4, 77, 0)
+        window._reader_navigation = 1
+        self.assertFalse(OpenLawLensWindow._restore_reader_position(window, *idle_add.call_args.args[1:]))
 
     def test_agent_modes_remove_quote_marks_and_case_mode_links_resolved_quote(self) -> None:
         class DummyTagTable:
@@ -2532,24 +2531,18 @@ class AppReaderPayloadTests(unittest.TestCase):
             def __init__(self) -> None:
                 self.texts: list[str] = []
                 self.style_spans: list[list[DisplayStyleSpan]] = []
-                self.outlines: list[tuple[str, FactPatternDocument]] = []
+                self.outlines = []
                 self.statuses: list[str] = []
 
             def _set_reader_text(
                 self,
                 text: str,
                 *,
-                style_spans: list[DisplayStyleSpan],
+                style_spans: list[DisplayStyleSpan], kind: str, heading_levels: tuple[int, ...],
             ) -> None:
+                self.outlines.append((kind, heading_levels))
                 self.texts.append(text)
                 self.style_spans.append(style_spans)
-
-            def _show_current_case_outline(
-                self,
-                case_name: str,
-                document: FactPatternDocument,
-            ) -> None:
-                self.outlines.append((case_name, document))
 
             def _set_status(self, status: str) -> None:
                 self.statuses.append(status)
@@ -2574,10 +2567,7 @@ class AppReaderPayloadTests(unittest.TestCase):
         self.assertFalse(current)
         self.assertEqual(window.texts, ["Current text"])
         self.assertEqual(window.style_spans, [[]])
-        self.assertEqual(
-            window.outlines,
-            [("B123456_Test", current_document)],
-        )
+        self.assertEqual(window.outlines, [('socf', ())])
         self.assertEqual(window.statuses, ["Loaded the current-case SOCF for B123456_Test."])
 
     def test_current_case_markdown_load_ignores_stale_results(self) -> None:
@@ -2600,10 +2590,10 @@ class AppReaderPayloadTests(unittest.TestCase):
                 self,
                 text: str,
                 *,
-                apply_markdown: bool = False,
+                apply_markdown: bool = False, kind: str,
             ) -> None:
                 self.texts.append(text)
-                self.markdown_flags.append(apply_markdown)
+                self.markdown_flags.append(apply_markdown and kind == 'report')
 
             def _set_status(self, status: str) -> None:
                 self.statuses.append(status)
@@ -2669,242 +2659,45 @@ class AppReaderPayloadTests(unittest.TestCase):
             ],
         )
 
-    def test_current_case_outline_row_schedules_heading_navigation(self) -> None:
-        document = FactPatternDocument(
-            text="Overview\n\nHistory",
-            headings=(
-                FactPatternHeading(1, "Overview", 0, 8),
-                FactPatternHeading(2, "History", 10, 17),
-            ),
-        )
-        row = SimpleNamespace(
-            _open_law_lens_current_case_heading_index=1,
-        )
-        window = SimpleNamespace(
-            _current_case_outline_document=document,
-            _current_case_outline_case_name="B123456_Test",
-            _current_case_outline_navigation_generation=4,
-            _reader_position_key=("socf", "B123456_Test"),
-            _case_load_generation=7,
-            _scroll_current_case_heading_after_layout=MagicMock(),
-        )
+    def test_outline_reopen_and_busy_invalidate_pending_publications(self):
+        from open_law_lens.reader_outline_view import ReaderOutline, OutlineSource, navigate
 
-        with patch("open_law_lens.app.GLib.idle_add") as idle_add:
-            OpenLawLensWindow._on_current_case_outline_row_activated(  # type: ignore[arg-type]
-                window,
-                MagicMock(),
-                row,
-            )
-
-        self.assertEqual(window._current_case_outline_navigation_generation, 5)
-        idle_add.assert_called_once_with(
-            window._scroll_current_case_heading_after_layout,
-            7,
-            "B123456_Test",
-            10,
-            5,
-            0,
-        )
-
-    def test_current_case_outline_populates_hierarchy_and_hides_when_empty(self) -> None:
-        class FakeLabel:
-            def __init__(self, *, label: str, xalign: int) -> None:
-                self.text = label
-                self.xalign = xalign
-                self.classes: list[str] = []
-                self.margin_start = -1
-                self.tooltip = ""
-
-            def add_css_class(self, name: str) -> None:
-                self.classes.append(name)
-
-            def set_ellipsize(self, _mode: object) -> None:
-                pass
-
-            def set_single_line_mode(self, _enabled: bool) -> None:
-                pass
-
-            def set_tooltip_text(self, text: str) -> None:
-                self.tooltip = text
-
-            def set_margin_start(self, margin: int) -> None:
-                self.margin_start = margin
-
-        class FakeRow:
-            def __init__(self) -> None:
-                self.child: FakeLabel | None = None
-
-            def set_selectable(self, _selectable: bool) -> None:
-                pass
-
-            def set_activatable(self, _activatable: bool) -> None:
-                pass
-
-            def set_child(self, child: FakeLabel) -> None:
-                self.child = child
-
-        class FakeList:
-            def __init__(self) -> None:
-                self.rows: list[FakeRow] = [FakeRow()]
-
-            def get_first_child(self) -> FakeRow | None:
-                return self.rows[0] if self.rows else None
-
-            def remove(self, row: FakeRow) -> None:
-                self.rows.remove(row)
-
-            def append(self, row: FakeRow) -> None:
-                self.rows.append(row)
-
-        class Window:
-            def __init__(self) -> None:
-                self._current_case_outline_navigation_generation = 0
-                self._current_case_outline_document = None
-                self._current_case_outline_case_name = ""
-                self._current_case_outline_list = FakeList()
-                self._current_case_outline_label = MagicMock()
-                self._current_case_outline_toggle = MagicMock()
-                self._current_case_outline_box = MagicMock()
-
-            def _remove_current_case_outline_rows(self) -> None:
-                OpenLawLensWindow._remove_current_case_outline_rows(  # type: ignore[arg-type]
-                    self
-                )
-
-        document = FactPatternDocument(
-            text="Overview\n\nDetails",
-            headings=(
-                FactPatternHeading(1, "Overview", 0, 8),
-                FactPatternHeading(3, "Details", 10, 17),
-            ),
-        )
-        window = Window()
-
-        with (
-            patch("open_law_lens.app.Gtk.ListBoxRow", FakeRow),
-            patch("open_law_lens.app.Gtk.Label", FakeLabel),
-        ):
-            OpenLawLensWindow._show_current_case_outline(  # type: ignore[arg-type]
-                window,
-                "B123456_Test",
-                document,
-            )
-
-        labels = [row.child for row in window._current_case_outline_list.rows]
-        self.assertEqual([label.text for label in labels if label], ["Overview", "Details"])
-        self.assertEqual([label.margin_start for label in labels if label], [0, 28])
-        self.assertIn("current-case-outline-level-one", labels[0].classes)
-        window._current_case_outline_label.set_text.assert_called_once_with(
-            "Outline (2)"
-        )
-        window._current_case_outline_box.set_visible.assert_called_once_with(True)
-        window._current_case_outline_toggle.set_active.assert_called_once_with(True)
-
-        window._current_case_outline_box.reset_mock()
-        OpenLawLensWindow._show_current_case_outline(  # type: ignore[arg-type]
-            window,
-            "B123456_Test",
-            FactPatternDocument(text="No headings"),
-        )
-
-        self.assertEqual(window._current_case_outline_list.rows, [])
-        window._current_case_outline_box.set_visible.assert_called_once_with(False)
-
-    def test_current_case_outline_navigation_retries_until_heading_is_visible(self) -> None:
-        document = FactPatternDocument(
-            text=("x" * 100) + "History",
-            headings=(
-                FactPatternHeading(2, "History", 100, 107),
-            ),
-        )
-
-        class View:
-            def __init__(self) -> None:
-                self.visible_y = 0
-                self.scrolls: list[int] = []
-
-            def get_iter_location(self, iter_: int) -> object:
-                return SimpleNamespace(y=iter_, height=1)
-
-            def get_visible_rect(self) -> object:
-                return SimpleNamespace(y=self.visible_y, height=20)
-
-            def scroll_to_iter(self, iter_: int, *_args: object) -> None:
-                self.scrolls.append(iter_)
-                self.visible_y = iter_ - 2
-
-        class Window:
-            _case_load_generation = 7
-            _current_case_outline_navigation_generation = 5
-            _current_case_outline_case_name = "B123456_Test"
-            _reader_position_key = ("socf", "B123456_Test")
-            _current_case_outline_document = document
-
-            def __init__(self) -> None:
-                self.reader_buffer = SimpleNamespace(
-                    get_iter_at_offset=lambda offset: offset,
-                )
-                self.reader_view = View()
-
-            def _scroll_current_case_heading_after_layout(
-                self,
-                *args: object,
-            ) -> bool:
-                return OpenLawLensWindow._scroll_current_case_heading_after_layout(
-                    self,  # type: ignore[arg-type]
-                    *args,
-                )
-
-        window = Window()
-        queued: list[tuple[object, tuple[object, ...]]] = []
-
-        with patch(
-            "open_law_lens.app.GLib.timeout_add",
-            side_effect=lambda _delay, callback, *args: queued.append(
-                (callback, args)
-            ),
-        ):
-            result = window._scroll_current_case_heading_after_layout(
-                7,
-                "B123456_Test",
-                100,
-                5,
-                0,
-            )
-            callback, args = queued.pop(0)
-            callback(*args)  # type: ignore[operator]
-
-        self.assertFalse(result)
-        self.assertEqual(window.reader_view.scrolls, [100])
-        self.assertEqual(queued, [])
-
-    def test_stale_current_case_outline_navigation_does_not_scroll(self) -> None:
-        document = FactPatternDocument(
-            text="Overview",
-            headings=(FactPatternHeading(1, "Overview", 0, 8),),
-        )
-        view = MagicMock()
-        window = SimpleNamespace(
-            _case_load_generation=8,
-            _current_case_outline_navigation_generation=5,
-            _current_case_outline_case_name="B123456_Test",
-            _reader_position_key=("socf", "B123456_Test"),
-            _current_case_outline_document=document,
-            reader_buffer=MagicMock(),
-            reader_view=view,
-        )
-
-        result = OpenLawLensWindow._scroll_current_case_heading_after_layout(  # type: ignore[arg-type]
-            window,
-            7,
-            "B123456_Test",
-            0,
-            5,
-            0,
-        )
-
-        self.assertFalse(result)
-        view.scroll_to_iter.assert_not_called()
+        source = OutlineSource('Intro\nHeading', 'brief', headings=((6, 13, 3),))
+        owner = SimpleNamespace(_reader_text=source.text, _case_load_generation=1,
+                                _reader_position_key=None, _start_background_worker=Mock())
+        control = ReaderOutline.__new__(ReaderOutline)
+        control.owner = owner
+        control.scroller, control.popover, control.button = Mock(), Mock(), Mock()
+        control.publish(source)
+        old = control.identity
+        callbacks = owner._start_background_worker.call_args.kwargs
+        control.publish(source)
+        self.assertFalse(callbacks['on_success']((object(),)))
+        self.assertFalse(callbacks['on_error'](ValueError()))
+        from open_law_lens.reader_outline import OutlineEntry
+        with patch('open_law_lens.reader_outline_view.GLib.idle_add') as idle:
+            control._populate(control.identity, (OutlineEntry('Heading', 6),) * 64)
+            batch = idle.call_args.args[0]
+            self.assertTrue(batch())  # First 32 rows remain detached.
+            control.publish(source)
+            self.assertFalse(batch())
+            self.assertIsNone(control.listing)
+        self.assertFalse(control._align(old, owner._reader_navigation, 6, 0))
+        serial = owner._reader_navigation
+        navigate(owner)
+        self.assertFalse(control._align(control.identity, serial, 6, 1))
+        token = control.identity
+        control.busy(True)
+        self.assertFalse(control._current(token))
+        owner._case_load_generation += 1
+        control.busy(False)
+        self.assertFalse(control._current(token))
+        self.assertTrue(control._current(control.identity))
+        self.assertIs(control.source, source)
+        control.busy(True)
+        owner._reader_text = 'replacement'
+        control.busy(False)
+        self.assertIsNone(control.source)
 
     def test_agent_launch_env_passes_pi_node_runtime_when_available(self) -> None:
         class DummyCache:
@@ -3225,6 +3018,7 @@ class AppReaderPayloadTests(unittest.TestCase):
         self.assertEqual(payload.opinion_source, "Library")
         self.assertEqual(payload.source_provider, "courtlistener")
         self.assertEqual(payload.text, f"{first.text}\n\n{second.text}")
+        self.assertEqual(payload.opinion_ranges, ((0, len(first.text)), (len(first.text) + 2, len(payload.text))))
         self.assertEqual([marker.page_label for marker in payload.page_markers], ["1", "2"])
         self.assertEqual(payload.page_markers[1].start_offset, len(first.text) + 2)
         self.assertEqual(
@@ -3414,6 +3208,7 @@ class AppReaderPayloadTests(unittest.TestCase):
         marker = PageMarker("373", "[*373]", 0, len("[*373]"), "plain_text")
         window._clear_reader_citation_links = lambda: None
         window._apply_shared_reader_link_chunk = lambda *args: False
+        window._update_thread = MethodType(OpenLawLensWindow._update_thread, window)
 
         OpenLawLensWindow._set_reader_text(  # type: ignore[arg-type]
             window,
@@ -3525,6 +3320,7 @@ class AppReaderPayloadTests(unittest.TestCase):
         window = DummyWindow()
         window._clear_reader_citation_links = lambda: None
         window._apply_shared_reader_link_chunk = lambda *args: False
+        window._update_thread = MethodType(OpenLawLensWindow._update_thread, window)
         text = "INTRODUCTION\n\nBackground\n\nOpinion text."
         heading = DisplayStyleSpan("heading", 0, len("INTRODUCTION"))
         subheading_start = text.index("Background")
@@ -5126,10 +4922,10 @@ Opinion text.
                 self,
                 text: str,
                 *_args: object,
-                apply_markdown: bool = False,
+                apply_markdown: bool = False, kind: str,
             ) -> bool:
                 self.reader_texts.append(text)
-                self.reader_markdown_flags.append(apply_markdown)
+                self.reader_markdown_flags.append(apply_markdown and kind == 'answer')
                 return False
 
             def _set_status(self, status: str) -> None:
@@ -5373,6 +5169,7 @@ Opinion text.
             self.assertEqual(len(links), 3)
             return False
         window._apply_shared_reader_link_chunk = prepared
+        window._update_thread = MethodType(OpenLawLensWindow._update_thread, window)
         OpenLawLensWindow._set_reader_text(  # type: ignore[arg-type]
             window,
             markdown,
@@ -7215,7 +7012,7 @@ class SharedAuthorityReaderTests(unittest.TestCase):
         for name in ('_set_reader_busy', '_close_reader_find', '_update_reader_clipboard_button',
                      '_apply_reader_citation_italics', '_apply_reader_prior_brief_links'):
             setattr(reader, name, lambda *a, **kw: None)
-        for name in ('_set_reader_text', '_clear_reader_citation_links',
+        for name in ('_update_thread', '_set_reader_text', '_clear_reader_citation_links',
                      '_apply_shared_reader_link_chunk', '_apply_reader_authority_link',
                      '_apply_reader_citation_link', '_apply_reader_statute_link',
                      '_apply_reader_rule_link', '_apply_reader_markdown_spans'):

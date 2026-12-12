@@ -40,6 +40,31 @@ class Preview(ui.OpenLawLensWindow):
         pass
 
 
+class WidthProbe(ui.Gtk.Widget):
+    """Allocate the requested reader width even if the compositor tiles the window."""
+    def __init__(self, header):
+        super().__init__()
+        self.header = header
+        self.test_width = 420
+        header.set_parent(self)
+
+    def do_measure(self, orientation, for_size):
+        minimum = self.header.measure(ui.Gtk.Orientation.HORIZONTAL, -1).minimum
+        actual = max(minimum, self.test_width)
+        if orientation == ui.Gtk.Orientation.HORIZONTAL:
+            return actual, actual, -1, -1
+        return self.header.measure(orientation, actual)
+
+    def do_size_allocate(self, width, height, baseline):
+        minimum = self.header.measure(ui.Gtk.Orientation.HORIZONTAL, -1).minimum
+        width = max(minimum, min(width, self.test_width))
+        height = self.header.measure(ui.Gtk.Orientation.VERTICAL, width).natural
+        self.header.allocate(width, height, -1, None)
+
+    def do_snapshot(self, snapshot):
+        self.snapshot_child(self.header, snapshot)
+
+
 EXAMPLES = [
     ("In re Example", "(2026) 1 Cal.5th 2", provider)
     for provider in SOURCE_PROVIDER_LABELS
@@ -55,28 +80,38 @@ EXAMPLES = [
 ]
 
 
-def activate(app):
+def set_preview_appearance(owner):
     manager = ui.Adw.StyleManager.get_default()
     manager.set_color_scheme(ui.Adw.ColorScheme.FORCE_DARK if os.getenv("OLL_PREVIEW_DARK")
                              else ui.Adw.ColorScheme.FORCE_LIGHT)
-    owner = Preview(app)
     if os.getenv("OLL_PREVIEW_LARGE"):
         css = ui.Gtk.CssProvider()
-        css.load_from_data(b"label.reader-masthead-title { font-size: 19.5pt; } label.reader-masthead-metadata { font-size: 15.75pt; } label.reader-masthead-source { font-size: 14.25pt; }")
+        css.load_from_data(b'''label.reader-masthead-title { font-size: 19.5pt; }
+            label.reader-masthead-metadata { font-size: 15.75pt; }
+            label.reader-masthead-source, menubutton.reader-outline label,
+            popover.reader-outline label { font-size: 14.25pt; }''')
         ui.Gtk.StyleContext.add_provider_for_display(owner.get_display(), css, 801)
+    return manager
+
+
+def activate(app):
+    owner = Preview(app)
+    manager = set_preview_appearance(owner)
     header = owner.reader_header_box
     header.get_parent().remove(header)
     window = ui.Gtk.ApplicationWindow(application=app, title="Synthetic Masthead — isolated acceptance")
     window.set_decorated(False)
     box = ui.Gtk.Box(orientation=ui.Gtk.Orientation.VERTICAL)
-    box.append(header)
+    probe = WidthProbe(header)
+    box.append(probe)
     box.append(ui.Gtk.Label(label="Synthetic reader — isolated acceptance"))
     window.set_child(box)
-    actions = [owner.reader_clipboard_button, owner.reader_subsequent_treatment_button,
+    assert not hasattr(owner, '_current_case_outline_box')
+    actions = [owner.reader_clipboard_button, owner.case_briefs_button, owner.reader_subsequent_treatment_button,
                owner.reader_find_paginated_button, owner.reader_save_prior_brief_button,
                owner.reader_cache_prior_brief_button]
     matrix = iter((width, example, count) for width in (420, 580, 880)
-                  for example in EXAMPLES for count in (0, 1, 3))
+                  for example in EXAMPLES for count in (0, 1, 4, len(actions)))
     total = 0
     current = None
     minimum_width_growth = set()
@@ -99,6 +134,7 @@ def activate(app):
             return False
         width, (title, metadata, provider), count = current
         owner._set_reader_header(title, subtitle=metadata)
+        owner._reader_outline.button.set_visible(True)
         assert owner.reader_source_label.get_tooltip_text() is None
         assert not owner.reader_source_label.get_visible()
         if provider:
@@ -106,6 +142,8 @@ def activate(app):
             owner._set_reader_source_provider(provider)
         for i, action in enumerate(actions):
             action.set_visible(i < count)
+        probe.test_width = width
+        probe.queue_resize()
         window.set_default_size(width, 300)
         window.present()
         ui.GLib.timeout_add(70, check)
@@ -120,6 +158,8 @@ def activate(app):
         # compute_bounds is relative to the CSS content origin; include padding.
         ok, whole = header.compute_bounds(header)
         assert ok
+        minimum = header.measure(ui.Gtk.Orientation.HORIZONTAL, -1).minimum
+        assert abs(whole.get_width() - max(minimum, width)) <= 1, (current, whole.get_width(), minimum)
         if whole.get_width() > width + 1:
             minimum_width_growth.add((width, round(whole.get_width())))
         assert abs(bounds.get_x() + bounds.get_width() / 2 - (whole.get_x() + whole.get_width() / 2)) <= 1, (current, bounds.get_x(), bounds.get_width(), whole.get_x(), whole.get_width())
@@ -139,19 +179,13 @@ def activate(app):
         assert ok and bounds.get_x() + bounds.get_width() <= trailing.get_x()
         if count:
             assert abs(trailing.get_x() + trailing.get_width() - (whole.get_x() + whole.get_width() - 12)) <= 1
-        if not provider:
-            assert abs(leading.get_width() - trailing.get_width()) <= 1
-        if width == 880 and provider == "courtlistener" and count == 1:
-            after_height = header.measure(ui.Gtk.Orientation.VERTICAL, width).natural
-            owner.reader_header_leading_spacer.remove(source)
-            center.append(source)
-            center.set_spacing(2)
-            baseline_height = header.measure(ui.Gtk.Orientation.VERTICAL, width).natural
-            center.remove(source)
-            owner.reader_header_leading_spacer.append(source)
-            center.set_spacing(3)
-            assert after_height < baseline_height
-            print(f"Short header: {after_height}px vs third-line {baseline_height}px (current fonts)", flush=True)
+        ok, control = owner._reader_outline.button.compute_bounds(header)
+        assert ok and control.get_x() + control.get_width() <= bounds.get_x()
+        if provider:
+            ok, label = source.compute_bounds(header)
+            assert ok and label.get_y() + label.get_height() <= control.get_y()
+        else:
+            assert abs(control.get_y() + control.get_height() / 2 - header.get_height() / 2) <= 1
         total += 1
         ui.GLib.idle_add(advance)
         return False
@@ -159,7 +193,9 @@ def activate(app):
     advance()
 
 
-with patch.object(socket.socket, "connect", blocked), patch.object(socket, "create_connection", blocked):
+if __name__ == '__main__':
+    patch.object(socket.socket, 'connect', blocked).start()
+    patch.object(socket, 'create_connection', blocked).start()
     app = ui.Adw.Application(application_id="com.mcglaw.OpenLawLens.MastheadPreview", flags=Gio.ApplicationFlags.NON_UNIQUE)
     failed = False
 
