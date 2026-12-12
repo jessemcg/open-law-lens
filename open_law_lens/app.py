@@ -2428,7 +2428,6 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
               border-bottom: 1px solid alpha(currentColor, 0.35);
             }}
             .agent-answer-view {{
-              font-family: {reader_font_css(config.reader_font_family)};
               background: transparent;
               color: {AGENT_ANSWER_TEXT_COLOR};
               font-size: {AGENT_ANSWER_FONT_SIZE_PT}pt;
