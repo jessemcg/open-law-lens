@@ -46,6 +46,8 @@ from .agent import (
     resolved_agent_quote_spans,
 )
 from .answer_rendering import PreparedAnswer, prepare_answer
+from .answer_tables import table_lines
+from .answer_table_view import install_tables, text_iter_at_point
 from .authority_resolver import (
     CaseIdentity, case_identity_agrees, find_durable_case_by_citation,
     first_authority_candidate, is_known_unpublished, parse_case_identity,
@@ -2415,7 +2417,18 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
               background-image: none;
               color: @window_fg_color;
             }}
+            .answer-table {{
+              border-top: 1px solid alpha(currentColor, 0.35);
+              border-left: 1px solid alpha(currentColor, 0.35);
+            }}
+            .answer-table > frame {{
+              border: none;
+              border-radius: 0;
+              border-right: 1px solid alpha(currentColor, 0.35);
+              border-bottom: 1px solid alpha(currentColor, 0.35);
+            }}
             .agent-answer-view {{
+              font-family: {reader_font_css(config.reader_font_family)};
               background: transparent;
               color: {AGENT_ANSWER_TEXT_COLOR};
               font-size: {AGENT_ANSWER_FONT_SIZE_PT}pt;
@@ -4793,6 +4806,7 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
         self._apply_reader_markdown_spans(markdown_spans)
         self._apply_reader_citation_italics(text)
         self._apply_reader_prior_brief_links(text, markdown_spans)
+        install_tables(getattr(self, 'reader_view', None), markdown_spans)
         generation = self._case_load_generation
         occupied = tuple((a, b) for a, b, kind in markdown_spans
                          if kind.startswith('prior_brief:'))
@@ -5774,6 +5788,7 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
         if self._reader_citation_click_gesture is None:
             click = Gtk.GestureClick.new()
             click.set_button(Gdk.BUTTON_PRIMARY)
+            click.set_propagation_phase(Gtk.PropagationPhase.CAPTURE)
             click.connect("pressed", self._on_reader_citation_pressed)
             click.connect("released", self._on_reader_citation_click)
             click.connect("stopped", self._clear_reader_link_press)
@@ -5804,14 +5819,7 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
         x: float,
         y: float,
     ) -> CitedCaseLink | StatuteLink | RuleLink | QuoteTarget | AuthorityQuoteAnchor | None:
-        bx, by = self.reader_view.window_to_buffer_coords(Gtk.TextWindowType.WIDGET, int(x), int(y))
-        iter_result = self.reader_view.get_iter_at_location(int(bx), int(by))
-        if isinstance(iter_result, tuple):
-            success, iter_ = iter_result
-            if not success:
-                return None
-        else:
-            iter_ = iter_result
+        iter_ = text_iter_at_point(self.reader_view, x, y)
         if iter_ is None:
             return None
         tags = iter_.get_tags()
@@ -11744,6 +11752,8 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
         bold_tag = table.lookup("md-bold") if table else None
         if bold_tag is not None:
             bold_tag.set_priority(table.get_size() - 1)
+        install_tables(getattr(self, '_agent_answer_view', None),
+                       ((s.start, s.end, s.target) for s in plan.styles if s.kind == 'markdown'))
         self._queue_agent_answer_height_update()
 
     def _render_markdown_text(
@@ -11755,7 +11765,10 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
         orig_to_clean = [0] * (len(text) + 1)
         clean_offset = 0
         pos = 0
-        for line in text.splitlines(keepends=True):
+        lines = text.splitlines(keepends=True)
+        tables = iter(table_lines(lines, self._render_inline_markdown))
+        table_line = next(tables, None)
+        for line_number, line in enumerate(lines):
             line_start = pos
             line_end = pos + len(line)
             has_newline = line.endswith("\n")
@@ -11786,9 +11799,17 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
                 bullet_match = re.match(r"(\s*)\*\s+", line_text)
                 if bullet_match:
                     line_text = f"{bullet_match.group(1)}- {line_text[bullet_match.end():]}"
-            line_out, line_spans, line_map = self._render_inline_markdown(line_text, clean_offset)
+            if table_line is not None and line_number == table_line[0]:
+                line_out, relative_spans, line_map = table_line[1]
+                line_spans = [(clean_offset + a, clean_offset + b, kind)
+                              for a, b, kind in relative_spans]
+                content_start = line_start
+                heading, blockquote = '', False
+                table_line = next(tables, None)
+            else:
+                line_out, line_spans, line_map = self._render_inline_markdown(line_text, clean_offset)
             out.append(line_out)
-            for idx in range(len(line_text) + 1):
+            for idx in range(len(line_map)):
                 orig_to_clean[content_start + idx] = clean_offset + line_map[idx]
             if heading and line_out:
                 spans.append((clean_offset, clean_offset + len(line_out), heading))
@@ -11991,6 +12012,7 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
         bold_tag = table.lookup("md-bold") if table else None
         if bold_tag is not None:
             bold_tag.set_priority(table.get_size() - 1)
+        install_tables(getattr(self, '_agent_answer_view', None), markdown_spans)
         queue_height_update = getattr(self, "_queue_agent_answer_height_update", None)
         if callable(queue_height_update):
             queue_height_update()
@@ -12567,14 +12589,7 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
         view = self._agent_answer_view
         if view is None:
             return None
-        bx, by = view.window_to_buffer_coords(Gtk.TextWindowType.WIDGET, int(x), int(y))
-        iter_result = view.get_iter_at_location(int(bx), int(by))
-        if isinstance(iter_result, tuple):
-            success, iter_ = iter_result
-            if not success:
-                return None
-        else:
-            iter_ = iter_result
+        iter_ = text_iter_at_point(view, x, y)
         if iter_ is None:
             return None
         for tag in iter_.get_tags():

@@ -13,6 +13,8 @@ from gi.repository import GLib
 from open_law_lens.agent import CaseTextSource, PiSessionSnapshot
 from open_law_lens.answer_rendering import PreparedAnswer, prepare_answer
 from open_law_lens.app import Gdk, Gtk, OpenLawLensWindow, _AgentAnswerTextFormatter
+from open_law_lens.answer_table_view import install_tables
+from open_law_lens.answer_tables import table_layouts
 
 
 def pump_until(predicate, timeout=3):
@@ -25,6 +27,7 @@ def pump_until(predicate, timeout=3):
 
 
 class CompletionWindow:
+    _update_thread = threading.Thread
     _poll_agent_answer = OpenLawLensWindow._poll_agent_answer
     _agent_answer_prepared = OpenLawLensWindow._agent_answer_prepared
     _finish_agent_answer_work = OpenLawLensWindow._finish_agent_answer_work
@@ -117,7 +120,7 @@ class AnswerRenderingTests(unittest.TestCase):
             window = CompletionWindow(Path(directory))
             window._agent_active = True
             targets = []
-            with patch('open_law_lens.app.threading.Thread') as thread:
+            with patch.object(window, '_update_thread') as thread:
                 thread.side_effect = lambda **kw: SimpleNamespace(start=lambda: targets.append(kw['target']))
                 window._poll_agent_answer()
                 window._poll_agent_answer()
@@ -258,6 +261,65 @@ class AnswerRenderingTests(unittest.TestCase):
         for phrase in ('In re Caden C.', '11 Cal.5th 614'):
             tags = buffer.get_iter_at_offset(rendered.index(phrase)).get_tags()
             self.assertTrue(any(tag.get_property('weight') == 700 for tag in tags))
+
+    def test_pipe_and_terminal_tables_in_live_and_saved_buffers(self):
+        fmt = _AgentAnswerTextFormatter()
+        for table in ('| Doctrine | What it prevents |\n| :--- | --- |\n'
+                      '| **Issue preclusion** | Relitigation of an issue. |',
+                      ' ┌──────────────────┬────────────────────────────┐\n'
+                      ' │ Doctrine         │ What it prevents           │\n'
+                      ' ├──────────────────┼────────────────────────────┤\n'
+                      ' │ Issue preclusion │ Relitigation of an issue.  │\n'
+                      ' │ (estoppel)       │ Not the entire cause.      │\n'
+                      ' └──────────────────┴────────────────────────────┘'):
+            raw = '# Comparison\n' + table + '\n\nFollowing text.'
+            rendered, spans, offsets = fmt._render_markdown_text(raw)
+            self.assertEqual(offsets, sorted(offsets))
+            self.assertEqual(len(offsets), len(raw) + 1)
+            for phrase in ('Doctrine', 'What it prevents', 'Issue preclusion',
+                           'Relitigation of an issue.', 'Following text.'):
+                a = raw.index(phrase)
+                self.assertEqual(rendered[offsets[a]:offsets[a + len(phrase)]], phrase)
+            layout, = table_layouts(spans)
+            self.assertEqual([len(row) for row in layout.rows], [2, 2])
+            boxed = '┌' in raw
+            for saved in (False, True):
+                buf = Gtk.TextBuffer()
+                buf.set_text(rendered)
+                obj = SimpleNamespace(reader_buffer=buf)
+                if saved:
+                    OpenLawLensWindow._apply_reader_markdown_spans(obj, spans)
+                else:
+                    OpenLawLensWindow._apply_agent_markdown_spans(obj, buf, spans)
+                if Gdk.Display.get_default() is None:
+                    continue
+                view = Gtk.TextView(buffer=buf)
+                css = 'case-reader' if saved else 'agent-answer-view'
+                view.add_css_class(css)
+                install_tables(view, spans)
+                grid = view.get_first_child()
+                self.assertIsInstance(grid, Gtk.Grid)
+                cell = grid.get_child_at(0, 1).get_child()
+                self.assertTrue(cell.has_css_class(css))
+                self.assertFalse(cell.get_monospace())
+                self.assertEqual(cell.get_wrap_mode(), Gtk.WrapMode.WORD_CHAR)
+                inner = cell.get_buffer()
+                self.assertEqual(inner.get_text(*inner.get_bounds(), False),
+                                 'Issue preclusion (estoppel)' if boxed else 'Issue preclusion')
+                # Async reader links must appear in cells, with the very same tag/target.
+                a = rendered.index('Issue preclusion')
+                link = buf.create_tag(None, weight=700)
+                buf.apply_tag(link, buf.get_iter_at_offset(a), buf.get_iter_at_offset(a + 5))
+                self.assertIn(link, inner.get_start_iter().get_tags())
+                buf.remove_tag(link, *buf.get_bounds())
+                self.assertNotIn(link, inner.get_start_iter().get_tags())
+                self.assertEqual(buf.get_char_count(), len(rendered))
+                self.assertEqual(buf.get_text(buf.get_iter_at_offset(rendered.index('Following')),
+                                              buf.get_end_iter(), False), 'Following text.')
+                buf.set_text('Next answer')
+                self.assertIsNone(grid.get_parent())
+        plain = 'Alternatives A | B\nnot a table'
+        self.assertEqual(fmt._render_markdown_text(plain)[:2], (plain, []))
 
     def test_nested_emphasis_and_prior_brief_links(self):
         formatter = _AgentAnswerTextFormatter()

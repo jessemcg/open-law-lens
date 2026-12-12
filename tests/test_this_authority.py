@@ -64,6 +64,20 @@ class ThisAuthorityTests(unittest.TestCase):
         self.assertTrue(any(style.kind == 'citation' for style in plan.styles))
         self.assertEqual(plan.authority_qa, AuthorityQA.from_payload(plan.authority_qa.payload()))
 
+    def test_table_quote_revalidates_at_raw_offsets_on_reopen(self):
+        source = case_payload().authority
+        raw = f'Issue | Exact words\n--- | ---\nNotice | “{LONG_QUOTE}”\n\nAfter: “{REPEATED}”.'
+        plan = prepare(raw, source)
+        qa = AuthorityQA.from_payload(plan.authority_qa.payload())
+        saved = ui.OpenLawLensWindow._validate_saved_authority_qa(raw, qa, source)
+        for answer in (plan, saved):
+            links = [s for s in answer.styles if s.kind == 'quote']
+            self.assertEqual([answer.text[s.start:s.end] for s in links], [LONG_QUOTE, REPEATED])
+            self.assertEqual([raw[a:b] for a, b in (s.target.answer for s in links)],
+                             [LONG_QUOTE, REPEATED])
+            marks = [answer.text[s.start:s.end] for s in answer.styles if s.kind == 'quote-mark']
+            self.assertEqual(marks, ['“', '”', '“', '”'])
+
     def test_editorial_punctuation_initial_case_and_single_word(self):
         source = case_payload().authority
         raw = '“[t]he court cannot,” then "exception." but “not an exception.”'

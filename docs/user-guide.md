@@ -597,7 +597,9 @@ forever. See [completion validation](answer-completion-responsiveness.md) and
 
 Live and saved answers render nested bold/italic Markdown (including italic
 case names inside bold citations) without showing delimiter stars. Citation
-links preserve explicit bold formatting. Existing saved answers benefit when
+links preserve explicit bold formatting. Markdown tables and copied Pi box tables
+use the configured reader font, with bordered cells that wrap as the pane changes
+width. Existing saved answers benefit when
 reopened after restarting the app; no stored-answer migration is needed.
 
 Saved agent answers begin with an issue-specific title and compact disposition
