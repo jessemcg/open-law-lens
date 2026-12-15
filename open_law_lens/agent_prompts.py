@@ -99,8 +99,9 @@ def treatment_request(target_title: str, cluster_id: str, target_citation: str) 
             )
         ),
     }
+    label = "Local import id" if cluster_id.startswith("external-") else "CourtListener cluster id"
     return (
         f"Target case: {target_title}\nTarget official citation: {target_citation}\n"
-        f"CourtListener cluster id: {cluster_id}\n\n"
+        f"{label}: {cluster_id}\n\n"
         + "\n\n".join(f"{name}:\n{command}" for name, command in commands.items())
     )

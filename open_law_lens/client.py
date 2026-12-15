@@ -948,6 +948,14 @@ class CourtListenerClient:
             next_url=next_url,
         )
 
+    @staticmethod
+    def primary_opinion_id(cluster: dict[str, Any]) -> str:
+        urls = cluster.get("sub_opinions")
+        if not isinstance(urls, list) or not urls:
+            return ""
+        value = resource_id_from_url(str(urls[0]))
+        return value if re.fullmatch(r"[1-9][0-9]*", value) else ""
+
     def published_citing_cases(
         self,
         cluster: dict[str, Any],
@@ -955,19 +963,21 @@ class CourtListenerClient:
         page_size: int = 25,
         limit: int = 10,
     ) -> list[PublishedCitingCaseResult]:
-        opinions = self.fetch_cluster_opinions(cluster, persist_to_library=False)
-        opinion_ids = [
-            str(opinion.get("id") or "").strip()
-            for opinion in opinions
-            if str(opinion.get("id") or "").strip()
-        ]
-        if not opinion_ids:
-            return []
+        # A paginated Library replacement may have an official-import-* ID.
+        # Prefer the original cluster reference, never the replacement's ID.
+        opinion_id = self.primary_opinion_id(cluster)
+        if not opinion_id:
+            opinions = self.fetch_cluster_opinions(cluster, persist_to_library=False)
+            if not opinions:
+                return []
+            opinion_id = str(opinions[0].get("id") or "").strip()
+            if not re.fullmatch(r"[1-9][0-9]*", opinion_id):
+                raise CourtListenerError("No numeric CourtListener opinion ID available.")
 
         scores: dict[str, dict[str, int]] = {}
         clusters: dict[str, dict[str, Any]] = {}
         request = Request(
-            _opinions_cited_url(opinion_ids[0], page_size),
+            _opinions_cited_url(opinion_id, page_size),
             headers=self._headers(),
             method="GET",
         )

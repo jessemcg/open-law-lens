@@ -56,6 +56,7 @@ from .scholar_browser import (
     scholar_launch_to_json,
 )
 from .external_import import normalize_official_citation
+from .treatment import resolve_external_target
 from .browser_recovery import DEFAULT_TIMEOUT_SECONDS
 from .recovery_attempts import EMBEDDED_TIMEOUT_SECONDS, RecoveryStatus
 from .scholar_recovery_service import REASON_REEXTRACT_FAILED, recover_official_copy
@@ -599,20 +600,38 @@ def _cmd_published_citing_cases(args: argparse.Namespace) -> int:
     page_size = getattr(args, "page_size", 25)
     limit = getattr(args, "limit", 10)
     client = CourtListenerClient.default()
+    resolution = {}
+    refresh = getattr(args, "refresh", False)
     try:
-        cluster = client.fetch_url(
-            f"/api/rest/v4/clusters/{cluster_id}/",
-            kind="clusters",
-            refresh=getattr(args, "refresh", False),
-        )
+        if cluster_id.startswith("external-"):
+            target = resolve_external_target(client, cluster_id, refresh=refresh)
+            cluster = target.cluster
+            resolution = {
+                "resolved_cluster_id": str(cluster["id"]) if cluster else None,
+                "searches_attempted": target.searches,
+                "warnings": target.warnings,
+                "fallback_leads": [
+                    _case_search_result_json(row, index, compact=True)
+                    for index, row in enumerate(target.leads, 1)
+                ],
+            }
+            if cluster is None:
+                raise CourtListenerError("Imported target not verified; citation graph unavailable.")
+        elif cluster_id.isascii() and cluster_id.isdecimal():
+            cluster = client.fetch_url(
+                f"/api/rest/v4/clusters/{cluster_id}/", kind="clusters", refresh=refresh,
+            )
+        else:
+            raise ValueError("Invalid CourtListener cluster ID.")
         results = client.published_citing_cases(
             cluster,
             page_size=page_size,
             limit=limit,
         )
-    except (CourtListenerError, ValueError) as exc:
+    except (CourtListenerError, ValueError, OSError, HTTPException) as exc:
         _print_json(
             {
+                **resolution,
                 "ok": False,
                 "target_cluster_id": cluster_id,
                 "pages_scanned": 0,
@@ -625,6 +644,7 @@ def _cmd_published_citing_cases(args: argparse.Namespace) -> int:
         )
         return 1
     payload = {
+        **resolution,
         "ok": bool(results),
         "target_cluster_id": cluster_id,
         "pages_scanned": max((result.pages_scanned for result in results), default=0),

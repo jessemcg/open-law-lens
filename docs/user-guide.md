@@ -538,7 +538,14 @@ expand Subsequent Treatment discovery, or open closed-corpus modes. The system
 prompt no longer advertises a retired agent-driven browser bridge.
 See [research execution validation](research-execution-validation.md).
 
-Subsequent Treatment is hard-bounded. The runtime prompt supplies one
+For an imported case, Subsequent Treatment searches CourtListener by official
+citation and name and compares up to three candidate opinions with the saved
+text. Only a unique verified match is used for the citation graph. If the graph
+is unavailable or unhelpful, Lens can still check later opinions found by those
+same searches. A coverage gap does not establish that no later cases exist.
+
+Subsequent Treatment is hard-bounded. Internal searches count toward the same
+two-search limit and must not be repeated. The runtime prompt supplies one
 `published-citing-cases` command, at most two exact-phrase `case-search`
 commands (official citation first, then case name), and ready-made
 `extract-case` templates, and the prompt and preloaded skill forbid retrying

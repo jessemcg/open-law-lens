@@ -12,9 +12,11 @@ Apply the preloaded Legal Researcher's bounded execution rules to every supplied
 
 ## Discovery ceiling
 
-1. Run the supplied `published_citing_cases_command` exactly once.
-2. If that command fails, returns no useful leads, or the cluster id is a local external id, run at most the two supplied non-paginated CourtListener searches and no others. First run `citation_search_command`, one exact official-citation phrase search.
-3. Only if still needed, run `case_name_search_command`, one exact case-name search.
+1. Run the supplied `published_citing_cases_command` exactly once. For a local `external-` target it performs the citation and name searches internally, checks candidate opinions against the saved text and uses only a unique verified CourtListener match for the citation graph. Never substitute a same-name hit yourself.
+2. Read the JSON even on nonzero exit. Prefer graph `results`. If the graph fails, is empty or lacks useful leads, inspect `fallback_leads` as independent text-search leads. Never repeat a search in `searches_attempted`, even if it failed. If the local command aborted without JSON, stop rather than replaying its searches.
+3. If leads are still needed, run at most the two supplied non-paginated CourtListener searches and no others, skipping any already attempted: `citation_search_command` (exact official citation), then only if needed `case_name_search_command` (exact case name). Count internal and manual searches together.
+
+Verify the later filing date and that the extracted opinion actually discusses this target, not another case with the same name. Neither the target itself nor a namesake is treatment. Disclose warnings and distinguish an unverified target, unavailable graph or empty bounded search from a finding that no later cases exist.
 
 Do not retry network timeouts, paginate with `--next`, broaden or rewrite queries, use semantic search, or invoke any web search. The only permitted retry is the single retry of one command that fails with a transient SQLite `database is locked` error; never replay a recovery/import outcome. If bounded discovery still yields no usable leads, stop and report that subsequent-treatment coverage is limited or unavailable; do not continue searching. This ceiling supersedes Legal Researcher's general discovery allowance, without weakening verification or recovery limits.
 
