@@ -1542,6 +1542,38 @@ class LibraryTests(unittest.TestCase):
             self.assertEqual(library.read_case_opinion_ids("101"), ["201"])
             self.assertEqual(library.read_case_opinion_ids("102"), ["202"])
 
+    def test_reader_evidence_survives_normalization_and_read_only_reopen(self) -> None:
+        from open_law_lens.reader_footnotes import build_opinion_index, selection_pinpoint
+
+        cluster = {'id': 42, 'case_name': 'In re Example',
+                   'citations': [{'volume': 18, 'reporter': 'Cal.App.5th', 'page': 1044}]}
+        raw = ('<p>É 😀 ( <b>test</b>) *1045 '
+               '<a class="page-label" data-label="4">*4</a>'
+               '<a class="page-label" data-label="1046">*1046</a> Result.'
+               '<footnotemark>3</footnotemark></p><footnote label="3"><p>Note.</p></footnote>')
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / 'library.sqlite3'
+            library = CaseLibrary(path)
+            library.ensure()
+            library.upsert_cluster(cluster)
+            library.upsert_opinion({'id': 10, 'cluster_id': 42, 'html': raw}, cluster=cluster)
+            with library.connection() as conn:
+                conn.execute("UPDATE opinions SET display_text='stale'")
+                conn.commit()
+                before = tuple(conn.iterdump())
+            reopened = CaseLibrary(path)
+            display = reopened.read_opinion_display('10')
+            self.assertEqual(display.text, 'É 😀 (test) [*1045] *4*1046 Result.[3]\n\n[3] Note.')
+            self.assertEqual([(m.page_label, m.start_offset) for m in display.page_markers], [('1045', 11)])
+            self.assertEqual([display.text[e.start:e.end] for e in display.reader_elements],
+                             ['*4', '*1046', '[3]', '[3] Note.'])
+            idx = build_opinion_index(display, 0, 1044, 'courtlistener')
+            self.assertEqual(len(idx.links), 2)
+            self.assertEqual(selection_pinpoint((idx,), display.text, display.text.index('Note'), len(display.text)),
+                             '1046, fn. 3')
+            with reopened.connection() as conn:
+                self.assertEqual(tuple(conn.iterdump()), before)
+
     def test_courtlistener_footnote_labels_follow_source_not_position(self) -> None:
         source = (
             '<p>Order.<footnotemark>7</footnotemark> Next.</p>'

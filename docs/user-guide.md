@@ -750,6 +750,20 @@ period. If no pinpoint can be determined, it warns and leaves the clipboard
 untouched. Without a selection, it copies the full citation as before. Use
 ordinary **Copy** to copy selected prose.
 
+Click a linked footnote number to jump to its note. Click the number at the
+start of the note to return. Lens highlights the destination without
+selecting the text. You can still select the note’s prose or follow citations
+inside it.
+
+Select text within one note, or just its inline number, to copy the complete
+case citation with a footnote pinpoint. For example, if note 3 starts on page
+617 and continues on 618, selecting only the continuation gives `618, fn. 3`;
+selecting text across both pages gives `617–618, fn. 3`. Body text containing
+a number still gets an ordinary page pinpoint. A link can work even when the
+reporter page is uncertain. If Lens can’t verify the page or note number, or
+the selection crosses notes, body and note, or opinions, it warns instead of
+copying a guess.
+
 ### Operational metrics pilot
 
 The following maintained-mode behavior is unchanged. Standalone collection is

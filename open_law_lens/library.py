@@ -206,12 +206,27 @@ class FootnoteSpan:
 
 
 @dataclass(frozen=True)
+class ReaderElement:
+    """Source evidence only; never persisted or used for edition identity."""
+    kind: str
+    start: int
+    end: int
+    label: str = ""
+    fragment: str = ""
+    target: str = ""
+    matched: bool = True
+    label_end: int | None = None
+
+
+@dataclass(frozen=True)
 class DisplayText:
     text: str
     source_field: str
     page_markers: list[PageMarker]
     style_spans: list[DisplayStyleSpan] = field(default_factory=list)
     footnote_spans: tuple[FootnoteSpan, ...] = ()
+    reader_elements: tuple[ReaderElement, ...] = ()
+    reader_provider: str = ""
 
 
 def join_opinion_displays(displays: list[DisplayText]) -> tuple[str, tuple[FootnoteSpan, ...]]:
@@ -340,6 +355,9 @@ class _DisplayTextExtractor(HTMLParser):
         self.footnote_spans: list[FootnoteSpan] = []
         self._pending_note_label = ""
         self._in_footnotemark = False
+        self._reader_stack: list[tuple[str, ReaderElement | None]] = []
+        self._reader_elements: list[ReaderElement] = []
+        self._reader_labels: dict[int, tuple[str, int]] = {}
         self._page_label: str | None = None
         self._page_text_parts: list[str] = []
         self._pending_space = False
@@ -347,6 +365,7 @@ class _DisplayTextExtractor(HTMLParser):
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         attr_map = dict(attrs)
+        self._start_reader_element(tag, attr_map)
         if tag == "footnotemark":
             self._in_footnotemark = True
         if tag == "footnote":
@@ -370,7 +389,80 @@ class _DisplayTextExtractor(HTMLParser):
         if tag in self.SEMANTIC_HEADING_TAGS:
             self._semantic_headings.append((tag, None))
 
+    def _start_reader_element(self, tag: str, attrs: dict[str, str | None]) -> None:
+        if tag not in {'a', 'sup', 'div', 'footnote', 'footnotemark', 'p'}:
+            return
+        classes = (attrs.get('class') or '').split()
+        fragment = attrs.get('id') or attrs.get('name') or ''
+        href = attrs.get('href') or ''
+        target = href[1:] if href.startswith('#') else ''
+        kind = ''
+        label = ''
+        if tag == 'a' and 'page-label' in classes:
+            kind, label = 'page', (attrs.get('data-label') or '').strip()
+        elif tag == 'footnote' or (tag == 'div' and 'footnote' in classes):
+            # Only <footnote> synthesizes a label. In CAP HTML the div's
+            # label corroborates a number printed by its child backlink.
+            kind = 'deferred-note' if tag == 'footnote' else 'note'
+            label = (attrs.get('label') or '').strip()
+        elif tag == 'div' and 'footnotes' in classes:
+            kind = 'wrapper'
+        elif tag == 'footnotemark' or (tag == 'a' and 'footnote' in classes):
+            kind = 'mark'
+        elif tag == 'sup':
+            kind = 'sup'
+        elif tag == 'a' and (target or fragment):
+            kind = 'anchor'
+        elif tag in {'p', 'div'} and fragment:
+            kind = 'paragraph' if tag == 'p' else 'container'
+        # Pending breaks and deferred labels are emitted after this boundary.
+        element = ReaderElement(kind, len(self.parts), 0, label, fragment, target) if kind else None
+        self._reader_stack.append((tag, element))
+
+    def _close_reader_elements(self, tag: str | None) -> None:
+        if tag is not None and tag not in {'a', 'sup', 'div', 'footnote', 'footnotemark', 'p'}:
+            return
+        for i in reversed(range(len(self._reader_stack))):
+            if tag is None or self._reader_stack[i][0] == tag:
+                for j, (_, element) in enumerate(self._reader_stack[i:]):
+                    if element:
+                        self._reader_elements.append(replace(
+                            element, end=len(self.parts), matched=tag is not None and j == 0))
+                del self._reader_stack[i:]
+                if tag is not None:
+                    break
+
+    def _reader_ranges(self, text: str) -> tuple[ReaderElement, ...]:
+        self._close_reader_elements(None)
+        offsets = [0]
+        for part in self.parts:
+            offsets.append(offsets[-1] + len(part))
+        result = []
+        for element in self._reader_elements:
+            start, end = offsets[element.start], min(len(text), offsets[element.end])
+            while start < end and text[start].isspace():
+                start += 1
+            while end > start and text[end - 1].isspace():
+                end -= 1
+            if start < end:
+                emitted = self._reader_labels.get(start)
+                if emitted and element.kind == 'page':
+                    start = emitted[1] + 1
+                if element.kind == 'deferred-note':
+                    element = replace(element, kind='note')
+                    if element.label:
+                        if emitted and emitted[0] == element.label:
+                            element = replace(element, label_end=emitted[1])
+                        else:
+                            element = replace(element, matched=False)
+                elif element.kind in {'mark', 'sup'}:
+                    element = replace(element, label=text[start:end].removeprefix('[').removesuffix(']'),
+                                      label_end=end)
+                result.append(replace(element, start=start, end=end))
+        return tuple(sorted(result, key=lambda e: (e.start, -e.end)))
+
     def handle_endtag(self, tag: str) -> None:
+        self._close_reader_elements(tag)
         if tag == "footnotemark":
             self._in_footnotemark = False
         if tag == "footnote":
@@ -408,6 +500,7 @@ class _DisplayTextExtractor(HTMLParser):
             page_markers=self.page_markers,
             style_spans=self.style_spans,
             footnote_spans=tuple(self.footnote_spans),
+            reader_elements=self._reader_ranges(text),
         )
 
     def _finish_note_tags(self, index: int, *, matched: bool) -> None:
@@ -439,6 +532,8 @@ class _DisplayTextExtractor(HTMLParser):
     def _append_text(self, text: str) -> int:
         self._flush_pending(text[:1])
         if self._pending_note_label:
+            start = len(''.join(self.parts))
+            self._reader_labels[start] = (self._pending_note_label, start + len(self._pending_note_label) + 2)
             self.parts.append(f"[{self._pending_note_label}] ")
             self._pending_note_label = ""
         start = len("".join(self.parts))
@@ -653,7 +748,18 @@ def _normalize_raw_star_page_markers(display: DisplayText) -> DisplayText:
             )
             for span in display.style_spans
         ],
-        footnote_spans=_translate_footnote_spans(display, translated_offset),
+        **_translated_metadata(display, translated_offset),
+    )
+
+
+def _translated_metadata(display: DisplayText, translate: Callable[[int], int]) -> dict[str, Any]:
+    return dict(
+        reader_elements=tuple(replace(
+            e, start=translate(e.start), end=translate(e.end),
+            label_end=translate(e.label_end) if e.label_end is not None else None,
+        ) for e in display.reader_elements),
+        reader_provider=display.reader_provider,
+        footnote_spans=_translate_footnote_spans(display, translate),
     )
 
 
@@ -726,7 +832,7 @@ def _replace_display_ranges(
             )
             for span in display.style_spans
         ],
-        footnote_spans=_translate_footnote_spans(display, translated_offset),
+        **_translated_metadata(display, translated_offset),
     )
 
 
@@ -743,13 +849,7 @@ def _normalize_opinion_display(
         if infer_headings
         else list(normalized.style_spans)
     )
-    return DisplayText(
-        text=normalized.text,
-        source_field=normalized.source_field,
-        page_markers=normalized.page_markers,
-        style_spans=style_spans,
-        footnote_spans=normalized.footnote_spans,
-    )
+    return replace(normalized, style_spans=style_spans)
 
 
 def opinion_display_text(opinion: dict[str, Any]) -> DisplayText:
@@ -782,6 +882,9 @@ def opinion_display_text(opinion: dict[str, Any]) -> DisplayText:
                 # all ``[*n]`` markers from the regrouped text.
                 display = DisplayText(
                     text=regroupeed,
+                    reader_elements=((ReaderElement('blocked', 0, len(regroupeed)),)
+                                     if any(e.kind in {'mark', 'note', 'wrapper', 'sup', 'page'}
+                                            for e in display.reader_elements) else ()),
                     source_field=display.source_field,
                     page_markers=[],
                     style_spans=[],
@@ -797,7 +900,10 @@ def opinion_display_text(opinion: dict[str, Any]) -> DisplayText:
         regroupeed = regroup_flat_opinion_text(text)
         if regroupeed is not None:
             text = regroupeed
-        return _normalize_opinion_display(DisplayText(text=text, source_field=field, page_markers=[]))
+        return _normalize_opinion_display(DisplayText(
+            text=text, source_field=field, page_markers=[],
+            reader_provider=str(opinion.get('source_provider') or ''),
+        ))
     return DisplayText(text="", source_field="", page_markers=[])
 
 

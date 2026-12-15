@@ -175,6 +175,7 @@ from .prior_briefs import (
     prior_briefs_dir,
 )
 from .quality import official_pagination_quality
+from .reader_footnotes import FootnoteLink, OpinionIndex, build_opinion_index, selection_pinpoint
 from .reader_highlights import (
     ReaderHighlight,
     resolved_reader_highlights,
@@ -654,7 +655,7 @@ class CaseReaderPayload:
     page_markers: list[PageMarker]
     style_spans: list[DisplayStyleSpan]
     italic_spans: list[CitationStyleSpan]
-    cited_links: list[CitedCaseLink | StatuteLink | RuleLink]
+    cited_links: list[CitedCaseLink | StatuteLink | RuleLink | FootnoteLink]
     quality_eligible: bool
     quality_reason: str
     opinion_source: str
@@ -665,6 +666,7 @@ class CaseReaderPayload:
     slip_case_number: str = ""
     authority: AuthoritySource | None = None
     opinion_ranges: tuple[tuple[int, int], ...] = ()
+    footnotes: tuple[OpinionIndex, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -825,6 +827,7 @@ def build_case_reader_payload(
     text_length = 0
     opinion_ranges: list[tuple[int, int]] = []
     rendered_ids: list[str] = []
+    rendered: list[DisplayText] = []
     for index, display in enumerate(displays):
         display = normalize_display_parenthesis_spacing(normalize_display_quote_stacks(display))
         if not display.text:
@@ -836,6 +839,7 @@ def build_case_reader_payload(
         text_parts.append(display.text)
         text_length += len(display.text)
         opinion_ranges.append((base_offset, text_length))
+        rendered.append(display)
         rendered_ids.append(displayed_opinion_ids[index] if index < len(displayed_opinion_ids) else '')
         page_markers.extend(
             PageMarker(
@@ -861,6 +865,19 @@ def build_case_reader_payload(
         READER_PAGINATION_OFFICIAL if quality.eligible else READER_PAGINATION_NONE
     )
     provider = displayed_case_source_provider(cluster, explicit=source_provider)
+    parts = official_citation_parts_from_cluster(cluster)
+    opening = (int(parts[2]) if parts and parts[2].isdecimal()
+               and resolved_pagination_mode == READER_PAGINATION_OFFICIAL else 0)
+    indexes: list[OpinionIndex] = []
+    links: list[CitedCaseLink | StatuteLink | RuleLink | FootnoteLink] = []
+    for display, (start, end) in zip(rendered, opinion_ranges, strict=True):
+        section = text[start:end]
+        idx = build_opinion_index(replace(display, text=section), start, opening, provider)
+        indexes.append(idx)
+        links.extend(replace(link, start_offset=link.start_offset + start, end_offset=link.end_offset + start)
+                     for link in collect_authority_links(section, context=context, occupied_ranges=idx.occupied(),
+                                                         excluded_case_citations=exclusions))
+        links.extend(idx.links)
     citation = (format_published_slip_opinion_citation(cluster, case_number=slip_case_number)
                 if resolved_pagination_mode == READER_PAGINATION_SLIP
                 else format_official_california_citation(cluster))
@@ -881,12 +898,8 @@ def build_case_reader_payload(
         page_markers=page_markers,
         style_spans=style_spans,
         italic_spans=citation_italic_spans(text),
-        cited_links=[replace(link, start_offset=link.start_offset + start,
-                             end_offset=link.end_offset + start)
-                     for start, end in opinion_ranges
-                     for link in collect_authority_links(
-                         text[start:end], context=context,
-                         excluded_case_citations=exclusions)],
+        cited_links=links,
+        footnotes=tuple(indexes),
         quality_eligible=quality.eligible,
         quality_reason=quality.reason,
         opinion_source=opinion_source,
@@ -2140,6 +2153,7 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
         self._brief_search_warning = ""
         self._case_search_origin: dict[str, Any] | None = None
         self._last_case_payload: CaseReaderPayload | None = None
+        self._rendered_case: CaseReaderPayload | None = None
         self._reader_authority_view: AuthorityReaderPayload | None = None
         self._reader_authority_jump: tuple[int, AuthorityIdentity, AuthorityQuoteAnchor] | None = None
         self._reader_saved_authority_links: dict[Gtk.TextTag, AuthorityQuoteAnchor] = {}
@@ -2184,7 +2198,7 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
         self._reader_brief_subheading_tag: Gtk.TextTag | None = None
         self._reader_citation_italic_tag: Gtk.TextTag | None = None
         self._reader_citation_link_tags: list[Gtk.TextTag] = []
-        self._reader_citation_link_lookup: dict[Gtk.TextTag, CitedCaseLink] = {}
+        self._reader_citation_link_lookup: dict[Gtk.TextTag, CitedCaseLink | FootnoteLink] = {}
         self._reader_statute_link_lookup: dict[Gtk.TextTag, StatuteLink] = {}
         self._reader_rule_link_lookup: dict[Gtk.TextTag, RuleLink] = {}
         self._reader_prior_brief_link_tags: list[Gtk.TextTag] = []
@@ -3627,6 +3641,9 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
         return bar
 
     def _publish_reader_authority(self, view: AuthorityReaderPayload | None) -> None:
+        self._reader_link_press = None
+        # A case can have a reader even without an ID suitable for This Authority.
+        self._rendered_case = view if isinstance(view, CaseReaderPayload) and view.text == self._reader_text else None
         source = view.authority if view is not None else None
         self._reader_authority_view = view if source is not None and source.text == self._reader_text else None
 
@@ -4127,6 +4144,7 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
         if close_settings_before_parent(self.get_application()):
             return True
         self._agent_requests_closed = True
+        OpenLawLensWindow._publish_reader_authority(self, None)
         if outline := getattr(self, '_reader_outline', None):
             outline.clear()
         if getattr(self, '_case_search_origin', None):
@@ -4601,7 +4619,7 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
         return False
 
     def _apply_reader_authority_link(
-        self, index: int, link: CitedCaseLink | StatuteLink | RuleLink,
+        self, index: int, link: CitedCaseLink | StatuteLink | RuleLink | FootnoteLink,
     ) -> None:
         if isinstance(link, StatuteLink):
             self._apply_reader_statute_link(index, link)
@@ -5205,6 +5223,21 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
         formatted = format_official_california_citation(cluster)
         if formatted is None:
             return None
+        view = OpenLawLensWindow._current_case_reader(self)
+        if view is not None and view.footnotes:
+            if cluster_id_from_cluster(cluster) != view.cluster_id:
+                return None
+            pinpoint = selection_pinpoint(view.footnotes, view.text, start_offset, end_offset)
+            if not pinpoint:
+                return None
+            return FormattedCitation(
+                plain_text=f'{formatted.plain_text}, {pinpoint}',
+                html_text=f'{formatted.html_text}, {GLib.markup_escape_text(pinpoint)}',
+            )
+        # Legacy unindexed displays only. A pending or invalidated render must
+        # never fall back to the previous document's page markers.
+        if view is None and hasattr(self, '_rendered_case'):
+            return None
         if not getattr(self, "_reader_page_markers", []):
             return None
         first_page = OpenLawLensWindow._case_first_official_page(cluster)
@@ -5383,6 +5416,8 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
                     self.reader_buffer.apply_tag(tag, start_iter, end_iter)
 
     def _clear_reader_citation_links(self) -> None:
+        self._rendered_case = None
+        self._reader_link_press = None
         table = self.reader_buffer.get_tag_table()
         if table is not None:
             for tag in self._reader_citation_link_tags:
@@ -5470,7 +5505,7 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
             prior_brief_id=brief.brief_id,
         )
 
-    def _apply_reader_citation_link(self, index: int, link: CitedCaseLink) -> None:
+    def _apply_reader_citation_link(self, index: int, link: CitedCaseLink | FootnoteLink) -> None:
         start = max(0, min(link.start_offset, len(self._reader_text)))
         end = max(start, min(link.end_offset, len(self._reader_text)))
         if start == end:
@@ -5575,11 +5610,18 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
             int(y),
         )
 
+    def _current_case_reader(self) -> CaseReaderPayload | None:
+        view = getattr(self, '_rendered_case', None)
+        if (isinstance(view, CaseReaderPayload) and view.generation == self._case_load_generation
+                and view.text == self._reader_text):
+            return view
+        return None
+
     def _reader_citation_link_at_coords(
         self,
         x: float,
         y: float,
-    ) -> CitedCaseLink | StatuteLink | RuleLink | QuoteTarget | AuthorityQuoteAnchor | None:
+    ) -> CitedCaseLink | StatuteLink | RuleLink | QuoteTarget | AuthorityQuoteAnchor | FootnoteLink | None:
         iter_ = text_iter_at_point(self.reader_view, x, y)
         if iter_ is None:
             return None
@@ -5589,6 +5631,8 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
                 return anchor
         for tag in tags:
             link = self._reader_citation_link_lookup.get(tag)
+            if isinstance(link, FootnoteLink) and not self._current_case_reader():
+                continue
             if link is not None:
                 return link
             statute_link = self._reader_statute_link_lookup.get(tag)
@@ -5648,6 +5692,10 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
             return
         link = self._reader_citation_link_at_coords(x, y)
         if not self._link_release_is_click(self.reader_view, press, link, n_press, x, y):
+            return
+        if isinstance(link, FootnoteLink):
+            if self._current_case_reader():
+                self._highlight_linked_reader_range(*link.destination)
             return
         if isinstance(link, StatuteLink):
             self._open_statute_link(link)
@@ -6838,7 +6886,11 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
             self.prior_briefs = PriorBriefLibrary.default()
             self._clear_brief_search_session()
         self._research_cache_generation += 1
+        displayed = OpenLawLensWindow._current_case_reader(self)
         self._case_load_generation += 1
+        if displayed is not None:
+            self._last_case_payload = replace(displayed, generation=self._case_load_generation)
+            OpenLawLensWindow._publish_reader_authority(self, self._last_case_payload)
         if outline := getattr(self, '_reader_outline', None):
             outline.rebind()
         self._install_css()

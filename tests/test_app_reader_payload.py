@@ -4244,7 +4244,13 @@ class AppReaderPayloadTests(unittest.TestCase):
             True,
             "",
         )
-        service = self._service_result("imported", imported=imported, recovery_outcome="copied")
+        # A refresh now requires both the current generation and a verified readback.
+        from dataclasses import replace
+        window._browser_recovery_is_current = MethodType(OpenLawLensWindow._browser_recovery_is_current, window)
+        window._browser_recovery_reader_generation = window._case_load_generation = 2
+        window._browser_recovery_cache_generation = window._research_cache_generation
+        service = replace(self._service_result("imported", imported=imported, recovery_outcome="copied"),
+                          authority=Mock())
 
         OpenLawLensWindow._finish_browser_recovery(  # type: ignore[arg-type]
             window,
@@ -6279,6 +6285,59 @@ Opinion text.
         )
 
         self.assertEqual(citation, "Cal. Rules of Court, rule 8.204(a)(1)(A)-(B)")
+
+    def test_reader_footnotes_copy_and_edition_identity(self) -> None:
+        from dataclasses import replace
+        from open_law_lens.library import opinion_display_text
+
+        cluster = {'id': 42, 'case_name_short': 'In re A.L.', 'date_filed': '2017-01-01',
+                   'citations': [{'volume': 18, 'reporter': 'Cal.App.5th', 'page': 1044}]}
+        source = ('*1045 <a class="page-label" data-label="4">*4</a>'
+                  '<a class="page-label" data-label="1046">*1046</a> Body.'
+                  + ''.join(f'<footnotemark>{n}</footnotemark>' for n in range(1, 8))
+                  + ''.join(f'<footnote label="{n}">Note {n}. See Other v. Case (2020) 2 Cal.5th 10.</footnote>' for n in range(7, 0, -1))
+                  + '<footnote label="9">Orphan.</footnote>')
+        displays = [opinion_display_text({'html': source}), opinion_display_text({
+            'html': '*1047 Dissent.<footnotemark>1</footnotemark><footnote label="1">Different.</footnote>'})]
+        payload = build_case_reader_payload(cluster, displays, generation=3)
+        baseline = build_case_reader_payload(cluster, [replace(d, reader_elements=()) for d in displays])
+        self.assertEqual(payload.authority.identity, baseline.authority.identity)
+        self.assertEqual(payload.page_markers, baseline.page_markers)
+        self.assertEqual([len(i.links) for i in payload.footnotes], [14, 2])
+        text = payload.text
+        for index in payload.footnotes:
+            for link in index.links:
+                self.assertEqual(text[link.start_offset:link.end_offset], text[slice(*link.destination)])
+                self.assertTrue(index.bounds[0] <= link.destination[0] < link.destination[1] <= index.bounds[1])
+        self.assertTrue(any(getattr(link, 'lookup_text', '') == '2 Cal.5th 10' for link in payload.cited_links))
+        window = SimpleNamespace(_case_load_generation=3,
+                                 _selected_cluster=cluster, _reader_text=text, _set_status=Mock(),
+                                 _reader_page_markers=payload.page_markers, _set_formatted_clipboard=Mock())
+        OpenLawLensWindow._publish_reader_authority(window, payload)
+        window._reader_selection_pinpoint_formatted_citation = MethodType(
+            OpenLawLensWindow._reader_selection_pinpoint_formatted_citation, window)
+
+        def copy(start, end):
+            window._reader_selection_bounds = lambda: (start, end, text[start:end])
+            OpenLawLensWindow._on_copy_reader_clipboard_clicked(window, object())
+
+        for phrase, suffix in [('Note 3.', '1046, fn. 3'), ('[3]', '1046, fn. 3'),
+                               ('Body.[1]', '1046'), ('Different.', '1047, fn. 1')]:
+            copy(text.index(phrase), text.index(phrase) + len(phrase))
+            result = window._set_formatted_clipboard.call_args.args[0]
+            self.assertEqual(result.plain_text, f'In re A.L. (2017) 18 Cal.App.5th 1044, {suffix}')
+            self.assertEqual(result.html_text, f'<i>In re A.L.</i> (2017) 18 Cal.App.5th 1044, {suffix}')
+        window._set_formatted_clipboard.reset_mock()
+        copy(text.index('Body'), text.index('Note 7'))
+        copy(text.index('Note 7'), text.index('Note 6'))
+        copy(text.index('Orphan'), text.index('Orphan') + 4)
+        copy(0, len(text))
+        window._case_load_generation += 1
+        copy(text.index('Note 3'), text.index('Note 3') + 4)
+        OpenLawLensWindow._publish_reader_authority(window, None)
+        copy(0, 4)
+        window._set_formatted_clipboard.assert_not_called()
+        window._set_status.assert_called_with('Could not determine a pinpoint citation for the selected text.')
 
     def test_reader_case_selection_pinpoint_uses_current_page(self) -> None:
         class DummyWindow:
