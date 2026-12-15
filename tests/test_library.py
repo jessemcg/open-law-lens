@@ -1542,6 +1542,23 @@ class LibraryTests(unittest.TestCase):
             self.assertEqual(library.read_case_opinion_ids("101"), ["201"])
             self.assertEqual(library.read_case_opinion_ids("102"), ["202"])
 
+    def test_courtlistener_footnote_labels_follow_source_not_position(self) -> None:
+        source = (
+            '<p>Order.<footnotemark>7</footnotemark> Next.</p>'
+            '<footnote label="7">\n<p>First paragraph.</p><p>Continuation.</p></footnote>'
+            '<footnote label="8"></footnote><footnote><p>Unnumbered.</p></footnote>'
+            '<footnote label="10"><p><page-number label="1046">*1046</page-number> Last.</p></footnote>'
+        )
+        for field in ("html_with_citations", "xml_harvard"):
+            with self.subTest(field=field):
+                display = opinion_display_text({field: source})
+                self.assertEqual(display.text, "Order.[7] Next.\n\n[7] First paragraph.\n\n"
+                                 "Continuation.\n\nUnnumbered.\n\n[10] [*1046] Last.")
+                marker, = display.page_markers
+                self.assertEqual(display.text[marker.start_offset:marker.end_offset], "[*1046]")
+                self.assertEqual([display.text[s.start_offset:s.end_offset].strip() for s in display.footnote_spans],
+                                 ["[7] First paragraph.\n\nContinuation.", "Unnumbered.", "[10] [*1046] Last."])
+
     def test_opinion_display_text_preserves_explicit_page_markers(self) -> None:
         opinion = {
             "id": 10,

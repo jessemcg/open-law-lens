@@ -338,6 +338,8 @@ class _DisplayTextExtractor(HTMLParser):
         self._semantic_headings: list[tuple[str, int | None]] = []
         self._note_tags: list[tuple[str, int | None, bool]] = []
         self.footnote_spans: list[FootnoteSpan] = []
+        self._pending_note_label = ""
+        self._in_footnotemark = False
         self._page_label: str | None = None
         self._page_text_parts: list[str] = []
         self._pending_space = False
@@ -345,6 +347,13 @@ class _DisplayTextExtractor(HTMLParser):
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         attr_map = dict(attrs)
+        if tag == "footnotemark":
+            self._in_footnotemark = True
+        if tag == "footnote":
+            self._queue_block_break()
+            # The first paragraph may queue another break. Emit its label only
+            # when we actually write text, so it stays beside that paragraph.
+            self._pending_note_label = (attr_map.get("label") or "").strip()
         if tag in {"div", "footnote"}:
             classes = (attr_map.get("class") or "").split()
             individual = tag == "footnote" or "footnote" in classes
@@ -362,6 +371,11 @@ class _DisplayTextExtractor(HTMLParser):
             self._semantic_headings.append((tag, None))
 
     def handle_endtag(self, tag: str) -> None:
+        if tag == "footnotemark":
+            self._in_footnotemark = False
+        if tag == "footnote":
+            self._pending_note_label = ""
+            self._queue_block_break()
         if tag in {"div", "footnote"}:
             for index in range(len(self._note_tags) - 1, -1, -1):
                 if self._note_tags[index][0] == tag:
@@ -379,6 +393,8 @@ class _DisplayTextExtractor(HTMLParser):
         if self._page_label is not None:
             self._page_text_parts.append(data)
             return
+        if self._in_footnotemark and data.strip():
+            data = f"[{data.strip()}]"
         self._append_data(data)
 
     def display_text(self) -> DisplayText:
@@ -422,6 +438,9 @@ class _DisplayTextExtractor(HTMLParser):
 
     def _append_text(self, text: str) -> int:
         self._flush_pending(text[:1])
+        if self._pending_note_label:
+            self.parts.append(f"[{self._pending_note_label}] ")
+            self._pending_note_label = ""
         start = len("".join(self.parts))
         if self._semantic_headings and self._semantic_headings[-1][1] is None:
             tag, _heading_start = self._semantic_headings[-1]
