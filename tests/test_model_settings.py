@@ -84,6 +84,38 @@ class Contract(unittest.TestCase):
         plan = self.preview(); self.apply(plan)
         self.assertEqual(json.loads(self.config.read_bytes()), {'agent_runtime_profile': NEW, 'unrelated': [1]})
 
+    def test_review_profiles_are_independently_replaceable(self):
+        if self.package != 'open_law_lens':
+            self.skipTest('OpenLawLens review profiles')
+        data = dict(agent_runtime_profile=dict(NEW, thinking='medium'),
+                    quick_review_profile=dict(OLD, thinking='off', extra='keep'),
+                    quick_review_tasks=['research_cache'], deep_review_profile=OLD,
+                    deep_review_tasks=[], agent_runtime_profiles={'law': dict(OLD)})
+        self.put(self.config, data)
+        before = self.config.read_bytes()
+        slots = {s['slot_id']: s for s in self.call('inspect')['slots']}
+        self.assertEqual(slots['quick-review']['reasoning']['requested'], 'off')
+        self.assertEqual(slots['deep-review']['reasoning']['requested'], 'high')
+        for names in (['quick-review'], ['deep-review'], ['quick-review', 'deep-review']):
+            plan = self.call('preview', dict(source=OLD, target=NEW, slot_ids=names))
+            self.apply(plan)
+            expected = copy.deepcopy(data)
+            for name in names:
+                expected[name.replace('-', '_') + '_profile'].update(NEW)
+            self.assertEqual(json.loads(self.config.read_bytes()), expected)
+            self.recovery(plan)
+            self.assertEqual(self.config.read_bytes(), before)
+
+    def test_inheriting_reviews_do_not_get_overrides(self):
+        if self.package != 'open_law_lens':
+            self.skipTest('OpenLawLens review profiles')
+        data = dict(agent_runtime_profile=OLD, quick_review_profile=None,
+                    quick_review_tasks=['research_cache'])
+        self.put(self.config, data)
+        self.assertEqual([s['slot_id'] for s in self.call('inspect')['slots']], ['shared-agent'])
+        self.apply(self.preview())
+        self.assertEqual(json.loads(self.config.read_bytes()), dict(data, agent_runtime_profile=NEW))
+
     def test_empty_named_direct_slots_are_assessed_without_a_guessed_identity(self):
         data=json.loads(self.config.read_bytes());self.clear_named_direct_selections(data);self.put(self.config,data)
         before=self.config.read_bytes();result=self.call('inspect')
