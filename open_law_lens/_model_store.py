@@ -306,21 +306,24 @@ class Endpoint:
     def _execute(self,op,args):
         if op=='capabilities':
             exact(args,())
-            return dict(app_id=self.app,protocol_versions=[1],operations=['capabilities','inspect','preview','apply','operation-status','rollback','reconcile','retain'],target_providers=['fireworks'],storage='application-owned')
+            return dict(app_id=self.app,protocol_versions=[1],operations=['capabilities','inspect','preview','apply','operation-status','rollback','reconcile','retain'],embedded_targets='pi-catalog',direct_targets='fireworks-serverless',slot_selection=True,storage='application-owned')
         if op=='inspect':
             exact(args,()); paths,slots,deps=self.inspect()
             return dict(app_id=self.app,revision=digest(encode(deps)),dependencies=deps,slots=[s['public'] for s in slots if not s.get('inactive')],inactive_slots=[s['public'] for s in slots if s.get('inactive')])
         if op=='preview':
-            exact(args,('source','target')); source=identity(args['source']); target=identity(args['target'])
+            selected_ids=args.get('slot_ids')
+            exact(args,('source','target','slot_ids') if 'slot_ids' in args else ('source','target'))
+            if 'slot_ids' in args and (not isinstance(selected_ids,list) or not 1<=len(selected_ids)<=128 or any(not isinstance(i,str) for i in selected_ids) or len(set(selected_ids))!=len(selected_ids)): fail('invalid_arguments')
+            source=identity(args['source']); target=identity(args['target'])
             if source==target: fail('same_model')
-            if target['provider']!='fireworks' or not re.fullmatch(r'accounts/fireworks/models/[A-Za-z0-9_.-]{1,200}',target['model']): fail('unsupported_target')
             paths,slots,deps=self.inspect(); changes=[]
             for slot in slots:
-                if slot['public'].get('identity')==source:
+                if not slot.get('inactive') and slot['public'].get('identity')==source and (selected_ids is None or slot['public']['slot_id'] in selected_ids):
+                    if slot['public']['workload_kind']=='direct-ai' and (target['provider']!='fireworks' or not re.fullmatch(r'accounts/fireworks/models/[A-Za-z0-9_.-]{1,200}',target['model'])): fail('unsupported_target')
                     if slot.get('blocker'): fail(slot['blocker'])
                     changes.append(dict(slot_id=slot['public']['slot_id'],old=source,new=target,
                                         reasoning=slot['public']['reasoning'],creation=slot.get('creation',False)))
-            if not changes: fail('no_matching_slots')
+            if not changes or (selected_ids is not None and {c['slot_id'] for c in changes}!=set(selected_ids)): fail('no_matching_slots')
             id=uuid.uuid4().hex
             plan=dict(version=1,app_id=self.app,plan_id=id,source=source,target=target,dependencies=deps,changes=changes)
             private_dir(self.state)
@@ -401,7 +404,8 @@ class Endpoint:
                     if old.get('state') not in ('applied','restored','retained'): fail('recovery_required')
         # Resolve again under every participating ordinary-writer lock. The
         # application, never stdin, owns role-to-path and model-only mutation.
-        selected=[s for s in slots if s['public'].get('identity')==plan['source']]
+        selected_ids={c['slot_id'] for c in plan['changes']}
+        selected=[s for s in slots if s['public']['slot_id'] in selected_ids and s['public'].get('identity')==plan['source']]
         roles=sorted({s['role'] for s in selected} if op=='apply' else receipt['files'])
         with contextlib.ExitStack() as stack:
             stores={}
@@ -411,7 +415,8 @@ class Endpoint:
             if op=='apply':
                 _,fresh,newdeps=self.inspect()
                 if newdeps!=plan['dependencies']: fail('stale_settings')
-                selected=[s for s in fresh if s['public'].get('identity')==plan['source']]
+                selected=[s for s in fresh if s['public']['slot_id'] in selected_ids and s['public'].get('identity')==plan['source']]
+                if {s['public']['slot_id'] for s in selected}!=selected_ids: fail('stale_settings')
                 receipt=dict(plan_binding=args['plan_binding'],state='intent',files={})
                 candidates={}
                 for role in roles:
