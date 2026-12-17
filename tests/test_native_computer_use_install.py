@@ -31,7 +31,7 @@ class PiComputerUseInstallTests(InstallerSandbox):
                 with patch.object(m, 'open', return_value=tty, create=True), patch.object(m, 'browser_setup_offer', return_value=accept), patch.object(m, 'discover_pi', return_value=['/fake/pi']), patch.object(m, 'browser_setup_helper', side_effect=results), patch.object(m, 'execute') as run, contextlib.redirect_stdout(io.StringIO()):
                     m.offer_browser_recovery(self.paths, self.data, lambda: None, env)
                 if accept and not present:
-                    run.assert_called_once_with(['/fake/pi', 'install', 'npm:@agent-sh/computer-use-linux'], env=env, cwd=self.paths['state'])
+                    run.assert_called_once_with(['/fake/pi', 'install', 'npm:@avifen/computer-use-linux'], env=env, cwd=self.paths['state'])
                 else:
                     run.assert_not_called()
                 self.assertEqual(self.data['optional_setup']['browser_recovery'], 'ready' if accept else 'skipped')

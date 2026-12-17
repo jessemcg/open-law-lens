@@ -1002,7 +1002,7 @@ def offer_browser_recovery(paths: dict, data: dict, save, env: dict) -> None:
         return
     module = "from open_law_lens.browser_recovery_setup import "
     probe = browser_setup_helper(paths, env, module + "local_gnome_wayland; raise SystemExit(not local_gnome_wayland())")
-    say("INFO", "Enable Google Scholar recovery using the general Pi package @agent-sh/computer-use-linux. "
+    say("INFO", "Enable Google Scholar recovery using the general Pi package @avifen/computer-use-linux. "
                 "If missing, it will be installed globally for your Pi user, not privately for Lens. "
                 "Skipping disables automated recovery. Setup enables desktop accessibility and lets local software target windows. "
                 "GNOME Wayland recovery requires Linux Computer Use Window Control to be active. "
@@ -1018,7 +1018,7 @@ def offer_browser_recovery(paths: dict, data: dict, save, env: dict) -> None:
     present = browser_setup_helper(paths, env, "import os; from open_law_lens.computer_use_mcp import pi_computer_use_path; "
                                    "raise SystemExit(not pi_computer_use_path(os.environ).is_file())")
     if present.returncode:
-        execute([*pi, "install", "npm:@agent-sh/computer-use-linux"], env=env, cwd=paths["state"])
+        execute([*pi, "install", "npm:@avifen/computer-use-linux"], env=env, cwd=paths["state"])
     if probe.returncode:
         say("INFO", f"Pi package selected. Check recovery in your local desktop session: {command} --check")
         return

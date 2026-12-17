@@ -265,7 +265,7 @@ identity gaps are reported, not filled through general web search.
 #### Package ownership and updates
 
 Lens executes the native server in the general Pi installation of
-`npm:@agent-sh/computer-use-linux` directly. Use Pi's package manager to install
+`npm:@avifen/computer-use-linux` directly. Use Pi's package manager to install
 or update it. No private Lens copy, PATH fallback, executable override or
 launch-time download is supported. To change an installer opt-out, run
 `bash ./install.sh --repair` in the receipt-bound checkout and accept recovery.

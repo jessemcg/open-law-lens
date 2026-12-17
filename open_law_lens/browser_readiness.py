@@ -12,7 +12,7 @@ SETUP_COMMAND = "open-law-lens setup-browser-recovery"
 CHECK_COMMAND = SETUP_COMMAND + " --check"
 STEPS = {
     "runtime_disabled": "Automated recovery was declined. Run install.sh --repair from the installer checkout and enable Google Scholar recovery.",
-    "runtime_missing": "Install the general Pi package: pi install npm:@agent-sh/computer-use-linux.",
+    "runtime_missing": "Install the general Pi package: pi install npm:@avifen/computer-use-linux.",
     "runtime_incompatible": "Check or update the general Pi Linux Computer Use package, then run open-law-lens setup-browser-recovery --check.",
     "accessibility_unavailable": (f"Desktop accessibility is unavailable. On GNOME Wayland, run {SETUP_COMMAND} in a terminal. "
                                   "On other desktops, check AT-SPI in your session. Restart an already-open browser if its contents are inaccessible."),

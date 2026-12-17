@@ -186,7 +186,7 @@ def pi_computer_use_path(env: Mapping[str, str]) -> Path:
     arch = {"x86_64": "x64", "aarch64": "arm64"}.get(platform.machine())
     if not agent.is_absolute() or not arch:
         raise ComputerUseMCPError("Unsupported Pi agent directory or Linux architecture.")
-    return agent / "npm/node_modules/@agent-sh/computer-use-linux/npm/bin" / f"computer-use-linux-linux-{arch}"
+    return agent / "npm/node_modules/@avifen/computer-use-linux/npm/bin" / f"computer-use-linux-linux-{arch}"
 
 
 def _recovery_declined(env: Mapping[str, str]) -> bool:

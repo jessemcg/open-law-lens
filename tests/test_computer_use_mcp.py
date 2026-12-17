@@ -365,7 +365,7 @@ class ComputerUseResolutionTests(unittest.TestCase):
                 path.parent.mkdir(exist_ok=True, parents=True); path.touch(mode=0o700)
             with self.assertRaises(ComputerUseMCPError): resolve_computer_use_command(env)
             native = pi_computer_use_path(env)
-            self.assertTrue(native.is_relative_to(root / "custom/npm/node_modules/@agent-sh/computer-use-linux/npm/bin"))
+            self.assertTrue(native.is_relative_to(root / "custom/npm/node_modules/@avifen/computer-use-linux/npm/bin"))
             native.parent.mkdir(parents=True); native.write_bytes(b"#!/bin/sh"); native.chmod(0o700)
             with self.assertRaises(ComputerUseMCPError): resolve_computer_use_command(env)
             native.write_bytes(b"\x7fELF fixture")
