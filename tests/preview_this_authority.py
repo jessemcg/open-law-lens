@@ -186,7 +186,7 @@ def run(root):
 
     with (patch.object(ui.OpenLawLensWindow, '_refresh_case_suggestion_index_async'),
           patch.object(ui.OpenLawLensWindow, '_refresh_current_case_context'),
-          patch.object(ui.OpenLawLensWindow, '_current_case_context_for_launch', side_effect=forbid) as current_case,
+          patch.object(ui, 'export_fact_pattern', side_effect=forbid),
           patch.object(ui.CourtListenerClient, 'fetch_url', side_effect=forbid),
           patch.object(ui, 'load_config', side_effect=lambda: load_config(config_path)),
           patch.object(ui, 'courtlistener_token', side_effect=lambda: load_config(config_path).courtlistener_token),
@@ -212,10 +212,8 @@ def run(root):
             window.client.cache.set_agent_selected('42', True)
             window.client.cache.set_rule_agent_selected('CRC:8.11', True)
             window._load_cached_cases()
-            window._current_case_context_check.set_visible(True)
-            window._current_case_context_check.set_active(True)
-            assert window._current_case_context_check.get_active()
-            assert 'Prior Briefs' in window._current_case_context_check.get_tooltip_text()
+            assert not any(isinstance(child, ui.Gtk.CheckButton)
+                           for child in window._current_case_context_row.get_child())
             assert all(isinstance(row.get_child().get_last_child(), ui.Gtk.Button)
                        for row in rows(window) if row.get_selectable())
             assert app.get_accels_for_action('win.focus_cache_question')
@@ -349,8 +347,6 @@ def run(root):
                  and not window._agent_answer_finishing)
             assert requested[-1] == deep
             treatment_workspace = window._agent_workspace_path
-            current_case.side_effect = None
-            current_case.return_value = (None, False, '')
             window._set_agent_mode('general')
             window.agent_question_entry.set_text('Synthetic Law question')
             window.agent_question_entry.emit('activate')

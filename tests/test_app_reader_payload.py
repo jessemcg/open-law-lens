@@ -195,7 +195,7 @@ class AppReaderPayloadTests(unittest.TestCase):
             setattr(window, 'prior_briefs', new), SimpleNamespace(errors=()))[1]
         with patch('open_law_lens.app.GLib.idle_add') as publish:
             window._agent_prepare_idle = ui.GLib.idle_add
-            OpenLawLensWindow._prepare_brief_agent_worker(window, 'Question?', None, False, '')
+            OpenLawLensWindow._prepare_brief_agent_worker(window, 'Question?')
         old.backup.assert_called_once()
         old.list_briefs.assert_called_once()
         new.backup.assert_not_called()
@@ -729,7 +729,7 @@ class AppReaderPayloadTests(unittest.TestCase):
             QUERY_MODE_PRESENTATION[AGENT_MODE_GENERAL],
             {
                 "placeholder": "Ask a California law question",
-                "description": "Research California law; includes the checked Current Case.",
+                "description": "Research California law.",
                 "submit": "Ask",
             },
         )
@@ -739,7 +739,7 @@ class AppReaderPayloadTests(unittest.TestCase):
         )
         self.assertEqual(
             QUERY_MODE_PRESENTATION[AGENT_MODE_BRIEF]["description"],
-            "Uses indexed prior briefs and the checked Current Case.",
+            "Search indexed prior briefs.",
         )
         self.assertEqual(
             QUERY_MODE_PRESENTATION[QUERY_MODE_BRIEF_SEARCH],
@@ -1332,22 +1332,16 @@ class AppReaderPayloadTests(unittest.TestCase):
             MagicMock(),
         )
 
-    def test_current_case_context_hides_check_when_socf_is_unavailable(self) -> None:
-        check = Gtk.CheckButton()
+    def test_current_case_context_when_socf_is_unavailable(self) -> None:
         title = Gtk.Label()
         subtitle = Gtk.Label()
-        cache = MagicMock()
         sync_documents = MagicMock()
-        cache.is_current_case_context_selected.return_value = True
         window = SimpleNamespace(
-            client=SimpleNamespace(cache=cache),
             _current_case_name="",
             _current_case_socf_path=None,
             _current_case_error="",
             _current_case_context_title=title,
             _current_case_context_subtitle=subtitle,
-            _current_case_context_check=check,
-            _current_case_context_toggle_guard=False,
             _sync_current_case_document_rows=sync_documents,
         )
 
@@ -1365,29 +1359,18 @@ class AppReaderPayloadTests(unittest.TestCase):
         self.assertIsNone(resolved)
         self.assertEqual(title.get_text(), "B123456_Test")
         self.assertEqual(subtitle.get_text(), "SOCF unavailable")
-        self.assertTrue(check.get_active())
-        self.assertFalse(check.get_sensitive())
-        self.assertFalse(check.get_visible())
         sync_documents.assert_called_once_with("B123456_Test")
 
-    def test_current_case_context_restores_check_when_socf_becomes_available(self) -> None:
-        check = Gtk.CheckButton()
-        check.set_visible(False)
-        check.set_sensitive(False)
+    def test_current_case_context_when_socf_becomes_available(self) -> None:
         title = Gtk.Label()
         subtitle = Gtk.Label()
-        cache = MagicMock()
         sync_documents = MagicMock()
-        cache.is_current_case_context_selected.return_value = False
         window = SimpleNamespace(
-            client=SimpleNamespace(cache=cache),
             _current_case_name="B123456_Test",
             _current_case_socf_path=None,
             _current_case_error="SOCF ODT not found",
             _current_case_context_title=title,
             _current_case_context_subtitle=subtitle,
-            _current_case_context_check=check,
-            _current_case_context_toggle_guard=False,
             _sync_current_case_document_rows=sync_documents,
         )
         current_case = CurrentCaseSocf(
@@ -1404,9 +1387,6 @@ class AppReaderPayloadTests(unittest.TestCase):
         self.assertEqual(resolved, current_case)
         self.assertEqual(title.get_text(), "B123456_Test")
         self.assertEqual(subtitle.get_text(), "Statement of Case and Facts")
-        self.assertTrue(check.get_visible())
-        self.assertTrue(check.get_sensitive())
-        self.assertFalse(check.get_active())
         sync_documents.assert_called_once_with(current_case.case_name, current_case.case_dir)
 
     def test_current_case_row_activation_explicitly_reloads_reader(self) -> None:
@@ -2460,19 +2440,7 @@ class AppReaderPayloadTests(unittest.TestCase):
         self.assertIn(str(fact_export.text_path), with_context)
         self.assertIn("Selected; available.", with_context)
 
-    def test_general_agent_worker_exports_checked_socf(self) -> None:
-        fact_export = FactPatternExport(
-            source_path=Path("/case/SOCF/B123456_SOCF_JM.odt"),
-            source_copy_path=Path("/tmp/workspace/current_case/B123456_SOCF_JM.odt"),
-            text_path=Path("/tmp/workspace/current_case/B123456_SOCF_JM_extracted.txt"),
-            text="Current-case facts.",
-        )
-        resolved = CurrentCaseSocf(
-            case_name="B123456_Test",
-            case_dir=Path("/case"),
-            path=fact_export.source_path,
-        )
-
+    def test_general_agent_worker_does_not_export_socf(self) -> None:
         class DummyWindow:
             def _create_agent_workspace(self) -> Path:
                 return Path("/tmp/workspace")
@@ -2492,30 +2460,20 @@ class AppReaderPayloadTests(unittest.TestCase):
 
         window = DummyWindow()
         with (
-            patch("open_law_lens.app.export_fact_pattern", return_value=fact_export) as export,
+            patch("open_law_lens.app.export_fact_pattern") as export,
             patch("open_law_lens.app.GLib.idle_add") as idle_add,
         ):
             window._agent_prepare_idle = ui.GLib.idle_add
             OpenLawLensWindow._prepare_general_agent_worker(  # type: ignore[arg-type]
-                window,
-                "What law applies?",
-                resolved,
-                True,
-                "",
+                window, "What law applies?"
             )
 
-        export.assert_called_once_with(
-            fact_export.source_path,
-            Path("/tmp/workspace/current_case_fact_pattern"),
-        )
-        self.assertEqual(window.compose_args[1], fact_export)
-        self.assertTrue(window.compose_args[2])
+        export.assert_not_called()
+        self.assertEqual(window.compose_args, ("What law applies?",))
         idle_add.assert_called_once_with(
             window._finish_general_agent_prepare,
             Path("/tmp/prompt.txt"),
             Path("/tmp/workspace"),
-            True,
-            "",
         )
 
     def test_current_case_socf_load_ignores_stale_results(self) -> None:
@@ -2841,13 +2799,13 @@ class AppReaderPayloadTests(unittest.TestCase):
         window = DummyWindow()
 
         window._agent_worker = lambda worker: worker
+        window._update_thread = DummyThread
         with patch("open_law_lens.app.Vte", object()):
-            with patch("open_law_lens.app.threading.Thread", DummyThread):
-                result = OpenLawLensWindow.start_appeal_issue_assessment(  # type: ignore[arg-type]
-                    window,
-                    "Issue",
-                    Path("/tmp/facts.odt"),
-                )
+            result = OpenLawLensWindow.start_appeal_issue_assessment(  # type: ignore[arg-type]
+                window,
+                "Issue",
+                Path("/tmp/facts.odt"),
+            )
 
         self.assertTrue(result)
         self.assertEqual(window.statuses, ["Preparing legal question assessment..."])

@@ -44,7 +44,7 @@ means `~/.config/open-law-lens/config.json`.
   autocomplete appears before the slower saved-case index finishes loading;
   submitting a statute never synchronously scans the case library on GTK.
 - California statute and California Rules of Court lookup.
-- Pinned Current Case SOCF and historical suggested-argument Markdown reports above the Research Cache, with per-case SOCF agent-context selection.
+- Pinned Current Case SOCF and historical suggested-argument Markdown reports above the Research Cache.
 - Research Cache sidebar grouped as **Statutes**, **Case Law**, **Prior Briefing**,
   **Saved Answers**, and **Scrutinize Arguments**, in that order. Statutes includes all supported court
   rules; saved answers from every workflow remain answers, not legal authority.
@@ -280,9 +280,7 @@ authority lookup to CourtListener APIs and the app's local cache/library model.
 There are five Pi-backed workflows (plus local Search Briefs):
 
 - Law: ask a California legal research question. The app-owned instructions direct
-  Pi to search and extract authority through Open Law Lens CLI commands. If
-  the pinned current-case SOCF is checked, the app also exports it as factual
-  context for that question.
+  Pi to search and extract authority through Open Law Lens CLI commands.
 - **This Authority**: open a case, statute, or court rule, then select **This Authority**
   just after **Law**, or press `Ctrl+Shift+Q`. Press Enter to ask about the entire
   displayed edition, not just the visible page or selected text. It works without
@@ -290,7 +288,7 @@ There are five Pi-backed workflows (plus local Search Briefs):
   eligible source. No other authority, brief, answer, or SOCF is included; Pi
   does not research outside law.
 - **Prior Briefs**: ask a closed-corpus question across the indexed ODT prior-brief
-  archive. The checked Current Case may supply factual context, as in Law.
+  archive.
 - Case Question: type the precise neutral legal question against an ODT or PDF
   fact pattern. The app extracts the fact pattern into a temporary workspace,
   launches Pi in Appeal mode, and directs it to research California law through
@@ -402,8 +400,7 @@ and a flat **Save** button in the header with visible save/error feedback.
 Persistent preferences are saved only explicitly; closing discards unsaved edits.
 Expansion state is transient. Choosing/resetting a fact pattern still immediately
 changes only the running window's session-local override, not `config.json`.
-Assessment always includes that selected fact pattern irrespective of the
-ordinary current-case SOCF checkmark. The General control explicitly identifies
+Case Question always includes the selected fact pattern. The General control explicitly identifies
 this immediate, window-only behavior; moving it does not make it persistent.
 
 **General → Prior Briefs Folder** is persistent: choose or type an existing,
@@ -618,11 +615,10 @@ its title when available rather than treating prefatory model language as the
 title.
 
 The pinned Current Case section is separate from Research Set contents and
-cannot be removed by clearing the Research Cache. Its first row displays the
-same normalized SOCF text supplied to the agent in the main reader. The SOCF
-context checkmark starts off for each case and remembers that case's choice
-across app launches. Assess Legal Question always includes its selected fact
-pattern, regardless of this ordinary-question checkmark.
+cannot be removed by clearing the Research Cache. Click its first row to open the
+Statement of Case and Facts in the reader. **Case Question** uses these facts
+unless you choose another fact pattern. **Law** and **Prior Briefs** do not
+attach the current case.
 
 Click **Scrutinize Arguments** next to **Case Question** in the Lens AI panel.
 Lens lists verified appellate briefs and motions for the current case. Select

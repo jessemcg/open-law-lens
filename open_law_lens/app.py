@@ -285,7 +285,7 @@ QUERY_MODE_LABELS = {
 QUERY_MODE_PRESENTATION = {
     AGENT_MODE_GENERAL: {
         "placeholder": "Ask a California law question",
-        "description": "Research California law; includes the checked Current Case.",
+        "description": "Research California law.",
         "submit": "Ask",
     },
     AGENT_MODE_AUTHORITY: {
@@ -295,7 +295,7 @@ QUERY_MODE_PRESENTATION = {
     },
     AGENT_MODE_BRIEF: {
         "placeholder": "Ask about prior briefing",
-        "description": "Uses indexed prior briefs and the checked Current Case.",
+        "description": "Search indexed prior briefs.",
         "submit": "Ask",
     },
     QUERY_MODE_BRIEF_SEARCH: {
@@ -2073,8 +2073,6 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
         self._current_case_context_row: Gtk.ListBoxRow | None = None
         self._current_case_context_title: Gtk.Label | None = None
         self._current_case_context_subtitle: Gtk.Label | None = None
-        self._current_case_context_check: Gtk.CheckButton | None = None
-        self._current_case_context_toggle_guard = False
         self._current_case_documents: tuple[CurrentCaseDocument, ...] = ()
         self._current_case_document_list: Gtk.ListBox | None = None
         self._agent_terminal: Any | None = None
@@ -2585,11 +2583,6 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
               background-color: alpha(@window_fg_color, 0.08);
               color: alpha(@window_fg_color, 0.78);
             }}
-            checkbutton.neutral-agent-check check:checked {{
-              background-color: alpha(@window_fg_color, 0.18);
-              color: @window_fg_color;
-              border-color: alpha(@window_fg_color, 0.38);
-            }}
             label.cache-section-label {{
               font-weight: 600;
             }}
@@ -2812,15 +2805,6 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
         text_box.append(subtitle)
         row_box.append(text_box)
 
-        check = Gtk.CheckButton()
-        check.add_css_class("neutral-agent-check")
-        check.set_valign(Gtk.Align.START)
-        check.set_tooltip_text(
-            "Include this Statement of Case and Facts in Law and Prior Briefs questions. Case Question uses its own fact pattern."
-        )
-        check.connect("toggled", self._on_current_case_context_toggled)
-        row_box.append(check)
-
         row.set_child(row_box)
         list_box.append(row)
         box.append(list_box)
@@ -2839,7 +2823,6 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
         self._current_case_context_row = row
         self._current_case_context_title = title
         self._current_case_context_subtitle = subtitle
-        self._current_case_context_check = check
         self._current_case_document_list = document_list
         self._refresh_current_case_context()
         return box
@@ -4183,19 +4166,6 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
                     "Optional integration not configured" if standalone() and not case_name else "SOCF unavailable"
                 )
                 self._current_case_context_subtitle.set_tooltip_text(str(exc))
-            self._current_case_context_toggle_guard = True
-            try:
-                if self._current_case_context_check is not None:
-                    self._current_case_context_check.set_active(
-                        bool(
-                            case_name
-                            and self.client.cache.is_current_case_context_selected(case_name)
-                        )
-                    )
-                    self._current_case_context_check.set_sensitive(False)
-                    self._current_case_context_check.set_visible(False)
-            finally:
-                self._current_case_context_toggle_guard = False
             return None
 
         self._current_case_name = resolved.case_name
@@ -4209,36 +4179,7 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
         if self._current_case_context_subtitle is not None:
             self._current_case_context_subtitle.set_text("Statement of Case and Facts")
             self._current_case_context_subtitle.set_tooltip_text(str(resolved.path))
-        self._current_case_context_toggle_guard = True
-        try:
-            if self._current_case_context_check is not None:
-                self._current_case_context_check.set_visible(True)
-                self._current_case_context_check.set_sensitive(True)
-                self._current_case_context_check.set_active(
-                    self.client.cache.is_current_case_context_selected(resolved.case_name)
-                )
-        finally:
-            self._current_case_context_toggle_guard = False
         return resolved
-
-    def _on_current_case_context_toggled(self, button: Gtk.CheckButton) -> None:
-        if self._current_case_context_toggle_guard:
-            return
-        selected = button.get_active()
-        resolved = self._refresh_current_case_context()
-        if resolved is None:
-            return
-        self.client.cache.set_current_case_context_selected(
-            resolved.case_name,
-            selected,
-        )
-        self._current_case_context_toggle_guard = True
-        try:
-            button.set_active(selected)
-        finally:
-            self._current_case_context_toggle_guard = False
-        state = "included in" if selected else "excluded from"
-        self._set_status(f"Current-case SOCF will be {state} Law and Prior Briefs questions.")
 
     def _on_current_case_context_activated(
         self,
@@ -10725,18 +10666,6 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
 
         self._update_thread(target=work, daemon=True).start()
 
-    def _current_case_context_for_launch(
-        self,
-    ) -> tuple[CurrentCaseSocf | None, bool, str]:
-        resolved = self._refresh_current_case_context()
-        case_name = resolved.case_name if resolved is not None else self._current_case_name
-        selected = bool(
-            case_name
-            and self.client.cache.is_current_case_context_selected(case_name)
-        )
-        warning = self._current_case_error if selected and resolved is None else ""
-        return resolved, selected, warning
-
     def _on_agent_launch(self, _widget: Gtk.Widget) -> None:
         self._agent_request_generation = getattr(self, "_agent_request_generation", 0) + 1
         self._agent_request_pending = False
@@ -10813,41 +10742,22 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
 
     def _prepare_agent_question(self, mode: str, question: str) -> None:
         self._agent_last_question = question
-        current_case, current_case_selected, current_case_warning = (
-            self._current_case_context_for_launch()
-        )
         if mode == AGENT_MODE_BRIEF:
             self._set_status("Updating Prior Brief Library...")
             self._update_thread(
                 target=self._agent_worker(self._prepare_brief_agent_worker),
-                args=(
-                    question,
-                    current_case,
-                    current_case_selected,
-                    current_case_warning,
-                ),
+                args=(question,),
                 daemon=True,
             ).start()
             return
         self._set_status("Preparing Law Agent...")
         self._update_thread(
             target=self._agent_worker(self._prepare_general_agent_worker),
-            args=(
-                question,
-                current_case,
-                current_case_selected,
-                current_case_warning,
-            ),
+            args=(question,),
             daemon=True,
         ).start()
 
-    def _prepare_brief_agent_worker(
-        self,
-        question: str,
-        current_case: CurrentCaseSocf | None,
-        current_case_selected: bool,
-        current_case_warning: str,
-    ) -> None:
+    def _prepare_brief_agent_worker(self, question: str) -> None:
         library = self.prior_briefs
         try:
             sync_result = library.sync()
@@ -10857,16 +10767,6 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
                 raise PriorBriefError("The Prior Brief Library is empty.")
             workspace = self._create_agent_workspace()
             snapshot_path = library.backup(workspace / "prior_briefs.sqlite3")
-            current_case_export: FactPatternExport | None = None
-            warning = current_case_warning
-            if current_case_selected and current_case is not None:
-                try:
-                    current_case_export = export_fact_pattern(
-                        current_case.path,
-                        workspace / "current_case_fact_pattern",
-                    )
-                except (FactPatternError, OSError) as exc:
-                    warning = str(exc)
             briefs = library.list_briefs()
             text_sources = [
                 CaseTextSource(
@@ -10886,9 +10786,6 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
                     question,
                     snapshot_path,
                     len(briefs),
-                    current_case_export,
-                    current_case_selected,
-                    warning,
                 )
             )
             self._agent_prepare_idle(
@@ -10896,8 +10793,6 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
                 prompt_path,
                 workspace,
                 text_sources,
-                current_case_export is not None,
-                warning if current_case_selected and current_case_export is None else "",
             )
         except (PriorBriefError, OSError, ValueError) as exc:
             self._agent_prepare_idle(self._set_status, f"Unable to prepare Brief Agent: {exc}")
@@ -10907,58 +10802,25 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
         prompt_path: Path,
         workspace: Path,
         text_sources: list[CaseTextSource],
-        current_case_included: bool,
-        current_case_warning: str = "",
     ) -> bool:
         self._case_agent_text_sources = text_sources
         self._agent_mode = AGENT_MODE_BRIEF
-        if current_case_included:
-            status = "Started Brief Agent with current-case SOCF."
-        elif current_case_warning:
-            status = "Started Brief Agent without selected current-case SOCF; see the session."
-        else:
-            status = "Started Brief Agent."
         self._launch_agent_with_prompt(
             prompt_path,
             workspace,
             AGENT_MODE_BRIEF,
-            success_status=status,
+            success_status="Started Brief Agent.",
         )
         return False
 
-    def _prepare_general_agent_worker(
-        self,
-        question: str,
-        current_case: CurrentCaseSocf | None,
-        current_case_selected: bool,
-        current_case_warning: str,
-    ) -> None:
+    def _prepare_general_agent_worker(self, question: str) -> None:
         try:
             workspace = self._create_agent_workspace()
-            current_case_export: FactPatternExport | None = None
-            warning = current_case_warning
-            if current_case_selected and current_case is not None:
-                try:
-                    current_case_export = export_fact_pattern(
-                        current_case.path,
-                        workspace / "current_case_fact_pattern",
-                    )
-                except (FactPatternError, OSError) as exc:
-                    warning = str(exc)
-            prompt_path = self._write_prompt_file(
-                self._compose_general_agent_prompt(
-                    question,
-                    current_case_export,
-                    current_case_selected,
-                    warning,
-                )
-            )
+            prompt_path = self._write_prompt_file(self._compose_general_agent_prompt(question))
             self._agent_prepare_idle(
                 self._finish_general_agent_prepare,
                 prompt_path,
                 workspace,
-                current_case_export is not None,
-                warning if current_case_selected and current_case_export is None else "",
             )
         except OSError as exc:
             self._agent_prepare_idle(self._set_status, f"Unable to prepare Law Agent: {exc}")
@@ -10967,24 +10829,14 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
         self,
         prompt_path: Path,
         workspace: Path,
-        current_case_included: bool,
-        current_case_warning: str = "",
     ) -> bool:
         self._case_agent_text_sources = []
         self._agent_mode = AGENT_MODE_GENERAL
-        if current_case_included:
-            success_status = "Started Law Agent with current-case SOCF."
-        elif current_case_warning:
-            success_status = (
-                "Started Law Agent without selected current-case SOCF; see the session for details."
-            )
-        else:
-            success_status = "Started Law Agent."
         self._launch_agent_with_prompt(
             prompt_path,
             workspace,
             AGENT_MODE_GENERAL,
-            success_status=success_status,
+            success_status="Started Law Agent.",
         )
         return False
 
