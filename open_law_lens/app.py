@@ -269,6 +269,7 @@ AGENT_MODE_LAW_SESSION = 'law_session'
 AGENT_MODE_BRIEF = "brief"
 AGENT_MODE_APPEAL = "appeal"
 QUERY_MODE_BRIEF_SEARCH = "brief_search"
+FILING_TASK_DESCRIPTION = 'Check a filing’s arguments against the law and record.'
 QUERY_MODE_LABELS = {
     AGENT_MODE_GENERAL: "Law",
     AGENT_MODE_AUTHORITY: "This Authority",
@@ -2087,6 +2088,7 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
         self._routing_generation: int | None = None
         self._law_session: law_session.LawSession | None = None
         self._agent_brief_snapshot: PriorBriefLibrary | None = None
+        self._filing_browser_open = False
         self._argument_analysis_filing_choice: tuple[Gtk.Box, Path] | None = None
         self._argument_analysis_dialog: Gtk.FileChooserNative | Adw.MessageDialog | None = None
         self._composer_message_is_error = False
@@ -3702,7 +3704,6 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
         message_row.append(search_summary)
         composer.append(message_row)
         self._argument_analysis_choice_slot = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, visible=False)
-        composer.append(self._argument_analysis_choice_slot)
         self._composer_spinner = spinner
         self._composer_message_label = message
         self._brief_search_summary_box = search_summary
@@ -3711,6 +3712,12 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
 
         row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
         bar = Gtk.Box(spacing=6)
+        home = self._composer_home = Gtk.Button(icon_name='go-home-symbolic', visible=False)
+        home.add_css_class('flat')
+        home.set_tooltip_text('Home — return to Law')
+        home.update_property([Gtk.AccessibleProperty.LABEL], ['Home'])
+        home.connect('clicked', self._on_composer_choice, AGENT_MODE_GENERAL)
+        bar.append(home)
         menu = self._agent_mode_menu = Gtk.MenuButton(always_show_arrow=True)
         menu.add_css_class('flat')
         popover = Gtk.Popover()
@@ -3720,7 +3727,7 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
         for mode in (*QUERY_MODE_PRESENTATION, None):
             label = QUERY_MODE_LABELS[mode] if mode else argument_analysis.FEATURE_LABEL
             description = (QUERY_MODE_PRESENTATION[mode]['description'] if mode else
-                           'Check a filing’s arguments against the law and record.')
+                           FILING_TASK_DESCRIPTION)
             item = Gtk.Button(label=label)
             item.add_css_class('flat')
             item.get_child().set_xalign(0)
@@ -3756,6 +3763,7 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
         self._agent_followup_entry.connect("changed", self._on_agent_followup_changed)
         row.append(self._agent_followup_entry)
         composer.append(bar)
+        composer.append(self._argument_analysis_choice_slot)
 
         self._set_agent_mode(AGENT_MODE_GENERAL)
         return composer
@@ -6280,7 +6288,24 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
         )
         self._set_status("Saved agent answer to Research Cache. Library preserved.")
 
+    def _show_filing_browser(self, browsing: bool) -> None:
+        self._filing_browser_open = browsing
+        mode = self._selected_agent_mode
+        self._composer_home.set_visible(browsing or mode != AGENT_MODE_GENERAL)
+        self._agent_ask_row.set_visible(not browsing)
+        label = argument_analysis.FEATURE_LABEL if browsing else QUERY_MODE_LABELS[mode]
+        description = (FILING_TASK_DESCRIPTION if browsing
+                       else self._scope_presentation()['description'])
+        self._agent_mode_menu.set_label(label)
+        self._agent_mode_menu.set_tooltip_text(description)
+        self._agent_mode_menu.update_property([Gtk.AccessibleProperty.DESCRIPTION], [description])
+
     def _set_agent_mode(self, mode: str) -> None:
+        if getattr(self, '_filing_browser_open', False):
+            # Invalidate only local discovery, never a running analysis or live session.
+            self._agent_request_generation += 1
+            self._agent_request_pending = False
+            self._discard_argument_analysis_filing_choice()
         previous_mode = self._selected_agent_mode
         self._selected_agent_mode = (
             mode if mode in QUERY_MODE_PRESENTATION else AGENT_MODE_GENERAL
@@ -6291,9 +6316,7 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
         ):
             self._clear_brief_search_session()
         presentation = self._scope_presentation()
-        self._agent_mode_menu.set_label(QUERY_MODE_LABELS[self._selected_agent_mode])
-        self._agent_mode_menu.set_tooltip_text(presentation['description'])
-        self._agent_mode_menu.update_property([Gtk.AccessibleProperty.DESCRIPTION], [presentation['description']])
+        self._show_filing_browser(False)
         if hasattr(self, "agent_question_entry"):
             self.agent_question_entry.set_placeholder_text(presentation["placeholder"])
             self.agent_question_entry.set_tooltip_text(presentation["description"])
@@ -6694,7 +6717,7 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
             self._fail_law(self._law_session, 'Settings changed. Submit the question again.')
         self._agent_request_generation = getattr(self, "_agent_request_generation", 0) + 1
         self._agent_request_pending = False
-        if getattr(self, "_argument_analysis_filing_choice", None) is not None:
+        if getattr(self, '_filing_browser_open', False):
             self._discard_argument_analysis_filing_choice()
         self.client = CourtListenerClient.default()
         previous_briefs = getattr(self, "prior_briefs", None)
@@ -10063,6 +10086,7 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
     def _scan_argument_analysis_catalog(self, request: AgentRequest, case: argument_analysis.CaseRoot,
                                         *, allow_ocr: bool = False) -> None:
         self._agent_request_pending = True
+        self._show_filing_browser(True)
         self._set_composer_busy(f"Searching for appellate filings in {case.path.name}…")
 
         def work() -> None:
@@ -10084,6 +10108,7 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
                         shutil.rmtree(workspace, ignore_errors=True)
                     return False
                 if catalog is None:
+                    self._show_filing_browser(False)
                     self._agent_request_pending = False
                     self._set_composer_error(message)
                 else:
@@ -10225,6 +10250,7 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
         self._argument_analysis_filing_choice = (panel, workspace)
         self._argument_analysis_choice_slot.append(panel)
         self._argument_analysis_choice_slot.set_visible(True)
+        self._show_filing_browser(True)
         return False
 
     def _choose_argument_analysis_target(self, request: AgentRequest, case: argument_analysis.CaseRoot,
@@ -10482,9 +10508,11 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
         self._argument_analysis_filing_choice = (panel, workspace)
         self._argument_analysis_choice_slot.append(panel)
         self._argument_analysis_choice_slot.set_visible(True)
+        self._show_filing_browser(True)
         (group or another).grab_focus()
 
     def _discard_argument_analysis_filing_choice(self, *, keep_workspace: bool = False) -> None:
+        self._show_filing_browser(False)
         choice = getattr(self, "_argument_analysis_filing_choice", None)
         if choice is None:
             return
@@ -10548,7 +10576,7 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
     def _on_agent_launch(self, _widget: Gtk.Widget) -> None:
         self._agent_request_generation = getattr(self, "_agent_request_generation", 0) + 1
         self._agent_request_pending = False
-        if getattr(self, "_argument_analysis_filing_choice", None) is not None:
+        if getattr(self, '_filing_browser_open', False):
             self._discard_argument_analysis_filing_choice()
         mode = self._selected_agent_mode
         question = self.agent_question_entry.get_text()
@@ -10718,6 +10746,8 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
                 or getattr(self, "_appeal_fact_pattern_path_override", None) != request.fact_pattern):
             self._agent_request_generation += 1
             self._agent_request_pending = False
+            if getattr(self, '_filing_browser_open', False):
+                self._discard_argument_analysis_filing_choice()
             self._set_status("Settings changed. Submit the question again.")
             return False
         return True
@@ -10732,7 +10762,7 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
     def _begin_agent_request(self, research: bool, continuation: Callable, task: str = AGENT_PROFILE_LAW) -> bool:
         self._agent_request_generation = getattr(self, "_agent_request_generation", 0) + 1
         self._agent_request_pending = False
-        if getattr(self, "_argument_analysis_filing_choice", None) is not None:
+        if getattr(self, '_filing_browser_open', False):
             self._discard_argument_analysis_filing_choice()
         config = load_config()
         token = courtlistener_token()

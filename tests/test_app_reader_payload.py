@@ -695,12 +695,14 @@ class AppReaderPayloadTests(unittest.TestCase):
     def test_menu_scopes_and_inline_filing_action(self):
         window = SimpleNamespace(_selected_agent_mode=AGENT_MODE_GENERAL, _agent_active=False,
                                  _on_argument_analysis_clicked=Mock(), _clear_brief_search_session=Mock())
-        for name in ('_on_composer_choice', '_scope_presentation', '_set_agent_mode', '_agent_followup_session_active',
+        for name in ('_on_composer_choice', '_show_filing_browser', '_discard_argument_analysis_filing_choice',
+                     '_scope_presentation', '_set_agent_mode', '_agent_followup_session_active',
                      '_refresh_agent_followup_state', '_set_composer_idle', '_set_composer_message',
                      '_focus_entry_and_select_text', '_on_agent_followup_changed', '_on_agent_followup_activate',
                      '_on_agent_launch', '_on_agent_question_changed'):
             setattr(window, name, MethodType(getattr(OpenLawLensWindow, name), window))
         composer = OpenLawLensWindow._build_agent_ask_bar(window)
+        self.assertFalse(window._composer_home.get_visible())
         self.assertFalse(window._composer_message_row.get_visible())
         self.assertFalse(window._agent_followup_entry.get_visible())
         self.assertEqual(window.agent_question_entry.get_placeholder_text(), 'Ask a question…')
@@ -713,6 +715,20 @@ class AppReaderPayloadTests(unittest.TestCase):
         self.assertEqual(window._agent_mode_menu.get_label(), 'Case Question')
         window._on_argument_analysis_clicked.assert_called_once()
         self.assertTrue(composer.get_hexpand())
+        self.assertTrue(window._composer_home.get_visible())
+        window.agent_question_entry.set_text('Draft')
+        window._agent_request_generation = 7
+        window._agent_request_pending = True
+        window._show_filing_browser(True)  # Scan has started; no picker yet.
+        self.assertEqual(window._agent_mode_menu.get_label(), 'Scrutinize Arguments')
+        self.assertFalse(window._agent_ask_row.get_visible())
+        window._composer_home.emit('clicked')
+        self.assertEqual(window._agent_request_generation, 8)
+        self.assertFalse(window._agent_request_pending)
+        self.assertEqual(window._agent_mode_menu.get_label(), 'Law')
+        self.assertTrue(window._agent_ask_row.get_visible())
+        self.assertFalse(window._composer_home.get_visible())
+        self.assertEqual(window.agent_question_entry.get_text(), 'Draft')
 
     def test_question_changes_clear_inline_error(self) -> None:
         idle = MagicMock()

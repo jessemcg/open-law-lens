@@ -108,7 +108,9 @@ def cold_button(*, hold: bool) -> int:
             if choice is None:
                 assert time.monotonic() - start < 8, 'first click did not populate the filing picker'
                 return True
-            panel, _ = choice
+            panel, workspace = choice
+            assert window._agent_mode_menu.get_label() == 'Scrutinize Arguments'
+            assert window._composer_home.get_visible() and not window._agent_ask_row.get_visible()
             row = panel.get_first_child().get_child().get_child().get_first_child()
             assert row is not None and row.get_next_sibling() is None
             assert 'C555555_AOB_Opening.pdf' in row.get_child().get_text()
@@ -126,6 +128,13 @@ def cold_button(*, hold: bool) -> int:
             if hold:
                 ui.GLib.timeout_add_seconds(30, lambda: (app.quit(), False)[1])
             else:
+                menu = window._agent_mode_menu
+                menu.get_popover().get_child().get_first_child().get_next_sibling().emit('clicked')
+                assert menu.get_label() == 'Search Briefs' and window._agent_ask_row.get_visible()
+                assert not workspace.exists() and not window._agent_request_pending
+                assert not window._argument_analysis_choice_slot.get_visible()
+                window._composer_home.emit('clicked')
+                assert menu.get_label() == 'Law' and not window._composer_home.get_visible()
                 app.quit()
         except Exception:
             traceback.print_exc()
