@@ -95,7 +95,7 @@ class LawTests(unittest.TestCase):
         self.events = Queue()
         self.publish = Mock(return_value=True)
         self.failed = Mock()
-        self.session = law.LawSession(self.root, self.sources)
+        self.session = law.LawSession(self.root, self.sources, 'law-question')
         self.addCleanup(self.session.close)
         self.assertEqual(self.session.path.stat().st_mode & 0o777, 0o600)
         self.assertEqual(self.session.directory.stat().st_mode & 0o777, 0o700)
@@ -107,6 +107,34 @@ class LawTests(unittest.TestCase):
 
     def send(self, kind, **kwargs):
         self.sock.sendall(json.dumps({'v': 1, 'type': kind, 'nonce': self.session.nonce, **kwargs}).encode() + b'\n')
+
+    def test_selector_requires_one_complete_known_choice(self):
+        def reply(text, stop='stop', extra=()):
+            return json.dumps({'type': 'message_end', 'message': {'role': 'assistant', 'stopReason': stop,
+                'content': [{'type': 'thinking', 'thinking': 'prior-briefs'}, {'type': 'text', 'text': text}, *extra]}}).encode()
+        self.assertEqual(law.parse_selection(reply(' this-authority\n')), 'this-authority')
+        for output in (b'', b'not JSON', reply('law-question', 'length'), reply('law-question', 'error'),
+                       reply('law-question', extra=[{'type': 'toolCall'}]), reply('law-question prior-briefs'),
+                       reply('law-question') + b'\n' + reply('law-question'), reply('../this-authority')):
+            with self.assertRaises(law.Unavailable):
+                law.parse_selection(output)
+
+    def test_selector_timeout_and_replacement(self):
+        script = self.root / 'slow.sh'
+        script.write_text('exec /bin/sleep 10')
+        with patch.object(law, 'ROUTE_SECONDS', .01), self.assertRaisesRegex(law.Unavailable, 'timed out'):
+            law.select_skill(script, {}, lambda: False)
+        with self.assertRaises(law.Unavailable):
+            law.select_skill(script, {}, Mock(side_effect=[False, True]))
+
+    def test_cannot_switch_source_after_model_authorization(self):
+        self.launch()
+        self.send('ready')
+        self.sock.recv(4096)
+        self.send('select', skill='prior-briefs')
+        callback, _ = self.events.get(timeout=2)
+        self.assertIs(callback, self.failed)
+        self.sources.briefs.sync.assert_not_called()
 
     def test_wrong_nonce(self):
         self.launch()

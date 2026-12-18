@@ -277,7 +277,7 @@ intentional design choice. The CLI path keeps the app more responsive, easier to
 install, and less dependent on extra runtime services while still tying legal
 authority lookup to CourtListener APIs and the app's local cache/library model.
 
-Use **Law** (`Ctrl+Q`) and press Enter. The answering model receives your question and, when eligible, the reader’s **title and citation** at submission. Even a question about your briefs discloses that metadata. The opening request does not include opinion text, a brief list, earlier answers or case facts. The model reads one skill to open one source, then continues in the same session. That read takes a tool turn, not a separate routing call. For mixed questions, ask separately about each source.
+Use **Law** (`Ctrl+Q`) and press Enter. Each new question makes a separate **Skill Selection** request with your question and the displayed authority’s **title and citation**, if available. Even a question about your briefs discloses that metadata. The selector receives no document text, brief list, earlier answers or case facts beyond what you type. A separate answering session receives your original question and the chosen source context. Both requests can incur charges and may go to different providers. Follow-ups skip selection. For mixed or borderline questions, Pi chooses the single source that best fits your likely goal. Ask a separate question if you also need another source.
 
 - “What law governs notice?” uses **Legal Researcher** for governing law, even with an opinion open.
 - “What did this court hold?” uses **This Authority**: the entire displayed edition of a case, statute or court rule, even without a cache entry. Navigating away after Enter does not change it. Briefs, saved answers and case files are not eligible reader sources.
@@ -334,12 +334,15 @@ agent is working, the field still accepts a draft but submission is rejected
 inline without queueing or steering the current answer. The submitted question
 stays in the field, like the new-question field, until a new question replaces
 it; an ambiguous delivery is never replayed and instead tells you to inspect
-**Session** before retrying. Starting a new question,
+**Terminal** before retrying. Starting a new question,
 closing the window, or the session exiting invalidates the
-channel and cleans up the application-owned runtime directory. Immediately
-after submission the live **Session** is shown so the run can be watched for
-obvious problems; the view returns to the formatted **Answer** when the run
-finishes. Identical repeated final answers still complete follow-up activity
+channel and cleans up the application-owned runtime directory.
+
+After selection, a badge beside **Answer / Terminal** shows the active skill: **Research** (Law Question), **Authority** (This Authority), or **Briefs** (Prior Briefs). Hover over it for the answering model, thinking effort and source scope. It stays with the conversation, even when you navigate to a different document.
+
+New questions and follow-ups open **Terminal** so you can watch Pi work. When the formatted answer is ready, Lens switches to **Answer**. You can switch views at any time without interrupting Pi. If source selection fails, Pi stops but its terminal output stays available until a replacement session starts or you close the window.
+
+Identical repeated final answers still complete follow-up activity
 because turn identity is tracked independently of answer text.
 
 The application-level D-Bus action `focus_agent_followup` reveals the composer
@@ -405,8 +408,7 @@ The GUI, CLI and newly prepared agent snapshots use the same resolver. Existing
 agent sessions keep their original snapshot; changing Settings never retargets
 follow-ups. See [source-location validation](settings-source-locations.md).
 
-**Agent Model** uses **Default** for tasks without a configured override. Under **Edit profile**, choose **Quick Review** or **Deep Review**, select an authorized model and optionally an effort, check **Law** and Save. This one assignment covers all three sources. Old This Authority and Prior Briefs assignments are retained but inactive; neither is promoted to Law. No source is suggested for Quick Review. Both review profiles offer **Law**, **Case Question**, **Scrutinize Arguments**, and **Subsequent
-Treatment**. If a task is assigned to the other profile, its name appears next
+**Agent Model** uses **Default** for tasks without a configured override. Under **Edit profile**, choose **Quick Review** or **Deep Review**, select an authorized model and optionally an effort, check the tasks it should handle, then Save. For example, assign **Skill Selection** and **This Authority** to Quick Review, and **Law Question** and **Prior Briefs** to Deep Review. Review existing assignments: the old Law setting now controls Law Question only, and previously stored This Authority and Prior Briefs assignments are active again. **Case Question**, **Scrutinize Arguments**, and **Subsequent Treatment** remain separate. If a task is assigned to the other profile, its name appears next
 to the task. Checking it moves it to the profile you're editing. To return a
 task to **Default**, uncheck it in the profile that owns it and save; this
 keeps both model choices. To keep a profile's assignments but stop overriding
@@ -428,7 +430,7 @@ settings remain inactive compatibility data; loading/opening/launching never
 migrates the settings file. **Search Briefs** remains local and launches no Pi.
 See [shared-selection validation](shared-agent-model-validation.md).
 
-There are **no prompt editors or skill pickers**. Every session gets `.pi/SYSTEM.md`. Law starts as `law_session:law`, read-only, with three fixed skill descriptions. One complete skill read must be the only opening call. Its result supplies that workflow, Legal Researcher if applicable, and the selected context. The first three rows below are the resulting identities and remain supported fixed launches. Other workflows still preload their instructions. Missing/empty instruction
+There are **no prompt editors or skill pickers**. The selector uses a short tool-free prompt. The answering session gets `.pi/SYSTEM.md`, exactly one workflow skill and Legal Researcher if applicable. The first three rows below also remain supported fixed launches. Missing/empty instruction
 files or an invalid workflow/mode pair produce a launch error, without disabling
 ordinary settings or non-agent features. Request builders in
 `open_law_lens/agent_prompts.py` supply only the literal question, exported
@@ -556,13 +558,13 @@ keeps its spinner active after the agent exits until formatting and layout have
 been handed back to GTK. Stale work from a replaced session or closed window is
 ignored. Only assistant text ending with `stopReason: stop`, without tool calls,
 is a completed answer for the current request. Cancellation, provider errors,
-output limits and unknown/pending statuses retain Session, never promote partial
+output limits and unknown/pending statuses retain Terminal output, never promote partial
 text into Answer, and disable Save (also enforced in the save handler). Earlier
 completed output remains labeled **Previous Answer** for reference; later success
 restores normal Save. A zero process exit cannot override an incomplete response.
 One cached streaming snapshot replaces independent answer/count log scans;
-unchanged polls perform no JSON parsing and preserve Answer/Session navigation.
-Failures leave the Session output available rather than keeping a spinner running
+unchanged polls perform no JSON parsing and preserve Answer/Terminal navigation.
+Failures leave the Terminal output available rather than keeping a spinner running
 forever. See [completion validation](answer-completion-responsiveness.md) and
 [run reliability/efficiency validation](run-efficiency-validation.md).
 
@@ -707,7 +709,7 @@ ODT heading levels; saved answers and Current Case reports use Markdown headings
 Statutes and rules list subdivisions and numbered paragraphs with short excerpts.
 When a document or opinion lacks useful headings, Lens uses displayed pages or,
 for long text without pages, up to five passages. Short unstructured documents
-and the separate live Answer and Session panes have no outline. Reopen an older
+and the separate live Answer and Terminal panes have no outline. Reopen an older
 document to use the outline; no resaving or indexing is required.
 
 ### Reader Copy Citation
@@ -747,13 +749,13 @@ five-workflow wrapper/installed offline-SDK acceptance remains separate from the
 [maintained metrics acceptance](run-metrics-acceptance.md).
 No research/database/model/prompt behavior or private settings changes.
 
-Copy Trace is removed. **Answer**, **Session**, and **Save** remain. Workspace-local
+Copy Trace is removed. **Answer**, **Terminal**, and **Save** remain. Workspace-local
 Pi JSONL remains the internal answer transport, with the existing session discovery,
 background rendering, and generation guards; it is not exported to the metrics archive.
 Old saved traces and private settings are untouched.
 
 All Pi-backed modes explicitly load the sibling `../PiRunMetrics/run-collector.ts`
-without changing models, prompts, web access, or tool restrictions. Unified launches keep `law_session` on both records. The finish alone can add `selected_workflow` (`law`, `research_cache` or `prior_briefs`), including live follow-ups. Reports use the validated selection without guessing on unfinished or unbound runs. Fixed workflows keep their own tags.
+without changing models, prompts, web access, or tool restrictions. New Law questions record `skill_selection` separately from `law`, `research_cache` or `prior_briefs`. Follow-ups record only the answering workflow. Fixed workflows keep their own tags.
 Local **Search Briefs** launches no Pi process and creates no metric record.
 
 New sessions save content-free operational records inside this project:

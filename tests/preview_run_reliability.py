@@ -10,7 +10,7 @@ import socket
 import sys
 import tempfile
 import time
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 ROOT = Path(tempfile.mkdtemp(prefix='oll-reliability-gui-'))
 for key, name in {
@@ -50,6 +50,9 @@ def activate(app):
     outer.append(content)
     window.set_content(outer)
     window.present()
+    assert window._agent_output_header.get_visible()
+    assert window._agent_session_button.get_label() == 'Terminal'
+    assert window._agent_answer_button.get_active()
     workspace = ROOT / 'workspace'
     (workspace / 'pi-sessions').mkdir(parents=True)
     path = workspace / 'pi-sessions/session.jsonl'
@@ -69,12 +72,11 @@ def activate(app):
             expected = reason == 'stop'
             assert window._agent_answer_eligible == expected
             assert window._agent_save_answer_button.get_sensitive() == expected
+            assert window._agent_subview_name == ('answer' if expected else 'session')
             if expected:
                 assert window._agent_last_answer_text == ANSWER
-                assert window._agent_subview_name == 'answer'
                 assert window._agent_answer_turn_count == count_before + 1
             else:
-                assert window._agent_subview_name == 'session'
                 assert window._agent_last_answer_text == previous
                 assert window._agent_answer_button.get_label() == ('Previous Answer' if previous else 'Answer')
                 before = window.client.cache.list_agent_answer_entries()
@@ -92,6 +94,10 @@ def activate(app):
         nonlocal turn, records
         if window._agent_answer_working:
             return
+        if window._agent_mode == ui.AGENT_MODE_LAW_SESSION:
+            window._agent_mode = 'general'
+            window._agent_active = True
+            fresh = True
         if fresh:
             window._stop_agent_answer_polling()
             window._clear_agent_answer()
@@ -148,7 +154,38 @@ def activate(app):
                 return False
             ui.GLib.timeout_add(1500, check_stale)
 
+    def fail_selection(*_):
+        if window._agent_answer_working or window._agent_pid is not None:
+            return
+        window._stop_agent_answer_polling()
+        window._clear_agent_answer()
+        window._agent_mode = ui.AGENT_MODE_LAW_SESSION
+        window._agent_active = True
+        channel = window._law_session = Mock()
+        terminal = window._agent_terminal
+        selected = window._agent_subview_name
+
+        def fail():
+            window._fail_law(channel, 'Pi did not select a research source. See Terminal and try again.')
+            assert window._agent_subview_name == selected
+            assert not window._agent_active and window._law_session is None
+            assert window._agent_failure_visible and window._agent_output_header.get_visible()
+            assert not window._agent_save_answer_button.get_sensitive()
+            assert terminal is window._agent_terminal
+            print('PASS selection failure', flush=True)
+            return False
+
+        def spawned(widget, pid, error, data):
+            assert error is None
+            window._agent_pid = pid
+            ui.GLib.timeout_add(300, fail)
+
+        terminal.spawn_async(ui.Vte.PtyFlags.DEFAULT, str(ROOT),
+                             ['/bin/sh', '-c', 'echo Synthetic-Pi-scrollback; exec sleep 5'],
+                             [], ui.GLib.SpawnFlags.DEFAULT, None, None, -1, None, spawned, None)
+
     for label, callback in (
+        ('Selection failure', fail_selection),
         ('Success / Identical', lambda *_: respond('stop')),
         ('Fresh abort', lambda *_: respond('aborted', fresh=True)),
         ('Aborted follow-up', lambda *_: respond('aborted')),

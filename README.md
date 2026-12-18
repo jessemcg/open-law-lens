@@ -75,9 +75,10 @@ and save it in the app menu under **Settings**. Enter a case citation such as
 For optional AI features, open Pi and use `/login` to enter an API key or sign in.
 In **Settings → Agent Model**, choose a default model and thinking effort for
 new sessions. In **Law** (`Ctrl+Q`), ask about governing law, the displayed
-authority, or your own prior arguments. One model selects one source for the
-conversation. It receives your question and the displayed authority’s title and
-citation, if available. **Search Briefs** (`Ctrl+S`) stays local.
+authority, or your own prior arguments. **Skill Selection** receives your question
+and the displayed authority’s title and citation, if available. It chooses **This
+Authority**, **Law Question**, or **Prior Briefs**. Each task can use a different
+profile. Follow-ups stay with the answering model. **Search Briefs** (`Ctrl+S`) stays local.
 See the [user guide](docs/user-guide.md) for research, prior briefs, and reader tools.
 
 AI questions may send selected facts and research to your chosen provider and

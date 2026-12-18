@@ -36,7 +36,7 @@ class SharedAgentModelTests(unittest.TestCase):
                     parent = SimpleNamespace(client=SimpleNamespace(), _agent_followup_generation=0,
                         _agent_followup_entry=None, _agent_terminal=Mock(),
                         **{name: Mock() for name in ('_stop_agent', '_stop_agent_answer_polling',
-                            '_clear_agent_answer', '_set_status', '_set_agent_subview',
+                            '_clear_agent_answer', '_set_status', '_set_agent_subview', '_set_law_badge',
                             '_start_agent_answer_polling', '_refresh_agent_followup_state', '_on_agent_spawned')})
                     parent._agent_request_generation = 1
                     parent._agent_request_current = lambda request: True
@@ -53,6 +53,8 @@ class SharedAgentModelTests(unittest.TestCase):
                             parent, Path('/synthetic/prompt'), Path('/synthetic/workspace'), mode, profile_key=key)
                     call = parent._agent_terminal.spawn_async.call_args
                     self.assertIsNotNone(call)
+                    parent._set_agent_subview.assert_called_once_with(ui.AGENT_SUBVIEW_SESSION)
+                    self.assertIsNone(parent._set_law_badge.call_args.args[0])
                     env = dict(item.split('=', 1) for item in call.args[3])
                     self.assertEqual(env['OPEN_LAW_LENS_AGENT_MODE'], mode)
                     self.assertEqual(env['OPEN_LAW_LENS_AGENT_PROFILE_KEY'], key)
@@ -61,6 +63,20 @@ class SharedAgentModelTests(unittest.TestCase):
                     else:
                         self.assertEqual([env[name] for name in ui.PI_SELECTION_ENV_KEYS], ['law', 'law-model', 'high'])
 
+    def test_law_badge_uses_answer_profile_and_inherited_effort(self):
+        model = PiModel('fixture', 'fast', 'Fast Reader')
+        catalog = PiRuntimeCatalog((model,), model, 'low')
+        request = ui.AgentRequest(1, AppConfig(), 'SECRET', PiAgentProfile('fixture', 'fast', ''), None, catalog)
+        for task, label, title in [('law', 'Research', 'Law Question'),
+                                   ('research_cache', 'Authority', 'This Authority'),
+                                   ('prior_briefs', 'Briefs', 'Prior Briefs')]:
+            self.assertEqual(ui.LAW_BADGES[task][0], label)
+            tooltip = ui.law_badge_tooltip(task, request)
+            self.assertTrue(tooltip.startswith(title + '\nModel: Fast Reader — fixture\nThinking: Low (inherited)'))
+            self.assertNotIn('SECRET', tooltip)
+        explicit = replace(request, profile=PiAgentProfile('fixture', 'fast', 'high'))
+        self.assertIn('Thinking: High\n', ui.law_badge_tooltip('law', explicit))
+
     def test_preflight_and_launch_snapshot_agree_on_assigned_profile(self):
         default = PiAgentProfile('synthetic', 'fast', 'low')
         deep = PiAgentProfile('synthetic', 'careful', 'high')
@@ -68,12 +84,13 @@ class SharedAgentModelTests(unittest.TestCase):
         quick = PiAgentProfile('other-provider', 'quicker', 'off')
         config = AppConfig(agent_runtime_profile=default, deep_review_profile=deep, deep_review_tasks=assigned,
                            quick_review_profile=quick, quick_review_tasks=frozenset({'law', 'research_cache'}))
-        self.assertEqual(ui.shared_agent_profile(config, 'research_cache'), default)
-        self.assertEqual(ui.shared_agent_profile(replace(config, quick_review_tasks={'prior_briefs'})), default)
+        self.assertEqual(ui.shared_agent_profile(config, 'research_cache'), quick)
+        self.assertEqual(ui.shared_agent_profile(config, 'skill_selection'), default)
+        self.assertEqual(ui.shared_agent_profile(replace(config, quick_review_tasks={'prior_briefs'}), 'prior_briefs'), quick)
         for task in ui.REVIEW_TASKS:
             with self.subTest(task=task):
                 owner = SimpleNamespace(_agent_terminal=object(), _update_thread=InlineThread,
-                                        _agent_request_current=lambda _: True)
+                                        _set_composer_busy=Mock(), _agent_request_current=lambda _: True)
                 launched = []
                 with patch.object(ui, 'load_config', return_value=config), \
                      patch.object(ui, 'courtlistener_token', return_value='synthetic'), \
@@ -81,7 +98,7 @@ class SharedAgentModelTests(unittest.TestCase):
                      patch.object(ui.task_prerequisites, 'model_check', return_value=ui.task_prerequisites.Result()) as check, \
                      patch.object(ui.GLib, 'idle_add', side_effect=lambda callback: callback()):
                     ui.OpenLawLensWindow._begin_agent_request(owner, True, lambda: launched.append(ui._AGENT_REQUEST.get().profile), task)
-                expected = deep if task in assigned else quick if task == ui.AGENT_PROFILE_LAW else default
+                expected = deep if task in assigned else quick if task in config.quick_review_tasks else default
                 check.assert_called_once_with(expected)
                 self.assertEqual(launched, [expected])
 

@@ -35,6 +35,7 @@ MESSAGES = {
 class Result:
     reason: Reason | None = None
     profile: PiAgentProfile | None = None
+    catalog: pi_runtime.PiRuntimeCatalog | None = None
 
     @property
     def message(self) -> str:
@@ -65,6 +66,11 @@ def model_check(profile: PiAgentProfile | None) -> Result:
     except Exception:
         # A query failure (including malformed output) says nothing about auth.
         return Result(Reason.CATALOG)
+    return check_catalog(profile, catalog)
+
+
+def check_catalog(profile: PiAgentProfile | None, catalog: pi_runtime.PiRuntimeCatalog) -> Result:
+    """Resolve both stages of one submission against the same authorized model list."""
     if not catalog.models:
         return Result(Reason.MODELS_EMPTY)
     selected = (profile.provider, profile.model) if profile else (
@@ -73,4 +79,4 @@ def model_check(profile: PiAgentProfile | None) -> Result:
     if selected not in {model.settings_key for model in catalog.models}:
         return Result(Reason.MODEL)
     # Pin the authorized default pair as well; empty effort still inherits Pi.
-    return Result(profile=profile or PiAgentProfile(*selected, ''))
+    return Result(profile=profile or PiAgentProfile(*selected, ''), catalog=catalog)

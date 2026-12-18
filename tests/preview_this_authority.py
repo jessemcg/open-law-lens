@@ -27,12 +27,18 @@ root = pathlib.Path.cwd()
 workflow = os.environ.get('OPEN_LAW_LENS_AGENT_PROFILE_KEY') or 'law'
 selection = tuple(sys.argv[sys.argv.index(flag) + 1] for flag in ('--provider', '--model', '--thinking'))
 assert selection == SELECTIONS[workflow], (workflow, selection)
-assert sys.argv[sys.argv.index('--tools') + 1] == ('read,bash' if workflow == 'law' else 'read,bash,grep,find,ls')
+if workflow == 'skill_selection':
+    assert '--no-tools' in sys.argv and '--no-session' in sys.argv and '--no-mcp' in sys.argv
+    assert 'Displayed reader' in sys.stdin.read()
+    print(json.dumps({'type': 'message_end', 'message': {'role': 'assistant', 'stopReason': 'stop',
+          'content': [{'type': 'text', 'text': 'this-authority'}]}}))
+    sys.exit(0)
+assert sys.argv[sys.argv.index('--tools') + 1] == ('read' if workflow == 'research_cache' else 'read,bash,grep,find,ls')
 system = (root / '.pi/SYSTEM.md').read_text()
 assert '--no-skills' in sys.argv and '--no-extensions' in sys.argv
-if workflow == 'law':
+if workflow == 'research_cache':
     assert os.environ['OPEN_LAW_LENS_AGENT_MODE'] == 'law_session'
-    assert 'name: this-authority' not in system and '--no-mcp' in sys.argv
+    assert 'name: this-authority' in system and '--no-mcp' in sys.argv
     assert not (root / 'authority').exists()
     with socket.socket(socket.AF_UNIX) as control:
         control.connect(os.environ['OPEN_LAW_LENS_CONTROL_SOCKET'])
@@ -159,13 +165,13 @@ def run(root):
     (root / 'runtime').mkdir(mode=0o700)
     fake_pi = root / 'fake-pi'
     sources = {'case': case_payload().authority.text, 'statute': STATUTE['text'], 'rule': RULE['text']}
-    selections = {'law': ('quick-provider', 'fast', 'off'),
+    selections = {'research_cache': ('quick-provider', 'fast', 'off'),
                   'subsequent_treatment': ('deep-provider', 'careful', 'high'),
-                  'default': ('default-provider', 'regular', 'low')}
+                  'skill_selection': ('default-provider', 'regular', 'low')}
     quick, deep, default = (PiAgentProfile(*p) for p in selections.values())
     config_path = root / 'config.json'
     save_config(replace(load_config(config_path), courtlistener_token='synthetic-token',
-                        agent_runtime_profile=default, quick_review_profile=quick, quick_review_tasks=frozenset({'law'}),
+                        agent_runtime_profile=default, quick_review_profile=quick, quick_review_tasks=frozenset({'research_cache'}),
                         deep_review_profile=deep, deep_review_tasks=frozenset({'subsequent_treatment'})), config_path)
     fake_pi.write_text(f'#!{sys.executable}\nCASE_ANSWER = {ANSWER!r}\nENACTMENT_ANSWER = {ENACTMENT_ANSWER!r}\n'
                        f'SOURCE_TEXTS = {sources!r}\nSELECTIONS = {selections!r}\n' + FAKE_PI)
@@ -176,16 +182,16 @@ def run(root):
     model_gate.set()
     requested = []
     authorized = [PiModel(provider, model, model) for provider, model, _ in selections.values()]
-    model_check = ui.task_prerequisites.model_check
+    model_check = ui.task_prerequisites.check_catalog
 
-    def record_model_check(profile):
+    def record_model_check(profile, catalog):
         requested.append(profile)
         assert model_gate.wait(5)
-        return model_check(profile)
+        return model_check(profile, catalog)
 
     def assign_authority_to_deep(use_deep):
         config = load_config(config_path)
-        authority = frozenset({'law'})
+        authority = frozenset({'research_cache'})
         save_config(replace(config, quick_review_tasks=frozenset() if use_deep else authority,
                             deep_review_tasks=config.deep_review_tasks | authority if use_deep
                             else config.deep_review_tasks - authority), config_path)
@@ -203,7 +209,7 @@ def run(root):
           patch.object(ui.task_prerequisites.pi_runtime, 'require_pi_executable', return_value=str(fake_pi)),
           patch.object(ui.task_prerequisites.pi_runtime, 'available_pi_runtime_catalog',
                        side_effect=lambda: PiRuntimeCatalog(tuple(authorized), authorized[-1], 'low')),
-          patch.object(ui.task_prerequisites, 'model_check', side_effect=record_model_check),
+          patch.object(ui.task_prerequisites, 'check_catalog', side_effect=record_model_check),
           patch.object(ui, 'DEFAULT_SPEECH_QUESTION_FILE', speech),
           patch('open_law_lens.paths.runtime_root', return_value=root / 'runtime'),
           patch.object(ui.law_session, 'runtime_root', return_value=root / 'runtime')):
@@ -244,7 +250,8 @@ def run(root):
             model_gate.clear()
             window.agent_question_entry.emit('activate')
             wait(lambda: len(requested) == 1)
-            assert requested == [quick]
+            assert requested == [default]
+            assert not window._law_badge.get_visible()
             assert not list(ui.workspace_root().glob('workspace.*'))
             window.client.cache.upsert_statute(STATUTE)
             window._open_statute_in_reader(STATUTE)
@@ -256,17 +263,22 @@ def run(root):
             assert not window._composer_message_row.get_visible()
             assert window._agent_followup_entry.get_visible()
             assert 'Synthetic v. Reader' in window._agent_followup_entry.get_tooltip_text()
+            badge = window._law_badge
+            assert badge.get_mapped() and badge.get_label() == 'Authority'
+            tooltip = badge.get_tooltip_text()
+            assert 'This Authority\nModel: fast — quick-provider\nThinking: Off' in tooltip
             assign_authority_to_deep(True)
             window.reload_settings()
-            assert ui.shared_agent_profile(load_config(config_path), 'law') == deep
+            assert ui.shared_agent_profile(load_config(config_path), 'research_cache') == deep
             session = window._agent_session_log_path
             window._agent_followup_entry.set_text('Followup about the same case')
             window._agent_followup_entry.emit('activate')
             wait(lambda: window._agent_answer_turn_count == 2 and not window._agent_answer_finishing)
-            assert window._agent_session_log_path == session and requested == [quick]
+            assert window._agent_session_log_path == session and requested == [default, quick]
+            assert badge.get_mapped() and badge.get_tooltip_text() == tooltip
             assert window._agent_authority_view.authority.identity == payload.authority.identity
             transcript = session.read_text()
-            assert json.loads(transcript.splitlines()[0])['synthetic_selection'] == list(selections['law'])
+            assert json.loads(transcript.splitlines()[0])['synthetic_selection'] == list(selections['research_cache'])
             assert 'Followup about the same case' in transcript and window._reader_text == STATUTE['text']
             assign_authority_to_deep(False)
             click_quote(window, UNMATCHED, linked=False)
@@ -289,17 +301,19 @@ def run(root):
             old_workspace = window._agent_workspace_path
             removed = authorized.pop(0)  # Default and Deep are still authorized; neither can replace Quick.
             window._open_statute_in_reader(STATUTE)
-            with patch.object(window, '_set_status', wraps=window._set_status) as status:
+            with patch.object(window, '_set_composer_error', wraps=window._set_composer_error) as status:
                 window.agent_question_entry.emit('activate')
-                wait(lambda: len(requested) == 2 and not window._agent_request_pending)
-                status.assert_called_with(ui.task_prerequisites.MESSAGES[ui.task_prerequisites.Reason.MODEL])
+                assert not badge.get_visible()
+                wait(lambda: len(requested) == 4 and not window._agent_request_pending)
+                assert badge.get_visible() and badge.get_tooltip_text() == tooltip
+                status.assert_called_with('This Authority: ' + ui.task_prerequisites.MESSAGES[ui.task_prerequisites.Reason.MODEL])
             assert requested[-1] == quick
             assert window._agent_workspace_path == old_workspace and window._agent_last_answer_text == ANSWER
             authorized.insert(0, removed)
             with patch.object(ui, '_law_launch_resources_ready', return_value=False):
                 window.agent_question_entry.emit('activate')
                 wait(lambda: not window._agent_request_pending)
-            assert len(requested) == 2 and window._agent_workspace_path == old_workspace
+            assert len(requested) == 4 and window._agent_workspace_path == old_workspace
             assert window._agent_last_answer_text == ANSWER
             stage_gate, staged = threading.Event(), []
             export = ui.law_session.export_source_artifacts
@@ -311,6 +325,7 @@ def run(root):
             with patch.object(ui.law_session, 'export_source_artifacts', side_effect=delayed_export):
                 window.agent_question_entry.emit('activate')
                 wait(lambda: bool(staged))
+                assert badge.get_visible() and badge.get_label() == 'Authority'
                 window._set_reader_text('Synthetic saved answer or SOCF.', apply_markdown=True)
                 window.agent_question_entry.emit('activate')
                 wait(lambda: window._agent_workspace_path != staged[0])
@@ -318,7 +333,7 @@ def run(root):
                 wait(lambda: not (staged[0] / 'authority').exists())
                 wait(lambda: window._composer_message_label.get_text() == ui.law_session.AUTHORITY_REQUIRED)
             assert not window._agent_answer_eligible and not window._agent_followup_entry.get_visible()
-            assert len(requested) == 4
+            assert len(requested) == 8
 
             # The existing speech action starts the next session from what is now open.
             window._open_statute_in_reader(STATUTE)
@@ -350,6 +365,7 @@ def run(root):
             wait(lambda: window._agent_workspace_path != rule_workspace and window._agent_answer_eligible
                  and not window._agent_answer_finishing)
             assert requested[-1] == deep
+            assert not badge.get_visible()
             treatment_workspace = window._agent_workspace_path
             window._set_agent_mode('general')
             window._open_rule_in_reader(RULE)

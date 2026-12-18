@@ -108,7 +108,7 @@ class AnswerRenderingTests(unittest.TestCase):
                 self.assertNotEqual(calls[0], window.main_thread)
                 self.assertEqual(len(window.applied), 40)
                 self.assertFalse(window._agent_answer_finishing)
-                self.assertIn('answer', window.views)
+                self.assertEqual(window.views[-1], 'answer')
                 self.assertGreater(len(beats), 8)
             finally:
                 release.set()

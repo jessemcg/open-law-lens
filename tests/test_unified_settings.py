@@ -68,9 +68,9 @@ class UnifiedSettingsTests(unittest.TestCase):
                 self.addCleanup(w.destroy)
                 w._finish_pi_model_load(0, catalog, '')
                 self.assertFalse(any(check.get_visible() for check in w.task_checks.values()))
-                self.assertNotIn(ui.AGENT_PROFILE_RESEARCH_CACHE, w.task_checks)
-                self.assertNotIn(ui.AGENT_PROFILE_PRIOR_BRIEFS, w.task_checks)
-                authority = w.task_checks[ui.AGENT_PROFILE_LAW]
+                self.assertEqual(set(w.task_checks), {'skill_selection', 'law', 'research_cache',
+                    'prior_briefs', 'assess_argument', 'scrutinize_arguments', 'subsequent_treatment'})
+                authority = w.task_checks[ui.AGENT_PROFILE_RESEARCH_CACHE]
                 w.profile_selector.set_selected(1)
                 self.assertEqual(w._draft_snapshot(), w._session.baseline)
                 self.assertFalse(authority.get_active())
@@ -79,17 +79,18 @@ class UnifiedSettingsTests(unittest.TestCase):
                 w.pi_model_row.set_selected(1)  # Quick inherits Pi effort for this model.
                 w.profile_selector.set_selected(2)
                 self.assertFalse(authority.get_active())
-                self.assertEqual(authority.get_label(), 'Law (Quick Review)')
+                self.assertEqual(authority.get_label(), 'This Authority (Quick Review)')
                 w.pi_model_row.set_selected(1)
                 w.pi_thinking_row.set_selected(2)
                 authority.set_active(True)
                 w.profile_selector.set_selected(1)
                 self.assertFalse(authority.get_active())
-                self.assertEqual(authority.get_label(), 'Law (Deep Review)')
+                self.assertEqual(authority.get_label(), 'This Authority (Deep Review)')
                 authority.set_active(True)
+                w.task_checks[ui.AGENT_PROFILE_ROUTER].set_active(True)
                 w.profile_selector.set_selected(2)
                 self.assertFalse(authority.get_active())
-                self.assertEqual(authority.get_label(), 'Law (Quick Review)')
+                self.assertEqual(authority.get_label(), 'This Authority (Quick Review)')
                 w.task_checks[ui.TASK_SCRUTINIZE].set_active(True)
                 deep = ui.PiAgentProfile('synthetic', 'one', 'high')
                 self.assertEqual(w._selected_pi_profile(), deep)
@@ -105,12 +106,14 @@ class UnifiedSettingsTests(unittest.TestCase):
                 self.assertEqual(saved.quick_review_profile, quick)
                 self.assertEqual(saved.deep_review_profile, deep)
                 for task in ui.REVIEW_TASKS:
-                    expected = {ui.TASK_SCRUTINIZE: deep, ui.AGENT_PROFILE_LAW: quick}.get(task, default)
+                    expected = {ui.TASK_SCRUTINIZE: deep, ui.AGENT_PROFILE_RESEARCH_CACHE: quick,
+                                ui.AGENT_PROFILE_ROUTER: quick}.get(task, default)
                     self.assertEqual(ui.shared_agent_profile(saved, task), expected)
                 self.assertEqual(w._draft_snapshot(), w._session.baseline)
 
                 w.profile_selector.set_selected(1)
                 authority.set_active(False)
+                w.task_checks[ui.AGENT_PROFILE_ROUTER].set_active(False)
                 w._finish_pi_model_load(0, catalog, '')
                 w.profile_selector.set_selected(2)
                 w.pi_model_row.set_selected(0)  # Clear Deep's model, not its assignments.

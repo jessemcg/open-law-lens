@@ -1,29 +1,30 @@
-# One Law conversation
+# One Law input, two independent model assignments
 
-Choose **Law** (Ctrl+Q) and ask a question. “What did this court hold?” uses the displayed edition. “Which cases establish the rule?” calls for research, even with an opinion open. “Where did I last argue this?” asks about prior advocacy. These are examples for the answering model, not keyword rules. For a different source, start a new question. A live follow-up stays with the same source and model. Search Briefs is still local search, not an Agent launch.
+**Law** (`Ctrl+Q`) sends a new question to **Skill Selection** and starts one answering conversation. A follow-up goes straight to the original answering session, even after changing settings or navigating the reader. Search Briefs remains local.
 
-## Submission and binding
+## Model settings
 
-The window captures the literal question, successfully displayed authority if any, library handles, settings and Law assignment before asynchronous work. The authorized provider/model is pinned at preflight; absent effort inherits Pi's setting. The historical `research_cache` and `prior_briefs` assignments do not choose a model. A settings change while opening invalidates the request. Reader navigation alone does not. The brief index is synchronized and copied **at selection**, not at submission.
+Choose Quick Review or Deep Review under Settings → Agent Model. Set its provider/model and optional thinking effort and check its tasks. A task belongs to at most one profile. Unassigned tasks and profiles set to Use app default inherit Default. The old `law` assignment now controls Law Question only. Previously saved `research_cache` and `prior_briefs` assignments become active again. No settings migration or automatic profile assignment occurs.
 
-The wrapper accepts `law_session:law`. It stages the shared system prompt, three hidden skill files and Legal Researcher privately. There is no question argument for Pi to process if the gate fails to load. The extension verifies the staged choices using Pi's skill loader, completes a readiness handshake, then sends the question and limited reader metadata as data. Pi's `--tools read,bash` sets a ceiling, not the opening tool set: the gate activates only `read` before sending anything. General discovery, MCP, slash expansion and prompt templates are not selection mechanisms.
-
-The first assistant message must contain exactly one tool call, a full `read` of an advertised path. The gate checks the call ID, arguments, actual file and complete native result before requesting preparation. A partial, missing, parallel or mismatched call fails the conversation. The returned tool result contains the chosen instructions and source context in the same Pi run. There is no fallback corpus, classifier or second answer process.
-
-| Skill | Preparation and tools | Finished metrics selection |
+| Task | Stored task and metrics key | Role |
 | --- | --- | --- |
-| `law-question` | Require the CourtListener token, include Legal Researcher, allow direct research commands and reads of staged results. | `law` |
-| `this-authority` | Require the captured edition. Export only its manifest, metadata and text parts. Read only; no Bash. | `research_cache` |
-| `prior-briefs` | Synchronize the captured library and back it up privately. Search, extraction and live source links use that snapshot. | `prior_briefs` |
+| Skill Selection | `skill_selection` | Pick the single best fit, even on mixed or borderline questions. |
+| This Authority | `research_cache` | `this-authority`: interpret the captured case, statute or rule using only its staged edition. |
+| Law Question | `law` | `law-question` plus Legal Researcher: research governing law using CourtListener and scoped evidence. |
+| Prior Briefs | `prior_briefs` | `prior-briefs`: search and compare the attorney’s own prior work in an indexed snapshot. |
 
-## Boundaries and failure handling
+## Submission and privacy
 
-`open_law_lens/law_session.py` owns a one-launch Unix socket (0700 directory, 0600 socket), separate from live follow-up. Versioned newline JSON requests require a random nonce; frames are limited to 64 KiB. Startup, selection and preparation have separate deadlines. Only the skill name is accepted for selection, never model-supplied paths or commands. The worker returns execution settings separately from model-visible context. Never log frames or include credentials in prompts, errors or metrics.
+The window captures the original question, displayed authority, source handles and settings before asynchronous work. One authorized model catalog is used to check the selector and then only the selected answering profile. A missing or unauthorized model stops the request; there is no silent substitution. Replacement, settings changes and window closure invalidate pending work. Reader navigation alone does not change the captured authority.
 
-Publication checks the live controller identity and settings on GTK's thread. Replacement, close, disconnect and timeout invalidate pending work. Unbound output cannot become a saved answer. The established mode drives completion, provenance and navigation. The passive collector keeps `law_session` in both headers and records a validated selection only at finish, including subsequent live turns. Metrics availability is not a prerequisite.
+The selector is an ephemeral Pi print process with no tools, MCP, live bridge, automatic extensions, skills, context files, prompt templates or saved session. It receives the literal question and the displayed title/citation, if available, via stdin. No document text, brief index, case facts or previous answers are attached. The question itself may contain private information. Both stages may incur charges and may use different providers. The selector has a 60-second deadline and is terminated on cancellation. Only a single normally completed assistant reply containing an exact supported skill ID is accepted. No model-supplied path, command, summary or transcript is forwarded.
 
-The gate restricts reads to regular source-specific files, not the workspace generally. Bash uses a fixed spawn hook and `open_law_lens/law_command.py` to parse one direct CLI invocation. It never evaluates the model's shell text. Use new direct children of the workspace for `case-*` or `brief-*` exports and `research-*.json` captures. This is a tool boundary, not an OS sandbox against other processes running as the same user.
+The answering wrapper stages the shared system prompt and only the selected instructions. The mandatory extension authenticates to a per-launch socket (0700 directory, 0600 socket, random nonce, 64 KiB frames). The worker accepts only the preauthorized skill. Before the first answering request, it prepares only that source and supplies context and execution settings separately. The original question is sent literally; Law Question also gets reader metadata to resolve references such as “is this case still good law?” A null reader cannot identify a case or client. No question argument is supplied if the gate fails to load.
+
+The reader uses only `read`. Research and prior briefs also have scoped `bash` via `law_command.py`, never arbitrary shell evaluation. Credentials do not enter the prompt. Authority quote navigation stays pinned to the original edition. Brief links use the same frozen database as retrieval. Unbound or incomplete output cannot be saved. This is a tool boundary, not an OS sandbox.
+
+The composer shows selection progress. Terminal shows the chosen workflow and live answering session; Answer opens on completion. Router failures leave the previous answer intact. The optional sibling PiRunMetrics observer records selection independently from answers and follow-ups. Historical `law_session` records are not rewritten.
 
 ## Offline checks
 
-Use the paired disposable project/environment overrides in the workspace instructions, temporary HOME/XDG and Pi directories, and synthetic inputs. Run `tests/test_law_session.py`, the wrapper and workflow contract tests, and the GTK composer and authority previews. Set `LENS_OFFLINE_PI=1` for `tests/test_law_session_pi.py` with installed Pi and the sibling metrics checkout. It uses a scripted localhost provider and a PTY to check provider-visible tools, selection, follow-ups, denied calls and optional metrics. It does not measure real-model judgment or latency.
+Use a tracked-source-only disposable checkout and paired disposable environment as described in AGENTS.md. `tests/test_law_session.py` tests validation, timeout, cancellation, binding and source boundaries. With installed Pi and a disposable sibling PiRunMetrics checkout, set `LENS_OFFLINE_PI=1` for `tests/test_law_session_pi.py`. Its scripted localhost providers exercise separate model identities, all three answers, denied calls, follow-ups and optional metrics. `tests/preview_settings.py --auto` and `tests/preview_this_authority.py` exercise synthetic native GTK settings, routing, reader navigation and follow-ups. No paid model judgment or latency is measured.

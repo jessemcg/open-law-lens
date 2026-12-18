@@ -33,6 +33,32 @@ def run(root):
         raise AssertionError('No agent allowed')
 
     window._begin_agent_request = block
+    settle()
+    badge = window._law_badge
+    assert not badge.get_visible()
+    height = window._agent_output_header.get_height()
+    model = ui.PiModel('fixture', 'fast', 'Fast Reader')
+    request = ui.AgentRequest(1, ui.AppConfig(), '', ui.PiAgentProfile('fixture', 'fast', 'low'), None,
+                              ui.PiRuntimeCatalog((model,), model, 'medium'))
+    style = ui.Adw.StyleManager.get_default()
+    for scheme in (ui.Adw.ColorScheme.FORCE_LIGHT, ui.Adw.ColorScheme.FORCE_DARK):
+        style.set_color_scheme(scheme)
+        for task, (label, _) in ui.LAW_BADGES.items():
+            window._set_law_badge(task, request)
+            settle()
+            assert badge.get_mapped() and badge.get_label() == label
+            assert not badge.get_focusable() and badge.has_css_class(label.lower())
+            assert window._agent_output_header.get_height() == height
+            assert badge.get_prev_sibling() is window._agent_session_button
+            assert 'Model: Fast Reader' in badge.get_tooltip_text()
+            if f'--show-{label.lower()}' in sys.argv and style.get_dark() == ('--dark' in sys.argv):
+                print('Showing', label, flush=True)
+                ui.GLib.timeout_add_seconds(90, loop.quit)
+                loop.run()
+    window._set_law_badge(None, request)
+    style.set_color_scheme(ui.Adw.ColorScheme.DEFAULT)
+    assert not badge.get_visible()
+    print('PASS all three badges, light/dark, unchanged header height', flush=True)
     with socket.socket(socket.AF_UNIX) as server:
         server.bind(str(root / 'bridge.sock'))
         (root / 'bridge.sock').chmod(0o600)

@@ -34,6 +34,8 @@ class Window:
         for name in self.for_name:
             setattr(self, name, getattr(ui.OpenLawLensWindow, name).__get__(self))
         self._set_status = Mock()
+        self._set_composer_busy = Mock()
+        self._set_composer_error = Mock()
         self._prepare_law = Mock()
         self.client, self.prior_briefs = Mock(), Mock()
         self._launch_agent_with_prompt_ready = Mock()
@@ -277,6 +279,49 @@ class TaskPrerequisiteTests(unittest.TestCase):
         w._on_agent_launch(None)
         self.drain()
         w._prepare_law.assert_called_once()
+
+    def test_router_handoff_preserves_question_and_checks_only_selected_profile(self):
+        quick = PiAgentProfile('synthetic', 'selector', 'off')
+        deep = PiAgentProfile('synthetic', 'research', 'high')
+        self.config = AppConfig(quick_review_tasks={'skill_selection', 'research_cache'},
+                                quick_review_profile=quick, deep_review_tasks={'law'}, deep_review_profile=deep)
+        self.catalog.return_value = PiRuntimeCatalog((MODEL, PiModel('synthetic', 'selector', 'Fast'),
+                                                      PiModel('synthetic', 'research', 'Deep')), MODEL, 'low')
+        for skill, key, expected in [('this-authority', 'research_cache', quick), ('law-question', 'law', deep),
+                                     ('prior-briefs', 'prior_briefs', PiAgentProfile('synthetic', 'model', ''))]:
+            with self.subTest(skill=skill), tempfile.TemporaryDirectory() as directory:
+                w = Window()
+                w._agent_requests_closed = False
+                w._prepare_law = ui.OpenLawLensWindow._prepare_law.__get__(w)
+                w._create_agent_workspace = lambda: Path(directory)
+                w.agent_question_entry.get_text.return_value = '  Original /skill:literal?  '
+                self.catalog.reset_mock()
+
+                def select(wrapper, env, cancelled):
+                    self.assertFalse(cancelled())
+                    self.assertEqual(env['OPEN_LAW_LENS_PI_MODEL'], 'selector')
+                    self.assertEqual(env['OPEN_LAW_LENS_PI_THINKING'], 'off')
+                    self.assertNotIn('COURTLISTENER_TOKEN', env)
+                    self.assertNotIn('OPEN_LAW_LENS_AGENT_FOLLOWUP_TOKEN', env)
+                    return skill
+
+                def launch(prompt, workspace, mode, status, profile_key, *, channel):
+                    self.assertEqual(prompt.read_text(), '  Original /skill:literal?  ')
+                    self.assertEqual(profile_key, key)
+                    self.assertEqual(ui._AGENT_REQUEST.get().profile, expected)
+                    return False  # exercise discard rather than starting VTE
+
+                w._launch_agent_with_prompt_ready.side_effect = launch
+                with patch.object(ui.law_session, 'select_skill', side_effect=select), \
+                     patch.object(ui.law_session, 'LawSession') as channel, \
+                     patch.dict(os.environ, COURTLISTENER_TOKEN='canary', OPEN_LAW_LENS_AGENT_FOLLOWUP_TOKEN='canary'):
+                    w._on_agent_launch(None)
+                    self.drain()
+                    self.drain()
+                    w._launch_agent_with_prompt_ready.assert_called_once()
+                    self.assertEqual(channel.call_args.args[2], skill)
+                    channel.return_value.close.assert_called_once()
+                    self.catalog.assert_called_once()
 
     def test_preparation_callback_and_final_launch_keep_original_generation(self):
         w = self.window

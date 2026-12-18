@@ -103,6 +103,7 @@ from .config import (
     AGENT_PROFILE_LAW,
     AGENT_PROFILE_PRIOR_BRIEFS,
     AGENT_PROFILE_RESEARCH_CACHE,
+    AGENT_PROFILE_ROUTER,
     AGENT_PROFILE_SUBSEQUENT_TREATMENT,
     AppConfig,
     DEFAULT_LINKED_TEXT_COLOR,
@@ -301,6 +302,11 @@ AGENT_PROFILE_BY_MODE = {
     AGENT_MODE_BRIEF: AGENT_PROFILE_PRIOR_BRIEFS,
     AGENT_MODE_APPEAL: AGENT_PROFILE_ASSESS_ARGUMENT,
 }
+LAW_BADGES = {
+    AGENT_PROFILE_LAW: ('Research', 'Researches governing law using external legal authorities.'),
+    AGENT_PROFILE_RESEARCH_CACHE: ('Authority', 'Answers only from the authority displayed when you asked.'),
+    AGENT_PROFILE_PRIOR_BRIEFS: ('Briefs', 'Searches and compares your indexed prior briefs.'),
+}
 PRIOR_BRIEF_MARKDOWN_LINK_RE = re.compile(
     r"\[([^\]\n]+)\]\(open-law-lens://prior-brief/([a-fA-F0-9]{16,64})\)"
 )
@@ -380,6 +386,27 @@ class AgentRequest:
     token: str = field(repr=False)
     profile: PiAgentProfile | None
     fact_pattern: Path | None = field(repr=False)
+    catalog: PiRuntimeCatalog | None = field(default=None, repr=False)
+
+
+def law_badge_tooltip(task: str, request: AgentRequest) -> str:
+    """Describe the answering launch, never the selector or subsequent settings."""
+    profile = request.profile
+    catalog = request.catalog
+    name, thinking = 'Pi default', 'Pi default'
+    if profile is not None:
+        name = f'{profile.model} — {profile.provider}'
+        thinking = profile.thinking.capitalize() or thinking
+        if catalog is not None:
+            for model in catalog.models:
+                if model.settings_key == (profile.provider, profile.model):
+                    name = model.label
+                    effort = profile.thinking or catalog.default_thinking_level
+                    thinking = clamp_pi_thinking_level(model, effort).capitalize()
+                    if not profile.thinking:
+                        thinking += ' (inherited)'
+                    break
+    return f'{REVIEW_TASKS[task]}\nModel: {name}\nThinking: {thinking}\n{LAW_BADGES[task][1]}'
 
 
 # Each preparation worker and its GTK callbacks retain their original request.
@@ -438,7 +465,7 @@ def build_agent_launch_env(
         env["OPEN_LAW_LENS_PI_THINKING"] = profile.thinking
     library = getattr(client, "library", None)
     library_path = getattr(library, "path", None)
-    if mode in (AGENT_MODE_AUTHORITY, AGENT_MODE_LAW_SESSION):
+    if mode in (AGENT_MODE_AUTHORITY, AGENT_MODE_LAW_SESSION, AGENT_PROFILE_ROUTER):
         env.update({
             "OPEN_LAW_LENS_LIBRARY_DB": str(workspace / "local-library.sqlite3"),
             "OPEN_LAW_LENS_PRIOR_BRIEFS_DB": str(workspace / "local-briefs.sqlite3"),
@@ -1362,6 +1389,9 @@ class SettingsWindow(Adw.ApplicationWindow):
         self.task_checks: dict[str, Gtk.CheckButton] = {}
         for task in REVIEW_TASKS:
             check = Gtk.CheckButton()
+            if task == AGENT_PROFILE_ROUTER:
+                check.set_tooltip_text('Selects the most appropriate skill for a new Law question. '
+                                       'Does not answer the question or handle follow-ups.')
             check.connect("toggled", self._on_review_task_toggled, task)
             self.task_checks[task] = check
             page_box.append(check)
@@ -2054,6 +2084,7 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
         self._agent_request_generation = 0
         self._agent_request_pending = False
         self._agent_requests_closed = False
+        self._routing_generation: int | None = None
         self._law_session: law_session.LawSession | None = None
         self._agent_brief_snapshot: PriorBriefLibrary | None = None
         self._argument_analysis_filing_choice: tuple[Gtk.Box, Path] | None = None
@@ -2062,7 +2093,7 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
         self._brief_search_summary_box: Gtk.Widget | None = None
         self._brief_search_previous_button: Gtk.Button | None = None
         self._brief_search_next_button: Gtk.Button | None = None
-        self._agent_subview_name = AGENT_SUBVIEW_SESSION
+        self._agent_subview_name = AGENT_SUBVIEW_ANSWER
         self._agent_subview_toggle_guard = False
         self._agent_active = False
         self._agent_failure_visible = False
@@ -2399,6 +2430,25 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
             }}
             box.agent-output-header {{
               margin-top: 2px;
+            }}
+            label.law-badge {{
+              font-size: 0.85rem;
+              font-weight: 500;
+              border-radius: 999px;
+              padding: 2px 8px;
+              margin-left: 6px;
+            }}
+            label.law-badge.research {{
+              background-color: alpha(@blue_3, 0.13);
+              color: mix(@window_fg_color, @blue_3, 0.43);
+            }}
+            label.law-badge.authority {{
+              background-color: alpha(@green_4, 0.13);
+              color: mix(@window_fg_color, @green_4, 0.43);
+            }}
+            label.law-badge.briefs {{
+              background-color: alpha(@purple_3, 0.13);
+              color: mix(@window_fg_color, @purple_3, 0.43);
             }}
             .no-bold {{
               font-weight: normal;
@@ -3592,7 +3642,7 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
         self._install_terminal(terminal_frame)
         frame.append(terminal_frame)
         self._agent_session_widget = terminal_frame
-        self._set_agent_subview(AGENT_SUBVIEW_SESSION)
+        self._set_agent_subview(AGENT_SUBVIEW_ANSWER)
         return frame
 
     def _install_terminal(self, terminal_frame: Gtk.Box) -> None:
@@ -3722,7 +3772,6 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
         header = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4)
         header.add_css_class("agent-output-header")
         header.set_hexpand(True)
-        header.set_visible(False)
 
         tabs = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4)
         tabs.add_css_class("focus-pill-group")
@@ -3731,9 +3780,12 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
         )
         tabs.append(self._agent_answer_button)
         self._agent_session_button = self._build_agent_subview_button(
-            "Session", AGENT_SUBVIEW_SESSION, "Show the embedded Agent terminal session"
+            "Terminal", AGENT_SUBVIEW_SESSION, "Inspect the embedded Pi session"
         )
+        self._agent_session_button.set_sensitive(Vte is not None)
         tabs.append(self._agent_session_button)
+        self._law_badge = Gtk.Label(visible=False, valign=Gtk.Align.CENTER)
+        tabs.append(self._law_badge)
         tabs.set_hexpand(True)
         header.append(tabs)
         self._agent_subview_strip = tabs
@@ -3745,7 +3797,7 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
         self._agent_save_answer_button.set_tooltip_text("Save final answer to Research Cache")
         self._agent_save_answer_button.set_sensitive(False)
         self._agent_save_answer_button.connect("clicked", self._on_save_agent_answer_clicked)
-        tabs.append(self._agent_save_answer_button)
+        header.append(self._agent_save_answer_button)
 
         collapse_button = Gtk.Button(label="Hide")
         collapse_button.add_css_class("flat")
@@ -3753,10 +3805,24 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
         collapse_button.set_valign(Gtk.Align.CENTER)
         collapse_button.set_tooltip_text("Hide Agent output")
         collapse_button.connect("clicked", self._on_agent_output_toggle_clicked)
-        tabs.append(collapse_button)
+        header.append(collapse_button)
         self._agent_output_toggle_button = collapse_button
         self._agent_output_header = header
         return header
+
+    def _set_law_badge(self, task: str | None, request: AgentRequest) -> None:
+        if task is None:
+            self._law_badge.set_visible(False)
+            self._law_badge.set_label('')
+            self._law_badge.set_tooltip_text(None)
+            return
+        label, _ = LAW_BADGES[task]
+        tooltip = law_badge_tooltip(task, request)
+        self._law_badge.set_css_classes(['law-badge', label.lower()])
+        self._law_badge.set_label(label)
+        self._law_badge.set_tooltip_text(tooltip)
+        self._law_badge.update_property([Gtk.AccessibleProperty.DESCRIPTION], [tooltip])
+        self._law_badge.set_visible(True)
 
     def _build_reader_clipboard_button(self) -> Gtk.Button:
         button = Gtk.Button(icon_name=READER_CLIPBOARD_ICON)
@@ -3795,6 +3861,10 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
         error: bool = False,
         search_summary: bool = False,
     ) -> None:
+        # A rejected preflight keeps the previous output and its original badge.
+        if getattr(self, '_law_badge', None) is not None and self._law_badge.get_label():
+            routing = self._routing_generation == self._agent_request_generation
+            self._law_badge.set_visible(not (routing and self._agent_request_pending))
         self._composer_message_row.set_visible(bool(text) or search_summary)
         label = self._composer_message_label
         spinner = self._composer_spinner
@@ -6002,12 +6072,13 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
             or bool(self._agent_last_answer_text)
             or self._agent_search_output_visible
         )
-        output_visible = has_agent_output and not self._agent_output_collapsed
-        output_header = getattr(self, "_agent_output_header", None)
-        if output_header is not None:
-            output_header.set_visible(has_agent_output)
+        has_view_content = has_agent_output and (
+            self._agent_subview_name == AGENT_SUBVIEW_SESSION
+            or bool(self._agent_last_answer_text or self._agent_search_output_visible)
+        )
+        output_visible = has_view_content and not self._agent_output_collapsed
         if self._agent_output_toggle_button is not None:
-            self._agent_output_toggle_button.set_visible(has_agent_output)
+            self._agent_output_toggle_button.set_visible(has_view_content)
             if hasattr(self._agent_output_toggle_button, "set_label"):
                 self._agent_output_toggle_button.set_label(
                     "Show" if self._agent_output_collapsed else "Hide"
@@ -6019,8 +6090,6 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
             self._agent_output_toggle_button.set_tooltip_text(
                 "Show Agent output" if self._agent_output_collapsed else "Hide Agent output"
             )
-        if self._agent_subview_strip is not None:
-            self._agent_subview_strip.set_visible(has_agent_output)
         if getattr(self, "_agent_answer_button", None) is not None:
             self._agent_answer_button.set_label(
                 "Previous Answer" if self._agent_last_answer_text
@@ -6158,6 +6227,7 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
     ) -> None:
         if self._agent_subview_toggle_guard:
             return
+        self._agent_output_collapsed = False
         if not button.get_active():
             if self._agent_subview_name == subview_name:
                 self._set_agent_subview(subview_name)
@@ -6169,7 +6239,7 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
                 or not getattr(self, "_agent_answer_eligible", False)
                 or getattr(self, "_agent_answer_finishing", False)
                 or getattr(self, "_agent_followup_pending", False)):
-            self._set_status("Current request has no completed answer to save. Review Session.")
+            self._set_status("Current request has no completed answer to save. Review Terminal.")
             return
         cache = getattr(self, "_agent_snapshot_cache", None)
         path = self._agent_session_log_path
@@ -6361,12 +6431,8 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
             entry = self._agent_followup_entry
             if entry is not None:
                 self._agent_followup_draft = entry.get_text()
-            # Reveal the live Session immediately so the user can watch the
-            # follow-up run for obvious problems; the prepared answer switches
-            # back to the formatted Answer view when the run finishes.
+            self._agent_output_collapsed = False
             self._set_agent_subview(AGENT_SUBVIEW_SESSION)
-            if self._agent_terminal is not None:
-                self._agent_terminal.grab_focus()
             self._set_composer_busy("Follow-up submitted—Agent is working…")
         elif error == "busy":
             self._set_composer_error(
@@ -6374,7 +6440,7 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
             )
         elif error == "uncertain":
             self._set_composer_error(
-                "Could not confirm the follow-up. Check Session before retrying."
+                "Could not confirm the follow-up. Check Terminal before retrying."
             )
         elif error == "unavailable":
             self._invalidate_agent_followup()
@@ -6383,7 +6449,7 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
             )
         else:
             self._set_composer_error(
-                "The follow-up could not be delivered. Check Session before retrying."
+                "The follow-up could not be delivered. Check Terminal before retrying."
             )
         self._refresh_agent_followup_state()
         return False
@@ -6400,7 +6466,7 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
             return
         self._set_agent_mode(AGENT_MODE_GENERAL)
         self._agent_output_collapsed = False
-        self._set_agent_subview(AGENT_SUBVIEW_ANSWER)
+        self._sync_agent_subviews()
         if self._agent_followup_entry is not None:
             self._agent_followup_entry.grab_focus()
             self._agent_followup_entry.select_region(0, -1)
@@ -9930,7 +9996,7 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
 
     def _argument_analysis_busy(self) -> bool:
         if getattr(self, "_agent_active", False):
-            message = "Filing review not started. Save any answer and use /exit in Session first."
+            message = "Filing review not started. Save any answer and use /exit in Terminal first."
             self._set_composer_error(message)
             self._show_toast(message, error=True)  # Answer polling can refresh the composer status.
             return True
@@ -10508,7 +10574,8 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
         authority_view = getattr(self, '_reader_authority_view', None)
         briefs = self.prior_briefs
         library = self.client.library.path
-        self._begin_agent_request(False, lambda: self._prepare_law(question, authority_view, briefs, library))
+        self._begin_agent_request(False, lambda: self._prepare_law(question, authority_view, briefs, library),
+                                  AGENT_PROFILE_ROUTER)
 
     def _prepare_law(self, question: str, view: AuthorityReaderPayload | None,
                      briefs: PriorBriefLibrary, library: Path) -> None:
@@ -10516,15 +10583,50 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
         if request is None:
             return
         sources = law_session.Sources(view.authority if view else None, briefs, library, request.token)
+        routing_input = agent_prompts.law_session_request(question, sources.authority)
+
+        def cancelled() -> bool:
+            return self._agent_requests_closed or request.generation != self._agent_request_generation
 
         def prepare() -> None:
             workspace = None
             try:
+                with tempfile.TemporaryDirectory(prefix='lens-route-') as directory:
+                    root = Path(directory)
+                    data = root / 'request.txt'
+                    data.write_text(routing_input, encoding='utf-8')
+                    env = os.environ.copy()
+                    for key in (*PI_SELECTION_ENV_KEYS, 'COURTLISTENER_TOKEN', 'OPEN_LAW_LENS_CONCORDANCE_FILE',
+                                'OPEN_LAW_LENS_CONTROL_SOCKET', 'OPEN_LAW_LENS_CONTROL_NONCE',
+                                'OPEN_LAW_LENS_AGENT_FOLLOWUP_TOKEN', 'OPEN_LAW_LENS_AGENT_FOLLOWUP_SOCKET',
+                                'OPEN_LAW_LENS_AGENT_FOLLOWUP_RUNTIME_DIR'):
+                        env.pop(key, None)
+                    env.update(build_agent_launch_env(self.client, data, root, AGENT_PROFILE_ROUTER,
+                                                      request.profile, AGENT_PROFILE_ROUTER))
+                    skill = law_session.select_skill(AGENT_WRAPPER, env, cancelled)
+                if cancelled():
+                    return
+                task = AGENT_PROFILE_BY_MODE[law_session.MODES[skill]]
+                if request.catalog is None:
+                    raise law_session.Unavailable(law_session.ROUTER_ERROR)
+                checked = task_prerequisites.check_catalog(shared_agent_profile(request.config, task), request.catalog)
+                if checked.reason is not None:
+                    raise law_session.Unavailable(f'{REVIEW_TASKS[task]}: {checked.message}')
+                if cancelled():
+                    return
+                # The answering process is a new, separately authorized launch.
+                # Keep the original generation, configuration and source snapshot.
+                _AGENT_REQUEST.set(replace(request, profile=checked.profile))
                 workspace = self._create_agent_workspace()
                 prompt = workspace / 'question.txt'
                 with os.fdopen(os.open(prompt, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600), 'w', encoding='utf-8') as out:
-                    out.write(agent_prompts.law_session_request(question, sources.authority))
-                channel = law_session.LawSession(workspace, sources)
+                    # Preserve references such as “is this case still good law?”
+                    # without forwarding any router-generated prose or model history.
+                    out.write(routing_input if sources.authority and skill == 'law-question' else question)
+                channel = law_session.LawSession(workspace, sources, skill)
+            except law_session.Unavailable as exc:
+                self._agent_prepare_idle(self._set_composer_error, str(exc))
+                return
             except (OSError, ValueError):
                 if workspace:
                     shutil.rmtree(workspace, ignore_errors=True)
@@ -10537,7 +10639,7 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
 
             def launch() -> None:
                 if not self._launch_agent_with_prompt_ready(
-                    prompt, workspace, AGENT_MODE_LAW_SESSION, 'Selecting a Law source…', AGENT_PROFILE_LAW,
+                    prompt, workspace, AGENT_MODE_LAW_SESSION, f'Opening {REVIEW_TASKS[task]}…', task,
                     channel=channel,
                 ):
                     discard()
@@ -10562,15 +10664,22 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
 
             self._agent_prepare_idle(launch, on_stale=discard)
 
-        self._update_thread(target=self._agent_worker(prepare), daemon=True).start()
+        # Allow shutdown to reap an in-flight selector instead of orphaning Pi.
+        worker = self._agent_worker(prepare)
+        self._set_composer_busy('Selecting a Law skill…')
+        self._update_thread(target=worker, daemon=False).start()
 
     def _fail_law(self, channel: law_session.LawSession, reason: str) -> None:
         if channel is not self._law_session or self._agent_requests_closed:
             return
         self._agent_mode = AGENT_MODE_LAW_SESSION
         self._stop_agent_answer_polling()
-        self._stop_agent()
         self._agent_failure_visible = True
+        self._stop_agent()
+        # Keep VTE scrollback, but never leave an unbound Pi accepting input.
+        if self._agent_terminal is not None:
+            detail = reason.removesuffix(' See Terminal and try again.')
+            self._agent_terminal.feed(f'\r\nLaw: {detail}\r\n'.encode())
         self._set_composer_error(reason)
 
     def submit_speech_question(self) -> None:
@@ -10628,7 +10737,7 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
         config = load_config()
         token = courtlistener_token()
         launcher_ready = AGENT_WRAPPER.is_file()
-        unified = task == AGENT_PROFILE_LAW and not research
+        unified = task == AGENT_PROFILE_ROUTER
         result = task_prerequisites.cheap_check(
             research=research, token=token,
             terminal=Vte is not None and self._agent_terminal is not None,
@@ -10642,6 +10751,9 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
             getattr(self, "_appeal_fact_pattern_path_override", None),
         )
         self._agent_request_pending = True
+        if unified:
+            self._routing_generation = request.generation
+            self._set_composer_busy('Checking Skill Selection model…')
 
         def check() -> None:
             result = (task_prerequisites.Result(task_prerequisites.Reason.LAUNCHER)
@@ -10658,7 +10770,7 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
                 self._agent_request_pending = False
                 checked = request
                 if unified and result.profile is not None:
-                    checked = replace(request, profile=result.profile)
+                    checked = replace(request, profile=result.profile, catalog=result.catalog)
                 context = _AGENT_REQUEST.set(checked)
                 try:
                     continuation()
@@ -10726,6 +10838,7 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
             self._set_status(task_prerequisites.MESSAGES[task_prerequisites.Reason.LAUNCHER])
             return False
         self._agent_request_pending = False
+        self._routing_generation = None
         self._agent_request_generation += 1  # consume this launch exactly once
         replacing = getattr(self, '_agent_setup_generation', 0) > 0 or getattr(self, '_agent_active', False)
         self._stop_agent()
@@ -10734,6 +10847,7 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
             self._install_terminal(self._agent_session_widget)
         self._stop_agent_answer_polling()
         self._clear_agent_answer()
+        self._set_law_badge(profile_key if channel is not None else None, request)
         self._agent_failure_visible = False
         self._agent_output_collapsed = False
         self._agent_followup_live_mode = mode
@@ -10812,6 +10926,8 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
         try:
             self._agent_terminal.reset(True, True)
             _apply_terminal_theme(self._agent_terminal)
+            if channel is not None:
+                self._agent_terminal.feed(f'Skill Selection → {REVIEW_TASKS[profile_key]}\r\n'.encode())
             self._agent_terminal.spawn_async(
                 Vte.PtyFlags.DEFAULT,
                 str(PROJECT_DIR),
@@ -10859,7 +10975,7 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
             self._stop_agent()
             self._agent_failure_visible = True
             self._stop_agent_answer_polling()
-            self._set_agent_subview(AGENT_SUBVIEW_SESSION)
+            self._sync_agent_subviews()
             self._set_status(f"Unable to start embedded agent: {error.message}")
             return
         self._agent_pid = int(pid)
@@ -10892,7 +11008,7 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
                 self._set_status("Embedded agent session ended.")
             return
         self._agent_failure_visible = True
-        self._set_agent_subview(AGENT_SUBVIEW_SESSION)
+        self._sync_agent_subviews()
         if exit_code is None:
             detail = f"status {status}"
         elif exit_code < 0:
@@ -10900,7 +11016,7 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
         else:
             detail = f"exit code {exit_code}"
         self._set_status(
-            f"Embedded agent failed with {detail}. Review the Session output."
+            f"Embedded agent failed with {detail}. Review Terminal."
         )
 
     def _clear_agent_answer(self) -> None:
@@ -11046,9 +11162,9 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
                 if state_changed or previously_eligible:
                     self._set_agent_subview(AGENT_SUBVIEW_SESSION)
                 failures = {
-                    "aborted": "Agent cancelled. Review Session; partial output is not final.",
-                    "error": "Agent response failed. Review Session; partial output is not final.",
-                    "length": "Agent output limit reached. Review Session; partial output is not final.",
+                    "aborted": "Agent cancelled. Review Terminal; partial output is not final.",
+                    "error": "Agent response failed. Review Terminal; partial output is not final.",
+                    "length": "Agent output limit reached. Review Terminal; partial output is not final.",
                 }
                 if snapshot.status in failures:
                     self._agent_failure_visible = True
@@ -11057,8 +11173,7 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
                         self._set_status(self._agent_answer_failure_status)
                 elif not self._agent_active:
                     self._agent_failure_visible = True
-                    self._agent_answer_failure_status = "No completed current agent answer. Review Session."
-                    self._set_agent_subview(AGENT_SUBVIEW_SESSION)
+                    self._agent_answer_failure_status = "No completed current agent answer. Review Terminal."
                     self._set_status(self._agent_answer_failure_status)
             self._sync_agent_subviews()
         if error is not None:
@@ -11067,17 +11182,18 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
             self._agent_answer_finishing = False
             self._agent_answer_recheck = False
             self._agent_failure_visible = True
-            self._set_agent_subview(AGENT_SUBVIEW_SESSION)
-            self._set_status("Unable to prepare agent answer. Review the Session output.")
+            self._sync_agent_subviews()
+            self._set_status("Unable to prepare agent answer. Review Terminal.")
             return False
         if plan is None:
+            # Identical follow-up text can reuse the previous rendering.
             if completion_changed and answer:
                 self._set_agent_subview(AGENT_SUBVIEW_ANSWER)
             self._finish_agent_answer_work(generation)
             return False
         self._agent_answer_finishing = True
         self._set_composer_idle()
-        self._set_agent_subview(AGENT_SUBVIEW_SESSION)
+        self._sync_agent_subviews()
         steps = self._agent_answer_render_steps(plan)
 
         def apply_batch() -> bool:
@@ -11092,7 +11208,7 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
                 self._agent_last_answer_text = answer
                 self._agent_authority_qa = plan.authority_qa
                 self._agent_answer_turn_count = turn_count
-                if not self._agent_failure_visible and getattr(self, "_agent_answer_eligible", False):
+                if not self._agent_failure_visible and getattr(self, '_agent_answer_eligible', False):
                     self._set_agent_subview(AGENT_SUBVIEW_ANSWER)
                 # Let GTK lay out and paint the completed answer before stopping
                 # the finishing indicator. The generation check also guards this idle.
@@ -11124,13 +11240,17 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
             # Preparing a reference answer, or an exit recheck of a cached
             # failure, must not leave GTK showing a permanent preparing spinner.
             self._set_status(getattr(self, "_agent_answer_failure_status", "")
-                             or "Agent did not produce a completed current answer. Review Session.")
+                             or "Agent did not produce a completed current answer. Review Terminal.")
         if not self._agent_active and not self._agent_last_answer_text and not self._agent_failure_visible:
             self._agent_failure_visible = True
-            self._set_agent_subview(AGENT_SUBVIEW_SESSION)
-            self._set_status("Unable to find an agent final answer. Review the Session output.")
+            self._set_status("Unable to find an agent final answer. Review Terminal.")
         self._sync_agent_subviews()
-        if not self._agent_failure_visible:
+        # Polling the previous answer must not clear a new routing status or error.
+        routing = getattr(self, '_routing_generation', None)
+        if not self._agent_failure_visible and not (
+            routing is not None and routing == self._agent_request_generation
+            and (self._agent_request_pending or self._composer_message_is_error)
+        ):
             self._set_composer_idle()
 
     @staticmethod

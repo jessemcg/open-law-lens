@@ -18,8 +18,6 @@ from open_law_lens.app import (
     AGENT_MODE_AUTHORITY,
     AGENT_MODE_GENERAL,
     AGENT_PROFILE_BY_MODE,
-    AGENT_SUBVIEW_ANSWER,
-    AGENT_SUBVIEW_SESSION,
     QUERY_MODE_BRIEF_SEARCH,
     QUERY_MODE_LABELS,
     QUERY_MODE_PRESENTATION,
@@ -248,10 +246,11 @@ class AppReaderPayloadTests(unittest.TestCase):
         session_widget = DummyWidget()
         subview_strip = DummyWidget()
         output_header = DummyWidget()
+        output_header.visible = subview_strip.visible = True  # GTK default
         output_toggle = DummyWidget()
         window = SimpleNamespace(
             _agent_active=False,
-            _agent_failure_visible=True,
+            _agent_failure_visible=False,
             _agent_last_answer_text="",
             _agent_search_output_visible=False,
             _agent_output_collapsed=False,
@@ -267,8 +266,11 @@ class AppReaderPayloadTests(unittest.TestCase):
             _update_agent_panel_height=lambda **_kwargs: None,
         )
 
-        OpenLawLensWindow._sync_agent_subviews(window)  # type: ignore[arg-type]
-
+        OpenLawLensWindow._sync_agent_subviews(window)
+        self.assertTrue(output_header.visible and subview_strip.visible)
+        self.assertFalse(output_toggle.visible or session_widget.visible)
+        window._agent_failure_visible = True
+        OpenLawLensWindow._sync_agent_subviews(window)
         self.assertTrue(output_toggle.visible)
         self.assertTrue(output_header.visible)
         self.assertTrue(subview_strip.visible)
@@ -387,14 +389,15 @@ class AppReaderPayloadTests(unittest.TestCase):
 
         self.assertEqual(height, 40 + 48 + 10 + 10 + AGENT_ANSWER_HEIGHT_PADDING)
 
-    def test_agent_nonzero_exit_reports_failure_and_selects_session(self) -> None:
+    def test_agent_nonzero_exit_reports_failure_without_switching_views(self) -> None:
         class DummyWindow:
             def __init__(self) -> None:
                 self._agent_pid = 42
                 self._agent_active = True
                 self._agent_failure_visible = False
                 self.status = ""
-                self.subview = ""
+                self.subview = "answer"
+                self._sync_agent_subviews = Mock()
 
             def _poll_agent_answer(self) -> bool:
                 return False
@@ -419,10 +422,11 @@ class AppReaderPayloadTests(unittest.TestCase):
         self.assertIsNone(window._agent_pid)
         self.assertFalse(window._agent_active)
         self.assertTrue(window._agent_failure_visible)
-        self.assertEqual(window.subview, "session")
+        self.assertEqual(window.subview, "answer")
+        window._sync_agent_subviews.assert_called_once()
         self.assertEqual(
             window.status,
-            "Embedded agent failed with exit code 2. Review the Session output.",
+            "Embedded agent failed with exit code 2. Review Terminal.",
         )
 
     def test_zero_exit_does_not_clear_incomplete_response_failure(self) -> None:
@@ -776,7 +780,7 @@ class AppReaderPayloadTests(unittest.TestCase):
         window.agent_question_entry.set_placeholder_text.assert_called_with('New question')
         self.assertIn("Law", entry.tooltip)
 
-    def test_followup_submission_reveals_session_and_keeps_question(self) -> None:
+    def test_followup_submission_reveals_terminal_and_keeps_focus_and_question(self) -> None:
         class FakeEntry:
             def __init__(self, text: str = "") -> None:
                 self.text = text
@@ -843,8 +847,9 @@ class AppReaderPayloadTests(unittest.TestCase):
             window, 5, "And the father?", "busy", ""
         )
 
-        self.assertEqual(window.subviews, [AGENT_SUBVIEW_SESSION])
-        self.assertTrue(terminal.focused)
+        self.assertEqual(window.subviews, ['session'])
+        self.assertFalse(window._agent_output_collapsed)
+        self.assertFalse(terminal.focused)
         self.assertEqual(entry.get_text(), "And the father?")
         self.assertEqual(window._agent_followup_draft, "And the father?")
         self.assertFalse(window._agent_followup_pending)
@@ -903,7 +908,7 @@ class AppReaderPayloadTests(unittest.TestCase):
 
         entry = FakeEntry()
         window = SimpleNamespace(
-            _agent_output_collapsed=True, _set_agent_mode=Mock(),
+            _agent_output_collapsed=True, _set_agent_mode=Mock(), _sync_agent_subviews=Mock(),
             _agent_followup_entry=entry, _agent_followup_session_active=lambda: True,
             subviews=[],
         )
@@ -914,7 +919,7 @@ class AppReaderPayloadTests(unittest.TestCase):
         OpenLawLensWindow._focus_agent_followup_entry(window)  # type: ignore[arg-type]
 
         self.assertFalse(window._agent_output_collapsed)
-        self.assertEqual(window.subviews, [AGENT_SUBVIEW_ANSWER])
+        self.assertEqual(window.subviews, [])
         self.assertTrue(entry.focused)
         self.assertEqual(entry.selected, (0, -1))
 

@@ -219,6 +219,8 @@ def activate(application):
     if '--auto' not in sys.argv:
         if '--agent' in sys.argv:
             settings.settings_categories['Agent Model'].set_expanded(True)
+            if '--quick' in sys.argv:
+                settings.profile_selector.set_selected(1)
         controls.present()
         return
 
@@ -226,8 +228,8 @@ def activate(application):
     phase = 0
     unsaved = None
     saved_bytes = None
-    authority_key = ui.AGENT_PROFILE_ASSESS_ARGUMENT
-    law_key = ui.AGENT_PROFILE_LAW
+    authority_key = ui.AGENT_PROFILE_RESEARCH_CACHE
+    law_key = ui.AGENT_PROFILE_ROUTER
     treatment_key = ui.AGENT_PROFILE_SUBSEQUENT_TREATMENT
     quick = PiAgentProfile('synthetic', 'model-3', 'off')
     deep = PiAgentProfile('synthetic', 'model-1', 'high')
@@ -294,8 +296,9 @@ def activate(application):
                 settings.pi_model_row.set_selected(3)  # Long synthetic model label.
                 unsaved = settings._selected_pi_profile()
                 authority = settings.task_checks[authority_key]
-                assert len(settings.task_checks) == 4
-                assert ui.AGENT_PROFILE_RESEARCH_CACHE not in settings.task_checks
+                assert len(settings.task_checks) == 7
+                assert 'follow-ups' in settings.task_checks[law_key].get_tooltip_text()
+                assert settings.task_checks[ui.AGENT_PROFILE_LAW].get_label() == 'Law Question'
                 settings.profile_selector.set_selected(1)
                 assert settings.profile_tasks_label.get_text() == 'Use Quick Review for'
                 assert not authority.get_active()
@@ -305,17 +308,17 @@ def activate(application):
                 assert settings._selected_pi_profile() == quick
                 settings.profile_selector.set_selected(2)
                 assert settings.profile_tasks_label.get_text() == 'Use Deep Review for'
-                assert not authority.get_active() and authority.get_label() == 'Case Question (Quick Review)'
+                assert not authority.get_active() and authority.get_label() == 'This Authority (Quick Review)'
                 settings.pi_model_row.set_selected(2)
                 settings.pi_thinking_row.set_selected(4)
                 assert settings._selected_pi_profile() == deep
                 authority.set_active(True)
                 settings.task_checks[treatment_key].set_active(True)
                 settings.profile_selector.set_selected(1)
-                assert not authority.get_active() and authority.get_label() == 'Case Question (Deep Review)'
+                assert not authority.get_active() and authority.get_label() == 'This Authority (Deep Review)'
                 authority.set_active(True)
                 settings.profile_selector.set_selected(2)
-                assert not authority.get_active() and authority.get_label() == 'Case Question (Quick Review)'
+                assert not authority.get_active() and authority.get_label() == 'This Authority (Quick Review)'
                 choose()
                 assert parent._appeal_fact_pattern_path_override == ALTERNATIVE
                 settings._on_reset_appeal_fact_pattern(None)
