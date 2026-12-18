@@ -6,7 +6,11 @@ Changes are confined to OpenLawLens. Focus was read as a design reference only;
 no Focus imports or changes, dependency/lock changes, Desktop_Files/XREMAP edits,
 production provisioning, settings migration, answer regeneration, or paid runs.
 
-## Ownership and deterministic assembly
+## Current Law sessions
+
+[Unified Law](law-session.md) supersedes the fixed-only launch and assignment directions below for new Law conversations. One authorized model reads one of three advertised skill files. The other fixed launches and historical workflow IDs remain supported.
+
+## Ownership and deterministic assembly (fixed workflows)
 
 Each new embedded launch validates a mode/workflow pair and fixed readable,
 nonempty resources before Pi execution. An explicit profile key wins; absent

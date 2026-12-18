@@ -34,7 +34,8 @@ class Window:
         for name in self.for_name:
             setattr(self, name, getattr(ui.OpenLawLensWindow, name).__get__(self))
         self._set_status = Mock()
-        self._prepare_agent_question = Mock()
+        self._prepare_law = Mock()
+        self.client, self.prior_briefs = Mock(), Mock()
         self._launch_agent_with_prompt_ready = Mock()
         self._appeal_fact_pattern_path = Mock(side_effect=AssertionError('no source validation'))
         self._write_prompt_file = Mock(side_effect=AssertionError('no prompt'))
@@ -197,8 +198,7 @@ class TaskPrerequisiteTests(unittest.TestCase):
         w = self.window
         w._reader_authority_view = object()
         for standalone in (False, True):
-            for mode in (ui.AGENT_MODE_GENERAL, ui.AGENT_MODE_AUTHORITY, ui.AGENT_MODE_BRIEF,
-                         ui.AGENT_MODE_APPEAL, 'treatment'):
+            for mode in (ui.AGENT_MODE_GENERAL, ui.AGENT_MODE_APPEAL, 'treatment'):
                 with self.subTest(standalone=standalone, mode=mode), patch.object(ui, 'standalone', return_value=standalone):
                     self.token = ''
                     self.catalog.return_value = PiRuntimeCatalog((), None, 'medium')
@@ -209,13 +209,13 @@ class TaskPrerequisiteTests(unittest.TestCase):
                     else:
                         w._on_agent_launch(None)
                     self.drain()
-                    expected = tasks.Reason.MODELS_EMPTY if mode in (ui.AGENT_MODE_AUTHORITY, ui.AGENT_MODE_BRIEF) else tasks.Reason.TOKEN
+                    expected = tasks.Reason.MODELS_EMPTY if mode == ui.AGENT_MODE_GENERAL else tasks.Reason.TOKEN
                     self.assertEqual(w._set_status.call_args.args[0], tasks.MESSAGES[expected])
                     self.assertEqual(w.answer, 'Existing answer')
                     self.assertIs(w.session, original_session)
                     self.assertEqual(w.followup, 'Existing follow-up')
                     self.assertEqual(w.agent_question_entry.get_text(), 'Question?')
-        w._prepare_agent_question.assert_not_called()
+        w._prepare_law.assert_not_called()
         w._appeal_fact_pattern_path.assert_not_called()
         w._write_prompt_file.assert_not_called()
         w._create_agent_workspace.assert_not_called()
@@ -244,8 +244,8 @@ class TaskPrerequisiteTests(unittest.TestCase):
         self.token = 'synthetic-token'
         w._on_agent_launch(None)
         self.drain()
-        w._prepare_agent_question.assert_called_once_with(ui.AGENT_MODE_GENERAL, 'Question?')
-        self.catalog.assert_called_once()
+        w._prepare_law.assert_called_once_with('Question?', None, w.prior_briefs, w.client.library.path)
+        self.assertEqual(self.catalog.call_count, 2)  # Neither submission needs a token yet.
 
     def test_newer_request_close_and_settings_reject_stale_callbacks(self):
         for invalidate in ('newer', 'close', 'model', 'token'):
@@ -263,9 +263,9 @@ class TaskPrerequisiteTests(unittest.TestCase):
                     self.token += '-changed'
                 self.drain()
                 if invalidate == 'newer':
-                    w._prepare_agent_question.assert_called_once_with(ui.AGENT_MODE_GENERAL, 'New question')
+                    w._prepare_law.assert_called_once_with('New question', None, w.prior_briefs, w.client.library.path)
                 else:
-                    w._prepare_agent_question.assert_not_called()
+                    w._prepare_law.assert_not_called()
 
     def test_deferred_parent_close_does_not_disable_future_requests(self):
         w = self.window
@@ -276,7 +276,7 @@ class TaskPrerequisiteTests(unittest.TestCase):
         self.assertFalse(getattr(w, '_agent_requests_closed', False))
         w._on_agent_launch(None)
         self.drain()
-        w._prepare_agent_question.assert_called_once()
+        w._prepare_law.assert_called_once()
 
     def test_preparation_callback_and_final_launch_keep_original_generation(self):
         w = self.window

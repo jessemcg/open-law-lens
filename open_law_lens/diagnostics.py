@@ -13,13 +13,14 @@ from .paths import RESOURCE_ROOT, standalone
 RESOURCES = (
     "scripts/open-law-lens-agent-vte.sh", "scripts/stage-pi-settings.py", "scripts/open-law-lens-standalone.sh", "scripts/standalone-runtime.py",
     ".pi/SYSTEM.md", ".pi/extensions/open-law-lens-followup-bridge.ts",
+    ".pi/extensions/open-law-lens-law-session.ts", "open_law_lens/law_session.py", "open_law_lens/law_command.py",
     *[f".pi/skills/{name}/SKILL.md" for name in (
         "legal-researcher", "law-question", "this-authority", "prior-briefs",
         "case-assessment", "subsequent-treatment", "argument-analysis")],
     "open-law-lens-icon.png", "open-law-lens-icon.svg", "open-law-lens-icon-symbolic.svg",
     "scripts/open-law-lens.desktop.in",
     *[f"open_law_lens/icons/hicolor/scalable/actions/{name}-symbolic.svg" for name in (
-        "argument-analysis", "cafe", "clipboard", "file-cabinet", "highlighter", "library", "license")],
+        "clipboard", "highlighter", "citation-tree")],
 )
 
 

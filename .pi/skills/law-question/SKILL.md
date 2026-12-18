@@ -1,6 +1,6 @@
 ---
 name: law-question
-description: App-selected California Law Question workflow for embedded Open Law Lens sessions.
+description: Research governing California law beyond one document. Use for legal standards, application, exceptions, or finding and verifying authorities, even when an opinion is open.
 disable-model-invocation: true
 ---
 

@@ -46,22 +46,23 @@ class PriorBriefAppTests(unittest.TestCase):
             indexed_at="2026-07-29T00:00:00+00:00",
         )
 
-    def test_speech_brief_dbus_action_submits_brief_mode(self) -> None:
+    def test_speech_new_question_only_dispatches_law(self) -> None:
         calls: list[str] = []
         window = type(
             "Window",
             (),
-            {"submit_speech_question": lambda _self, mode: calls.append(mode)},
+            {"submit_speech_question": lambda _self: calls.append('law')},
         )()
         app = type("App", (), {"_main_window": lambda _self: window})()
 
-        OpenLawLensApp._on_submit_speech_brief_question(  # type: ignore[arg-type]
+        OpenLawLensApp._on_submit_speech_law_question(  # type: ignore[arg-type]
             app,
             object(),
             None,
         )
 
-        self.assertEqual(calls, ["brief"])
+        self.assertEqual(calls, ['law'])
+        self.assertFalse(hasattr(OpenLawLensApp, '_on_submit_speech_brief_question'))
 
     def test_following_brief_link_adds_brief_to_cache_before_display(self) -> None:
         brief = PriorBrief(

@@ -34,6 +34,7 @@ MESSAGES = {
 @dataclass(frozen=True)
 class Result:
     reason: Reason | None = None
+    profile: PiAgentProfile | None = None
 
     @property
     def message(self) -> str:
@@ -71,4 +72,5 @@ def model_check(profile: PiAgentProfile | None) -> Result:
     )
     if selected not in {model.settings_key for model in catalog.models}:
         return Result(Reason.MODEL)
-    return Result()
+    # Pin the authorized default pair as well; empty effort still inherits Pi.
+    return Result(profile=profile or PiAgentProfile(*selected, ''))

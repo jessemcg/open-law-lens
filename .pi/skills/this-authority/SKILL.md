@@ -1,6 +1,6 @@
 ---
 name: this-authority
-description: Answer questions and follow-ups about the single case, statute, or court rule displayed when the question was submitted.
+description: Interpret only the displayed edition of a case, statute, or court rule. Use for what this court held, how it reasoned, or what this text says, without outside research.
 disable-model-invocation: true
 ---
 

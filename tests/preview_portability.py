@@ -53,14 +53,14 @@ def activate(application):
     window._agent_answer_buffer.set_text('Synthetic saved answer — preserved.')
     window.agent_question_entry.set_text('Synthetic legal question?')
     window._on_agent_launch(None)
-    assert window._composer_message_label.get_text() == MESSAGES[Reason.TOKEN]
+    assert window._composer_message_label.get_text() == MESSAGES[Reason.PI_MISSING]
     settings = ui.SettingsWindow(window)
     settings.set_title("Synthetic Quiet Settings")
     settings.present()
     phase = 0
     deadline = time.monotonic() + 20
     ready = Mock()
-    window._prepare_agent_question = ready
+    window._prepare_law = ready
 
     def check():
         nonlocal settings, phase
@@ -103,7 +103,7 @@ def activate(application):
                 assert buffer.get_text(buffer.get_start_iter(), buffer.get_end_iter(), True) == 'Synthetic saved answer — preserved.'
                 ready.assert_not_called()
                 assert len(application.get_windows()) == 1
-                print(f'PASS quiet/repeated startup; no diagnostics action/window; token/Pi/VTE/model messages; preserved question/answer; token-free reader/local search; Settings Save/reopen; Libertine O/14 defaults and explicit Noto Serif/11; synthetic root={ROOT}', flush=True)
+                print(f'PASS quiet/repeated startup; no diagnostics action/window; deferred token and Pi/VTE/model messages; preserved question/answer; token-free reader/local search; Settings Save/reopen; Libertine O/14 defaults and explicit Noto Serif/11; synthetic root={ROOT}', flush=True)
                 if '--hold' not in sys.argv:
                     application.quit()
                 return False

@@ -157,15 +157,15 @@ class ConfigTests(unittest.TestCase):
             save_config(load_config(path), path)
             self.assertNotIn('agent_runtime_profiles', json.loads(path.read_text()))
 
-    def test_quick_tasks_suggest_this_authority_only_when_absent_and_not_deep(self):
+    def test_quick_tasks_do_not_suggest_a_source(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / 'config.json'
-            self.assertEqual(load_config(path).quick_review_tasks, {'research_cache'})
+            self.assertFalse(load_config(path).quick_review_tasks)
             self.assertIsNone(load_config(path).quick_review_profile)
             self.assertFalse(path.exists())
             for raw, expected in (
-                ({'unrelated': True}, {'research_cache'}),
-                ({'deep_review_tasks': ['law']}, {'research_cache'}),
+                ({'unrelated': True}, set()),
+                ({'deep_review_tasks': ['law']}, set()),
                 ({'deep_review_tasks': ['research_cache']}, set()),
                 ({'quick_review_tasks': []}, set()),
                 ({'quick_review_tasks': None}, set()),
@@ -213,7 +213,7 @@ class ConfigTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / 'config.json'
             first = load_config(path)
-            self.assertEqual(first.quick_review_tasks, {'research_cache'})
+            self.assertFalse(first.quick_review_tasks)
             quick = PiAgentProfile('synthetic', 'fast', 'off')
             save_config(replace(first, quick_review_tasks=frozenset(), quick_review_profile=quick), path)
             self.assertEqual(json.loads(path.read_bytes())['quick_review_tasks'], [])

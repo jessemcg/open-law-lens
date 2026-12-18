@@ -17,11 +17,9 @@ from open_law_lens.app import (
     AGENT_MODE_BRIEF,
     AGENT_MODE_AUTHORITY,
     AGENT_MODE_GENERAL,
-    AGENT_MODE_ICONS,
     AGENT_PROFILE_BY_MODE,
     AGENT_SUBVIEW_ANSWER,
     AGENT_SUBVIEW_SESSION,
-    ComposerControls,
     QUERY_MODE_BRIEF_SEARCH,
     QUERY_MODE_LABELS,
     QUERY_MODE_PRESENTATION,
@@ -178,28 +176,6 @@ class AppReaderPayloadTests(unittest.TestCase):
             OpenLawLensWindow._brief_phrase_search_worker(window, 'phrase', 1)
         old.search_phrase_briefs.assert_called_once_with('phrase')
         new.search_phrase_briefs.assert_not_called()
-
-    def test_brief_agent_preparation_keeps_one_library_during_folder_change(self) -> None:
-        old, new = Mock(), Mock()
-        brief = SimpleNamespace(title='Old brief', document_date='', source_path='/tmp/old.odt',
-                                text='Pinned old corpus', brief_id='a' * 64)
-        old.count.return_value = 1
-        old.list_briefs.return_value = [brief]
-        old.backup.return_value = Path('/tmp/workspace/prior_briefs.sqlite3')
-        window = SimpleNamespace(prior_briefs=old,
-            _create_agent_workspace=Mock(return_value=Path('/tmp/workspace')),
-            _compose_brief_agent_prompt=Mock(return_value='literal question'),
-            _write_prompt_file=Mock(return_value=Path('/tmp/prompt.txt')),
-            _finish_brief_agent_prepare=Mock(), _set_status=Mock())
-        old.sync.side_effect = lambda: (
-            setattr(window, 'prior_briefs', new), SimpleNamespace(errors=()))[1]
-        with patch('open_law_lens.app.GLib.idle_add') as publish:
-            window._agent_prepare_idle = ui.GLib.idle_add
-            OpenLawLensWindow._prepare_brief_agent_worker(window, 'Question?')
-        old.backup.assert_called_once()
-        old.list_briefs.assert_called_once()
-        new.backup.assert_not_called()
-        self.assertEqual(publish.call_args.args[3][0].text, 'Pinned old corpus')
 
     def test_application_registers_brief_search_shortcut(self) -> None:
         app = OpenLawLensApp()
@@ -575,6 +551,7 @@ class AppReaderPayloadTests(unittest.TestCase):
                 lambda: OpenLawLensWindow._sync_agent_subviews(window)
             )
 
+            window._update_thread = MethodType(OpenLawLensWindow._update_thread, window)
             window._agent_mode = AGENT_MODE_GENERAL
             window._case_agent_text_sources = []
             window._set_composer_idle = lambda: None
@@ -711,283 +688,27 @@ class AppReaderPayloadTests(unittest.TestCase):
         self.assertFalse(window.reader_source_label.visible)
         self.assertFalse(window.reader_header_box.visible)
 
-    def test_prior_brief_agent_uses_bundled_library_icon(self) -> None:
-        icon_ref = resources.files("open_law_lens").joinpath(
-            "icons",
-            "hicolor",
-            "scalable",
-            "actions",
-            "library-symbolic.svg",
-        )
-
-        self.assertEqual(AGENT_MODE_ICONS[AGENT_MODE_BRIEF], "library-symbolic")
-        self.assertTrue(icon_ref.is_file())
-        self.assertIn("<svg", icon_ref.read_text(encoding="utf-8"))
-
-    def test_query_mode_presentation_centralizes_composer_copy(self) -> None:
-        self.assertEqual(
-            QUERY_MODE_PRESENTATION[AGENT_MODE_GENERAL],
-            {
-                "placeholder": "Ask a California law question",
-                "description": "Research California law.",
-                "submit": "Ask",
-            },
-        )
-        self.assertEqual(
-            QUERY_MODE_PRESENTATION[AGENT_MODE_AUTHORITY]["description"],
-            "Uses only the case, statute, or court rule displayed in the reader.",
-        )
-        self.assertEqual(
-            QUERY_MODE_PRESENTATION[AGENT_MODE_BRIEF]["description"],
-            "Search indexed prior briefs.",
-        )
-        self.assertEqual(
-            QUERY_MODE_PRESENTATION[QUERY_MODE_BRIEF_SEARCH],
-            {
-                "placeholder": "Search an exact phrase across prior briefs",
-                "description": "Exact-phrase local search; does not use the Agent.",
-                "submit": "Search",
-            },
-        )
-
-    def test_query_mode_labels_include_local_brief_search(self) -> None:
-        self.assertEqual(
-            [
-                QUERY_MODE_LABELS[AGENT_MODE_GENERAL],
-                QUERY_MODE_LABELS[AGENT_MODE_AUTHORITY],
-                QUERY_MODE_LABELS[AGENT_MODE_BRIEF],
-                QUERY_MODE_LABELS[QUERY_MODE_BRIEF_SEARCH],
-            ],
-            [
-                "Law",
-                "This Authority",
-                "Prior Briefs",
-                "Search Briefs",
-            ],
-        )
-        self.assertEqual(
-            AGENT_MODE_ICONS[QUERY_MODE_BRIEF_SEARCH],
-            "system-search-symbolic",
-        )
-
-    def test_query_scope_strip_has_four_consecutive_modes(self) -> None:
-        class DummyWindow:
-            def _build_agent_mode_button(self, mode: str) -> Gtk.ToggleButton:
-                return Gtk.ToggleButton(label=mode)
-
-        strip = OpenLawLensWindow._build_query_action_strip(  # type: ignore[arg-type]
-            DummyWindow()
-        )
-        children: list[Gtk.Widget] = []
-        child = strip.get_first_child()
-        while child is not None:
-            children.append(child)
-            child = child.get_next_sibling()
-
-        self.assertEqual(
-            [button.get_label() for button in children],
-            [AGENT_MODE_GENERAL, AGENT_MODE_AUTHORITY, AGENT_MODE_BRIEF,
-             QUERY_MODE_BRIEF_SEARCH],
-        )
-        self.assertEqual(len(children), 4)
-        self.assertTrue(all(isinstance(child, Gtk.ToggleButton) for child in children))
-
-    def test_composer_places_case_question_and_argument_analysis_after_intact_scope_strip(self) -> None:
-        class DummyWindow:
-            def _build_query_action_strip(self) -> Gtk.Widget:
-                return OpenLawLensWindow._build_query_action_strip(self)  # type: ignore[arg-type]
-
-            _build_agent_mode_button = OpenLawLensWindow._build_agent_mode_button
-            _build_argument_analysis_button = OpenLawLensWindow._build_argument_analysis_button
-            _on_argument_analysis_clicked = Mock()
-            _build_labeled_icon = staticmethod(OpenLawLensWindow._build_labeled_icon)
-            _on_agent_mode_button_toggled = OpenLawLensWindow._on_agent_mode_button_toggled
-            _set_agent_mode = OpenLawLensWindow._set_agent_mode
-            _scope_presentation = OpenLawLensWindow._scope_presentation
-            _refresh_agent_followup_state = OpenLawLensWindow._refresh_agent_followup_state
-
-            def __init__(self) -> None:
-                self._agent_mode_buttons = {}
-                self._selected_agent_mode = AGENT_MODE_GENERAL
-                self._agent_mode_toggle_guard = False
-                self._agent_followup_session_active = Mock(return_value=False)
-                self._set_composer_idle = Mock()
-                self._clear_brief_search_session = Mock()
-                self._on_agent_launch = Mock()
-
-            def _on_agent_question_changed(self, *_args: object) -> None:
-                pass
-
-            def _on_agent_followup_activate(self, *_args: object) -> None:
-                pass
-
-            def _on_agent_followup_changed(self, *_args: object) -> None:
-                pass
-
-        window = DummyWindow()
-        composer = OpenLawLensWindow._build_agent_ask_bar(window)  # type: ignore[arg-type]
-        controls = composer.get_first_child()
-        self.assertIsInstance(controls, Gtk.FlowBox)
-        self.assertTrue(controls.has_css_class("composer-controls"))
-        self.assertFalse(controls.get_focusable())
-        self.assertEqual(controls.get_selection_mode(), Gtk.SelectionMode.NONE)
-        self.assertEqual(controls.get_min_children_per_line(), 1)
-        self.assertEqual(controls.get_max_children_per_line(), 2)
-        strip_wrapper = controls.get_child_at_index(0)
-        question_wrapper = controls.get_child_at_index(1)
-        self.assertIsNone(controls.get_child_at_index(2))
-        self.assertFalse(strip_wrapper.get_focusable())
-        self.assertFalse(question_wrapper.get_focusable())
-        strip = strip_wrapper.get_child()
-        case_workflows = question_wrapper.get_child()
-        question_button = case_workflows.get_first_child()
-        analysis_button = question_button.get_next_sibling()
-        self.assertIsInstance(analysis_button, Gtk.Button)
-        content = analysis_button.get_child()
-        self.assertEqual(content.get_last_child().get_text(), 'Scrutinize Arguments')
-        self.assertEqual(content.get_first_child().get_icon_name(), 'argument-analysis-symbolic')
-        self.assertIsNone(analysis_button.get_next_sibling())
-        analysis_button.emit('clicked')
-        window._on_argument_analysis_clicked.assert_called_once_with(analysis_button)
-        self.assertEqual(
-            [strip.get_first_child().get_child().get_last_child().get_text(),
-             strip.get_first_child().get_next_sibling().get_child().get_last_child().get_text()],
-            ["Law", "This Authority"],
-        )
-        self.assertEqual(strip.get_last_child().get_child().get_last_child().get_text(),
-                         "Search Briefs")
-        self.assertIsInstance(question_button, Gtk.ToggleButton)
-        self.assertEqual(question_button.get_child().get_last_child().get_text(),
-                         "Case Question")
-        self.assertFalse(question_button.has_css_class("composer-case-question"))
-        self.assertEqual(len(window._agent_mode_buttons), 5)
-        for button in window._agent_mode_buttons.values():
-            self.assertIsInstance(button, Gtk.ToggleButton)
-            self.assertTrue(button.has_css_class("composer-scope-button"))
-        status_row = controls.get_next_sibling()
-        self.assertIsInstance(status_row, Gtk.Box)
-        choice_slot = status_row.get_next_sibling()
-        self.assertIs(choice_slot, window._argument_analysis_choice_slot)
-        self.assertFalse(choice_slot.get_visible())
-        self.assertIs(choice_slot.get_next_sibling(), window._agent_ask_row)
-        self.assertEqual(window._selected_agent_mode, AGENT_MODE_GENERAL)
-        for mode, button in window._agent_mode_buttons.items():
-            with self.subTest(mode=mode):
-                button.emit("clicked")
-                self.assertEqual(window._selected_agent_mode, mode)
-                self.assertEqual(
-                    [name for name, item in window._agent_mode_buttons.items()
-                     if item.get_active()],
-                    [mode],
-                )
-                self.assertEqual(
-                    [name for name, item in window._agent_mode_buttons.items()
-                     if item.has_css_class("focus-ai-view-active")],
-                    [mode],
-                )
-                self.assertEqual(
-                    window._agent_followup_entry.get_visible(),
-                    mode not in (QUERY_MODE_BRIEF_SEARCH, AGENT_MODE_APPEAL),
-                )
-                # Clicking the selected mode cannot leave all five inactive.
-                button.emit("clicked")
-                self.assertTrue(button.get_active())
-                self.assertEqual(
-                    sum(item.get_active() for item in window._agent_mode_buttons.values()),
-                    1,
-                )
-                window._on_agent_launch.assert_not_called()
-
-    def test_composer_css_scopes_wrapper_reset_and_uniform_button_states(self) -> None:
-        import cairo
-        from gi.repository import Adw
-
-        Adw.init()
-
-        def paint(widget: Gtk.Widget) -> bytes:
-            surface = cairo.ImageSurface(cairo.FORMAT_ARGB32, 100, 40)
-            Gtk.render_background(widget.get_style_context(), cairo.Context(surface),
-                                  0, 0, 100, 40)
-            surface.flush()
-            offset = 20 * surface.get_stride() + 50 * 4
-            return bytes(surface.get_data()[offset:offset + 4])
-
-        controls = ComposerControls()
-        controls.add_css_class("composer-controls")
-        strip = Gtk.Box()
-        controls.insert(strip, -1)
-        buttons = []
-        for index in range(5):
-            button = Gtk.ToggleButton(label="Mode")
-            button.add_css_class("flat")
-            button.add_css_class("composer-scope-button")
-            if index < 4:
-                strip.append(button)
-            else:
-                controls.insert(button, -1)
-            buttons.append(button)
-        unrelated = Gtk.FlowBox()
-        unrelated.insert(Gtk.Button(label="Unrelated"), -1)
-        unrelated_wrapper = unrelated.get_child_at_index(0)
-        unrelated_wrapper.set_state_flags(Gtk.StateFlags.PRELIGHT, True)
-        original_hover = paint(unrelated_wrapper)
-        original_padding = unrelated_wrapper.get_style_context().get_padding()
-        owner = SimpleNamespace(_css_provider=None)
-        try:
-            with patch("open_law_lens.app.load_config", return_value=AppConfig()):
-                OpenLawLensWindow._install_css(owner)  # type: ignore[arg-type]
-            for index in range(2):
-                wrapper = controls.get_child_at_index(index)
-                for flags in (Gtk.StateFlags.NORMAL, Gtk.StateFlags.PRELIGHT,
-                              Gtk.StateFlags.ACTIVE, Gtk.StateFlags.SELECTED,
-                              Gtk.StateFlags.SELECTED | Gtk.StateFlags.PRELIGHT):
-                    wrapper.set_state_flags(flags, True)
-                    self.assertEqual(paint(wrapper), bytes(4))
-                    padding = wrapper.get_style_context().get_padding()
-                    self.assertEqual((padding.left, padding.right), (0, 0))
-                    self.assertEqual((padding.top, padding.bottom),
-                                     (original_padding.top, original_padding.bottom))
-                    border = wrapper.get_style_context().get_border()
-                    self.assertEqual((border.top, border.right, border.bottom, border.left),
-                                     (0, 0, 0, 0))
-            self.assertEqual(paint(unrelated_wrapper), original_hover)
-            padding = unrelated_wrapper.get_style_context().get_padding()
-            self.assertEqual((padding.top, padding.right, padding.bottom, padding.left),
-                             (original_padding.top, original_padding.right,
-                              original_padding.bottom, original_padding.left))
-            for selected in (False, True):
-                colors = []
-                for flags in (Gtk.StateFlags.NORMAL, Gtk.StateFlags.PRELIGHT,
-                              Gtk.StateFlags.ACTIVE):
-                    for button in buttons:
-                        if selected:
-                            button.add_css_class("focus-ai-view-active")
-                        else:
-                            button.remove_css_class("focus-ai-view-active")
-                        button.set_state_flags(flags, True)
-                    samples = [paint(button) for button in buttons]
-                    self.assertTrue(all(sample == samples[0] for sample in samples))
-                    colors.append(samples[0])
-                if selected:
-                    self.assertEqual(colors[0], colors[1])
-                    self.assertEqual(colors[0], colors[2])
-                    self.assertGreater(colors[0][3], 0)
-                else:
-                    self.assertNotEqual(colors[0], colors[1])  # native local hover
-            for button in buttons:
-                button.set_state_flags(Gtk.StateFlags.FOCUSED | Gtk.StateFlags.FOCUS_VISIBLE,
-                                       True)
-                snapshot = Gtk.Snapshot()
-                snapshot.render_focus(button.get_style_context(), 0, 0, 100, 40)
-                outline = snapshot.to_node()
-                self.assertIsNotNone(outline)
-                self.assertEqual(list(outline.get_widths()), [2] * 4)
-                self.assertTrue(all(color.alpha > 0 for color in outline.get_colors()))
-        finally:
-            if owner._css_provider is not None:
-                Gtk.StyleContext.remove_provider_for_display(
-                    Gdk.Display.get_default(), owner._css_provider
-                )
+    def test_menu_scopes_and_inline_filing_action(self):
+        window = SimpleNamespace(_selected_agent_mode=AGENT_MODE_GENERAL, _agent_active=False,
+                                 _on_argument_analysis_clicked=Mock(), _clear_brief_search_session=Mock())
+        for name in ('_on_composer_choice', '_scope_presentation', '_set_agent_mode', '_agent_followup_session_active',
+                     '_refresh_agent_followup_state', '_set_composer_idle', '_set_composer_message',
+                     '_focus_entry_and_select_text', '_on_agent_followup_changed', '_on_agent_followup_activate',
+                     '_on_agent_launch', '_on_agent_question_changed'):
+            setattr(window, name, MethodType(getattr(OpenLawLensWindow, name), window))
+        composer = OpenLawLensWindow._build_agent_ask_bar(window)
+        self.assertFalse(window._composer_message_row.get_visible())
+        self.assertFalse(window._agent_followup_entry.get_visible())
+        self.assertEqual(window.agent_question_entry.get_placeholder_text(), 'Ask a question…')
+        item = window._agent_mode_menu.get_popover().get_child().get_first_child()
+        for label in ('Law', 'Search Briefs', 'Case Question', 'Scrutinize Arguments'):
+            self.assertEqual(item.get_label(), label)
+            item.emit('clicked')
+            item = item.get_next_sibling()
+        self.assertIsNone(item)
+        self.assertEqual(window._agent_mode_menu.get_label(), 'Case Question')
+        window._on_argument_analysis_clicked.assert_called_once()
+        self.assertTrue(composer.get_hexpand())
 
     def test_question_changes_clear_inline_error(self) -> None:
         idle = MagicMock()
@@ -1033,7 +754,7 @@ class AppReaderPayloadTests(unittest.TestCase):
         row = FakeRow()
         window = SimpleNamespace(
             _agent_followup_entry=entry,
-            _agent_ask_row=row,
+            _agent_ask_row=row, agent_question_entry=Mock(),
             _selected_agent_mode=QUERY_MODE_BRIEF_SEARCH,
             _agent_followup_session_active=lambda: True,
             _live_agent_workflow_label=lambda: "Law",
@@ -1052,7 +773,7 @@ class AppReaderPayloadTests(unittest.TestCase):
         OpenLawLensWindow._refresh_agent_followup_state(window)  # type: ignore[arg-type]
         self.assertTrue(entry.visible)
         self.assertTrue(row.homogeneous)
-        self.assertTrue(entry.sensitive)
+        window.agent_question_entry.set_placeholder_text.assert_called_with('New question')
         self.assertIn("Law", entry.tooltip)
 
     def test_followup_submission_reveals_session_and_keeps_question(self) -> None:
@@ -1095,7 +816,7 @@ class AppReaderPayloadTests(unittest.TestCase):
         entry = FakeEntry("And the father?")
         terminal = FakeTerminal()
         window = SimpleNamespace(
-            _agent_followup_generation=5,
+            _agent_followup_generation=5, agent_question_entry=Mock(),
             _agent_answer_turn_count=1,
             _sync_agent_subviews=lambda: None,
             _agent_followup_pending=True,
@@ -1182,8 +903,8 @@ class AppReaderPayloadTests(unittest.TestCase):
 
         entry = FakeEntry()
         window = SimpleNamespace(
-            _agent_output_collapsed=True,
-            _agent_followup_entry=entry,
+            _agent_output_collapsed=True, _set_agent_mode=Mock(),
+            _agent_followup_entry=entry, _agent_followup_session_active=lambda: True,
             subviews=[],
         )
         window._set_agent_subview = lambda name: window.subviews.append(name)
@@ -2440,42 +2161,6 @@ class AppReaderPayloadTests(unittest.TestCase):
         self.assertIn(str(fact_export.text_path), with_context)
         self.assertIn("Selected; available.", with_context)
 
-    def test_general_agent_worker_does_not_export_socf(self) -> None:
-        class DummyWindow:
-            def _create_agent_workspace(self) -> Path:
-                return Path("/tmp/workspace")
-
-            def _compose_general_agent_prompt(self, *args: object) -> str:
-                self.compose_args = args
-                return "prompt"
-
-            def _write_prompt_file(self, _prompt: str) -> Path:
-                return Path("/tmp/prompt.txt")
-
-            def _finish_general_agent_prepare(self, *args: object) -> bool:
-                return False
-
-            def _set_status(self, status: str) -> None:
-                self.status = status
-
-        window = DummyWindow()
-        with (
-            patch("open_law_lens.app.export_fact_pattern") as export,
-            patch("open_law_lens.app.GLib.idle_add") as idle_add,
-        ):
-            window._agent_prepare_idle = ui.GLib.idle_add
-            OpenLawLensWindow._prepare_general_agent_worker(  # type: ignore[arg-type]
-                window, "What law applies?"
-            )
-
-        export.assert_not_called()
-        self.assertEqual(window.compose_args, ("What law applies?",))
-        idle_add.assert_called_once_with(
-            window._finish_general_agent_prepare,
-            Path("/tmp/prompt.txt"),
-            Path("/tmp/workspace"),
-        )
-
     def test_current_case_socf_load_ignores_stale_results(self) -> None:
         resolved = CurrentCaseSocf(
             case_name="B123456_Test",
@@ -2846,16 +2531,12 @@ class AppReaderPayloadTests(unittest.TestCase):
             [(Path("/tmp/prompt.txt"), Path("/tmp/workspace"), "appeal")],
         )
 
-    def test_case_question_scope_uses_bundled_cafe_icon(self) -> None:
-        self.assertEqual(AGENT_MODE_ICONS[AGENT_MODE_APPEAL], "cafe-symbolic")
+    def test_case_question_scope_copy(self) -> None:
         self.assertEqual(
             QUERY_MODE_PRESENTATION[AGENT_MODE_APPEAL]["placeholder"],
             "Enter the precise legal question for this case",
         )
         self.assertEqual(QUERY_MODE_LABELS[AGENT_MODE_APPEAL], "Case Question")
-        self.assertTrue(resources.files("open_law_lens").joinpath(
-            "icons", "hicolor", "scalable", "actions", "cafe-symbolic.svg"
-        ).is_file())
 
     @patch('open_law_lens.app._AGENT_REQUEST', new=SimpleNamespace(get=lambda: ('synthetic',)))
     def test_custom_appeal_issue_uses_current_fact_pattern(self) -> None:
@@ -3988,7 +3669,7 @@ class AppReaderPayloadTests(unittest.TestCase):
 
     def test_case_number_cluster_lookup_forces_slip_worker(self) -> None:
         class ImmediateThread:
-            def __init__(self, *, target: object, args: tuple[object, ...], daemon: bool = False) -> None:
+            def __init__(self, *, target: object, args: tuple[object, ...] = (), daemon: bool = False) -> None:
                 self.target = target
                 self.args = args
 
@@ -4037,6 +3718,7 @@ class AppReaderPayloadTests(unittest.TestCase):
 
         cluster = {"id": 10805052, "case_name_short": "In re L.G."}
         window = DummyWindow(cluster)
+        window._update_thread = MethodType(OpenLawLensWindow._update_thread, window)
 
         with patch("open_law_lens.app.threading.Thread", ImmediateThread):
             OpenLawLensWindow._finish_case_number_cluster_lookup(  # type: ignore[arg-type]
@@ -4059,7 +3741,10 @@ class AppReaderPayloadTests(unittest.TestCase):
                 self._browser_recovery_running = True
                 self._find_paginated_manual_retry = True
                 self._browser_recovery_transient_notice = True
-                self._browser_recovery_cache_generation = None
+                self._browser_recovery_is_current = MethodType(OpenLawLensWindow._browser_recovery_is_current, self)
+                self._browser_recovery_reader_generation = self._case_load_generation = 1
+                self._browser_recovery_cache_generation = 3
+                self._republish_reader_baseline = Mock()
                 self._browser_recovery_query = "10 Cal.App.5th 25"
                 self._browser_recovery_cluster_id = ""
                 self._browser_recovery_citation = ""
@@ -4172,6 +3857,7 @@ class AppReaderPayloadTests(unittest.TestCase):
         window = self._browser_recovery_dummy_window()()  # type: ignore[call-arg]
         busy = self._service_result("busy", message="Another Scholar recovery is already running.")
         OpenLawLensWindow._finish_browser_recovery(window, busy)  # type: ignore[arg-type]
+        window._browser_recovery_cache_generation = window._research_cache_generation
         cancelled = self._service_result("cancelled", message="Scholar recovery was cancelled.")
         OpenLawLensWindow._finish_browser_recovery(window, cancelled)  # type: ignore[arg-type]
 
@@ -5291,6 +4977,8 @@ Opinion text.
                 self._browser_recovery_running = True
                 self._find_paginated_manual_retry = True
                 self._browser_recovery_transient_notice = False
+                self._browser_recovery_is_current = MethodType(OpenLawLensWindow._browser_recovery_is_current, self)
+                self._browser_recovery_reader_generation = self._case_load_generation = 1
                 self._browser_recovery_cache_generation = 1
                 self._browser_recovery_query = "117 Cal.App.5th 379"
                 self._browser_recovery_cluster_id = ""
@@ -5484,7 +5172,7 @@ Opinion text.
 
     def test_lookup_result_can_open_case_without_research_cache_population(self) -> None:
         class ImmediateThread:
-            def __init__(self, *, target: object, args: tuple[object, ...], daemon: bool = False) -> None:
+            def __init__(self, *, target: object, args: tuple[object, ...] = (), daemon: bool = False) -> None:
                 self.target = target
                 self.args = args
                 self.daemon = daemon
@@ -5536,6 +5224,7 @@ Opinion text.
                 "citations": [{"volume": "99", "reporter": "Cal.App.5th", "page": "1"}],
             }
 
+            window._update_thread = MethodType(OpenLawLensWindow._update_thread, window)
             with patch("open_law_lens.app.threading.Thread", ImmediateThread):
                 OpenLawLensWindow._apply_lookup_result(  # type: ignore[arg-type]
                     window,

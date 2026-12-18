@@ -1,6 +1,6 @@
 ---
 name: prior-briefs
-description: App-selected closed-corpus Prior Briefs lookup and comparison workflow for embedded Open Law Lens sessions.
+description: Find or compare the attorney’s own prior advocacy. Use for where I last argued an issue, which brief discussed it, or how my arguments differed, not for governing law.
 disable-model-invocation: true
 ---
 

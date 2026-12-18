@@ -46,14 +46,13 @@ AGENT_PROFILE_ASSESS_ARGUMENT = "assess_argument"
 AGENT_PROFILE_SUBSEQUENT_TREATMENT = "subsequent_treatment"
 TASK_SCRUTINIZE = "scrutinize_arguments"
 REVIEW_TASKS = {
-    AGENT_PROFILE_RESEARCH_CACHE: "This Authority",
     AGENT_PROFILE_LAW: "Law",
-    AGENT_PROFILE_PRIOR_BRIEFS: "Prior Briefs",
     AGENT_PROFILE_ASSESS_ARGUMENT: "Case Question",
     TASK_SCRUTINIZE: "Scrutinize Arguments",
     AGENT_PROFILE_SUBSEQUENT_TREATMENT: "Subsequent Treatment",
 }
-INITIAL_QUICK_REVIEW_TASKS = frozenset({AGENT_PROFILE_RESEARCH_CACHE})
+STORED_REVIEW_TASKS = frozenset(REVIEW_TASKS) | {AGENT_PROFILE_RESEARCH_CACHE, AGENT_PROFILE_PRIOR_BRIEFS}
+INITIAL_QUICK_REVIEW_TASKS: frozenset[str] = frozenset()
 AGENT_PROFILE_KEYS: tuple[str, ...] = (
     AGENT_PROFILE_LAW,
     AGENT_PROFILE_RESEARCH_CACHE,
@@ -306,7 +305,7 @@ def shared_profile_from_json(raw: dict[str, Any]) -> PiAgentProfile | None:
 def _review_tasks_from_json(value: Any) -> frozenset[str]:
     if not isinstance(value, list):
         return frozenset()
-    return frozenset(task for task in REVIEW_TASKS if task in value)
+    return frozenset(task for task in STORED_REVIEW_TASKS if task in value)
 
 
 def reader_font_css(font_family: str) -> str:
@@ -387,9 +386,9 @@ def save_config(config: AppConfig, path: Path = CONFIG_PATH) -> None:
         CONFIG_KEY_APPEAL_ISSUE_LABELS: normalize_appeal_issue_labels(appeal_issue_labels, appeal_issue_presets),
         CONFIG_KEY_AGENT_RUNTIME_PROFILE: profile_json(config.agent_runtime_profile),
         CONFIG_KEY_DEEP_REVIEW_PROFILE: profile_json(config.deep_review_profile),
-        CONFIG_KEY_DEEP_REVIEW_TASKS: sorted(config.deep_review_tasks & REVIEW_TASKS.keys()),
+        CONFIG_KEY_DEEP_REVIEW_TASKS: sorted(config.deep_review_tasks & STORED_REVIEW_TASKS),
         CONFIG_KEY_QUICK_REVIEW_PROFILE: profile_json(config.quick_review_profile),
-        CONFIG_KEY_QUICK_REVIEW_TASKS: sorted((config.quick_review_tasks - config.deep_review_tasks) & REVIEW_TASKS.keys()),
+        CONFIG_KEY_QUICK_REVIEW_TASKS: sorted((config.quick_review_tasks - config.deep_review_tasks) & STORED_REVIEW_TASKS),
         CONFIG_KEY_READER_FONT_SIZE_PT: coerce_reader_font_size(config.reader_font_size_pt),
         CONFIG_KEY_READER_FONT_FAMILY: normalize_reader_font_family(config.reader_font_family),
         CONFIG_KEY_SEARCH_MATCH_COLOR: normalize_search_color(config.search_match_color, DEFAULT_SEARCH_MATCH_COLOR),

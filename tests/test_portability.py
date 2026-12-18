@@ -242,6 +242,7 @@ for capability in ('agent_workflows', 'pdf_extraction', 'prior_brief_indexing', 
         class InlineThread:
             def __init__(self, *, target, daemon): self.target = target
             def start(self): self.target()
+        parent._update_thread = InlineThread
         with patch.object(ui, 'standalone', return_value=True), \
              patch.object(ui.task_prerequisites.pi_runtime, 'available_pi_runtime_catalog', return_value=catalog), \
              patch.object(ui.task_prerequisites, 'cheap_check', return_value=ui.task_prerequisites.Result()), \

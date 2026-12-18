@@ -1,5 +1,7 @@
 # Open Law Lens run-metrics acceptance
 
+Current unified Law uses a `law_session` launch header and a validated `selected_workflow` on the finish, retained for live follow-ups. There is no separate selection run. See [Law sessions](law-session.md); the earlier fixed-launch results below are not evidence about this gate.
+
 For the additive Open Law Lens CLI/CourtListener producer, see the
 [current research observation contract](research-observation-contract.md).
 The acceptance below is historical.

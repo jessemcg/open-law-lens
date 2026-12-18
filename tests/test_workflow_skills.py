@@ -163,6 +163,16 @@ class WorkflowSkillTests(unittest.TestCase):
             self.assertIn('\ndisable-model-invocation: true\n---\n', text)
             self.assertNotIn('{question}', text)
 
+    def test_law_choices_have_distinct_result_descriptions(self):
+        for name, trigger in (('law-question', 'governing California law beyond one document'),
+                              ('this-authority', 'only the displayed edition'),
+                              ('prior-briefs', 'attorney’s own prior advocacy')):
+            text = (PROJECT / '.pi/skills' / name / 'SKILL.md').read_text()
+            front, body = text.split('\n---\n', 1)
+            self.assertIn(trigger, front.splitlines()[2])
+            self.assertEqual(front.splitlines()[3:], ['disable-model-invocation: true'])
+            self.assertTrue(body.strip())
+
     def test_assembled_contracts(self):
         for _, workflow, _, research in WORKFLOWS:
             text = ' '.join(assembled(workflow).split())

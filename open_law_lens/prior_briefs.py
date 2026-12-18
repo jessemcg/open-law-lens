@@ -15,7 +15,7 @@ from contextlib import contextmanager
 from dataclasses import asdict, dataclass
 from datetime import UTC, date, datetime
 from pathlib import Path
-from typing import Any, Iterator, Literal, Mapping
+from typing import Any, Callable, Iterator, Literal, Mapping
 from xml.etree import ElementTree
 
 from .config import load_config
@@ -667,7 +667,12 @@ class PriorBriefLibrary:
                     "TEXT NOT NULL DEFAULT '[]'"
                 )
 
-    def sync(self) -> PriorBriefSyncResult:
+    def sync(self, *, cancelled: Callable[[], bool] | None = None) -> PriorBriefSyncResult:
+        def check() -> None:
+            if cancelled is not None and cancelled():
+                raise PriorBriefError('Brief indexing cancelled.')
+
+        check()
         if not self.source_dir.is_dir():
             raise PriorBriefError(f"Prior Briefs Folder is unavailable: {self.source_dir}")
         if not os.access(self.source_dir, os.R_OK | os.X_OK):
@@ -676,13 +681,12 @@ class PriorBriefLibrary:
         def scan_error(error: OSError) -> None:
             raise PriorBriefError(f"Unable to scan Prior Briefs Folder: {error}") from error
 
-        files = sorted(
-            (Path(directory) / name
-             for directory, _folders, names in os.walk(self.source_dir, onerror=scan_error)
-             for name in names
-             if name.endswith(".odt") and (Path(directory) / name).is_file()),
-            key=lambda path: path.relative_to(self.source_dir).as_posix().casefold(),
-        )
+        files = []
+        for directory, _folders, names in os.walk(self.source_dir, onerror=scan_error):
+            check()
+            files.extend(Path(directory) / name for name in names
+                         if name.endswith('.odt') and (Path(directory) / name).is_file())
+        files.sort(key=lambda path: path.relative_to(self.source_dir).as_posix().casefold())
         self.ensure()
         added = updated = unchanged = 0
         errors: list[str] = []
@@ -694,6 +698,7 @@ class PriorBriefLibrary:
             }
             current_paths: set[str] = set()
             for source_path in files:
+                check()
                 relative_path = source_path.relative_to(self.source_dir).as_posix()
                 current_paths.add(relative_path)
                 try:
@@ -775,11 +780,13 @@ class PriorBriefLibrary:
                     "VALUES (?, ?, ?, ?, ?)",
                     (row_id, title, case_match.group(1).upper() if case_match else "", document_type_from_name(title), text),
                 )
+            check()
             removed_paths = sorted(set(existing) - current_paths)
             for relative_path in removed_paths:
                 row_id = int(existing[relative_path]["id"])
                 conn.execute("DELETE FROM briefs_fts WHERE rowid = ?", (row_id,))
                 conn.execute("DELETE FROM briefs WHERE id = ?", (row_id,))
+            check()  # Roll back this scan if the launch was superseded.
         return PriorBriefSyncResult(
             total=len(files),
             added=added,

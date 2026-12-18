@@ -376,13 +376,13 @@ class AgentVteWrapperTests(unittest.TestCase):
             "computer-use-linux",
             "node_modules",
         }
-        allowed = {"open-law-lens-followup-bridge.ts"}
+        allowed = {"open-law-lens-followup-bridge.ts", "open-law-lens-law-session.ts"}
         if extensions.exists():
             names = {p.name for p in extensions.iterdir()}
             self.assertLessEqual(
                 names,
                 allowed,
-                "only the app-owned live follow-up bridge may remain",
+                "only the app-owned follow-up bridge and Law gate may remain",
             )
             for vendored_name in vendored:
                 self.assertNotIn(vendored_name, names)
@@ -426,7 +426,7 @@ class AgentVteWrapperTests(unittest.TestCase):
             text,
         )
         self.assertIn(
-            "definition\nor explanation of a legal status, doctrine, test, standard, or term of art",
+            "definition or explanation of a legal status, doctrine, test, standard, or term of art",
             text,
         )
         self.assertIn("least one leading published California case", text)
@@ -484,7 +484,7 @@ class AgentVteWrapperTests(unittest.TestCase):
         # a case extraction plus a normalized citation in the body, and each
         # proposition must trace to a directly extracted case.
         self.assertIn("audit the title, subtitle, and body", text)
-        self.assertIn("successful\n  case extraction and a corresponding normalized case citation", text)
+        self.assertIn("successful case extraction and a corresponding normalized case citation", text)
         self.assertIn("Reconcile opening clauses", text)
         self.assertIn(
             'Preserve every material "except," "unless," "may," "must," and "only"',
@@ -535,6 +535,16 @@ class AgentVteWrapperTests(unittest.TestCase):
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
         path.chmod(0o755)
+
+    def test_law_session_has_no_fallback_when_gate_is_missing(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            env = self._minimal_env(root, 'law_session')
+            env.update(OPEN_LAW_LENS_AGENT_PROFILE_KEY='law', OPEN_LAW_LENS_CLI_BIN='/bin/true',
+                       OPEN_LAW_LENS_CONTROL_SOCKET=str(root / 's'), OPEN_LAW_LENS_CONTROL_NONCE='synthetic')
+            result = subprocess.run(['bash', str(WRAPPER)], env=env, capture_output=True, timeout=10)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertFalse(Path(env['CAPTURE_ARGS']).exists())
 
     def test_missing_cli_fails_before_pi_launch(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:

@@ -277,18 +277,13 @@ intentional design choice. The CLI path keeps the app more responsive, easier to
 install, and less dependent on extra runtime services while still tying legal
 authority lookup to CourtListener APIs and the app's local cache/library model.
 
-There are five Pi-backed workflows (plus local Search Briefs):
+Use **Law** (`Ctrl+Q`) and press Enter. The answering model receives your question and, when eligible, the reader’s **title and citation** at submission. Even a question about your briefs discloses that metadata. The opening request does not include opinion text, a brief list, earlier answers or case facts. The model reads one skill to open one source, then continues in the same session. That read takes a tool turn, not a separate routing call. For mixed questions, ask separately about each source.
 
-- Law: ask a California legal research question. The app-owned instructions direct
-  Pi to search and extract authority through Open Law Lens CLI commands.
-- **This Authority**: open a case, statute, or court rule, then select **This Authority**
-  just after **Law**, or press `Ctrl+Shift+Q`. Press Enter to ask about the entire
-  displayed edition, not just the visible page or selected text. It works without
-  a Research Cache row. A brief, saved answer, or current-case document is not an
-  eligible source. No other authority, brief, answer, or SOCF is included; Pi
-  does not research outside law.
-- **Prior Briefs**: ask a closed-corpus question across the indexed ODT prior-brief
-  archive.
+- “What law governs notice?” uses **Legal Researcher** for governing law, even with an opinion open.
+- “What did this court hold?” uses **This Authority**: the entire displayed edition of a case, statute or court rule, even without a cache entry. Navigating away after Enter does not change it. Briefs, saved answers and case files are not eligible reader sources.
+- “Where did I last argue this?” uses **Prior Briefs**: a private snapshot of your indexed ODT archive, not the opinion. If the chosen source is unavailable, correct the problem and resubmit; Lens does not substitute a different source.
+
+The arrow menu also offers **Search Briefs** (`Ctrl+S`), **Case Question** and **Scrutinize Arguments**. The last opens filing choices without changing the input mode or launching a model. Other targeted workflows remain separate:
 - Case Question: type the precise neutral legal question against an ODT or PDF
   fact pattern. The app extracts the fact pattern into a temporary workspace,
   launches Pi in Appeal mode, and directs it to research California law through
@@ -326,16 +321,7 @@ the shared submit button is gone.
 
 ### Live follow-ups
 
-Law, This Authority, and Prior Briefs use two equal-width composer fields;
-Search Briefs and Case Question show only the main input. **New question…**
-starts a new agent query when you press Enter, using the currently selected
-scope and replacing the current conversation. **Follow up…** continues the
-live Pi conversation when you press Enter. It never invokes the new-query
-launcher, refreshes sources, or
-creates a replacement session. The field shows the live workflow (for example
-Law or This Authority) in its tooltip, so changing the left-hand scope cannot
-silently retarget it, and it preserves the live session's launch context and
-restrictions rather than the currently selected scope.
+Law starts with one full-width question field. Once a live bridge and source are ready, **New question** and **Follow up…** share the row equally. Enter on the left starts a replacement after common checks; Enter on the right continues the same model and source without choosing again. Hover over Follow up to check the workflow. It disappears when the session ends or the bridge is unavailable. Search Briefs and Case Question always show one field. Focusing a live follow-up returns you to the Law row without changing what the conversation can use.
 
 Follow-ups are delivered through an explicitly loaded, non-model-facing Pi
 extension that listens on a private Unix-domain socket under the machine-local
@@ -349,7 +335,7 @@ inline without queueing or steering the current answer. The submitted question
 stays in the field, like the new-question field, until a new question replaces
 it; an ambiguous delivery is never replayed and instead tells you to inspect
 **Session** before retrying. Starting a new question,
-switching profiles, closing the window, or the session exiting invalidates the
+closing the window, or the session exiting invalidates the
 channel and cleans up the application-owned runtime directory. Immediately
 after submission the live **Session** is shown so the run can be watched for
 obvious problems; the view returns to the formatted **Answer** when the run
@@ -359,9 +345,7 @@ because turn identity is tracked independently of answer text.
 The application-level D-Bus action `focus_agent_followup` reveals the composer
 and focuses the follow-up field without submitting. `submit_speech_agent_followup`
 reads `/dev/shm/speech.txt`, normalizes it, and submits it through the same
-controller as Enter. The existing `submit_speech_law_question`,
-`submit_speech_cache_question`, and `submit_speech_brief_question` actions keep
-starting new sessions; `submit_speech_cache_question` now asks about This Authority.
+controller as Enter. Only `submit_speech_law_question` starts a new dictated question. It selects Law and uses the same submission path as Enter. `submit_speech_cache_question`, `submit_speech_brief_question`, and `Ctrl+Shift+Q` are retired.
 A successful `gdbus` activation only means the app
 received the action; the app reports delivery acceptance or failure.
 
@@ -371,7 +355,7 @@ Launch opens only the main app, even without settings, CourtListener credentials
 Pi or model authorization. Saved material and local exact-phrase search do not
 need Agent setup. There is no setup wizard or diagnostics item in the app menu.
 
-Law questions, Case Question and Subsequent Treatment need a CourtListener API
+Governing-law research, Case Question and Subsequent Treatment need a CourtListener API
 token: add it in **Settings → General**, Save, then retry. This Authority and
 Prior Briefs questions do not require that token. All new Agent sessions need Pi,
 GTK 4 VTE terminal support and an available authorized model. If prompted, open
@@ -421,18 +405,7 @@ The GUI, CLI and newly prepared agent snapshots use the same resolver. Existing
 agent sessions keep their original snapshot; changing Settings never retargets
 follow-ups. See [source-location validation](settings-source-locations.md).
 
-**Agent Model** uses **Default** for tasks without a model override. To set up
-**This Authority**, choose **Quick Review** under **Edit profile**, select your
-fastest authorized Pi model, optionally set **Thinking Effort** to **Off** or a
-low supported level, and click **Save**. On first use, **This Authority** starts
-checked unless it's already assigned to **Deep Review**. Updating the app does
-not change which model any task uses: Quick Review has no model until you pick
-one. Quick Review routes requests to your choice; it doesn't guarantee faster
-provider responses.
-
-Use **Deep Review** the same way for tasks you want to run with a different
-model or effort. Both review profiles offer **This Authority**, **Law**,
-**Prior Briefs**, **Case Question**, **Scrutinize Arguments**, and **Subsequent
+**Agent Model** uses **Default** for tasks without a configured override. Under **Edit profile**, choose **Quick Review** or **Deep Review**, select an authorized model and optionally an effort, check **Law** and Save. This one assignment covers all three sources. Old This Authority and Prior Briefs assignments are retained but inactive; neither is promoted to Law. No source is suggested for Quick Review. Both review profiles offer **Law**, **Case Question**, **Scrutinize Arguments**, and **Subsequent
 Treatment**. If a task is assigned to the other profile, its name appears next
 to the task. Checking it moves it to the profile you're editing. To return a
 task to **Default**, uncheck it in the profile that owns it and save; this
@@ -455,10 +428,7 @@ settings remain inactive compatibility data; loading/opening/launching never
 migrates the settings file. **Search Briefs** remains local and launches no Pi.
 See [shared-selection validation](shared-agent-model-validation.md).
 
-There are **no prompt editors or skill pickers**. New sessions automatically get
-`.pi/SYSTEM.md`, shared Legal Researcher when applicable, and exactly one fixed
-app-owned workflow skill. The launcher preloads every required file in that order;
-it does not ask the model to discover/read a skill. Missing/empty instruction
+There are **no prompt editors or skill pickers**. Every session gets `.pi/SYSTEM.md`. Law starts as `law_session:law`, read-only, with three fixed skill descriptions. One complete skill read must be the only opening call. Its result supplies that workflow, Legal Researcher if applicable, and the selected context. The first three rows below are the resulting identities and remain supported fixed launches. Other workflows still preload their instructions. Missing/empty instruction
 files or an invalid workflow/mode pair produce a launch error, without disabling
 ordinary settings or non-agent features. Request builders in
 `open_law_lens/agent_prompts.py` supply only the literal question, exported
@@ -496,10 +466,7 @@ No settings migration, dependency synchronization, or answer regeneration is
 required. See [workflow instruction and Settings validation](workflow-instructions-validation.md)
 for the shipped-prompt mapping, style references, isolated checks, and limitations.
 
-Law, Subsequent Treatment, and Assess Legal Question runs are research-capable.
-The launcher preloads the tracked legal-researcher skill into the disposable
-workspace's system prompt once (instead of passing `--skill` and spending a
-model turn reading the file), and keeps `--no-skills` so no other skills load.
+Governing-law research, Subsequent Treatment, Case Question and filing review use Legal Researcher. The unified Law read includes it with `law-question`; fixed research workflows preload it. Automatic skill discovery stays off.
 No general web-search tool is exposed. Agents route by source through
 an explicit gate in that skill. There is a narrow enactment-only exception,
 reserved for requests that remain entirely textual (current statutory or rule
@@ -620,7 +587,7 @@ Statement of Case and Facts in the reader. **Case Question** uses these facts
 unless you choose another fact pattern. **Law** and **Prior Briefs** do not
 attach the current case.
 
-Click **Scrutinize Arguments** next to **Case Question** in the Lens AI panel.
+Choose **Scrutinize Arguments** from the composer’s arrow menu.
 Lens lists verified appellate briefs and motions for the current case. Select
 a filing, answer **Whose filing is this?** with **Mine** or **Opposing party’s**
 for a brief, then click **Analyze selected filing**. Even a single match requires
@@ -786,8 +753,7 @@ background rendering, and generation guards; it is not exported to the metrics a
 Old saved traces and private settings are untouched.
 
 All Pi-backed modes explicitly load the sibling `../PiRunMetrics/run-collector.ts`
-without changing models, prompts, web access, or tool restrictions. Workflow tags are
-`law`, `research_cache`, `prior_briefs`, `assess_argument`, and `subsequent_treatment`.
+without changing models, prompts, web access, or tool restrictions. Unified launches keep `law_session` on both records. The finish alone can add `selected_workflow` (`law`, `research_cache` or `prior_briefs`), including live follow-ups. Reports use the validated selection without guessing on unfinished or unbound runs. Fixed workflows keep their own tags.
 Local **Search Briefs** launches no Pi process and creates no metric record.
 
 New sessions save content-free operational records inside this project:

@@ -47,6 +47,7 @@ if [[ -z "$workflow" ]]; then
   esac
 fi
 case "$agent_mode:$workflow" in
+  law_session:law) workflow_name=law_session; workflow=law_session ;;
   general:law) workflow_name=law-question ;;
   authority:research_cache) workflow_name=this-authority ;;
   brief:prior_briefs) workflow_name=prior-briefs ;;
@@ -66,7 +67,7 @@ case "$workflow_name" in
   *) export OPEN_LAW_LENS_CASE_RECOVERY=closed ;;
 esac
 workflow_skill="$project_dir/.pi/skills/$workflow_name/SKILL.md"
-if [[ ! -r "$workflow_skill" || ! -s "$workflow_skill" ]]; then
+if [[ $workflow_name != law_session && ( ! -r "$workflow_skill" || ! -s "$workflow_skill" ) ]]; then
   printf 'Required Open Law Lens workflow skill unreadable or empty: %s. Restore the app resources.\n' "$workflow_skill" >&2
   exit 2
 fi
@@ -175,8 +176,24 @@ if [[ "$agent_mode" == "general" || "$agent_mode" == "appeal" ]]; then
   printf '\n' >> "$workspace/.pi/SYSTEM.md"
   cat "$skill" >> "$workspace/.pi/SYSTEM.md"
 fi
-printf '\n' >> "$workspace/.pi/SYSTEM.md"
-cat "$workflow_skill" >> "$workspace/.pi/SYSTEM.md"
+if [[ $workflow_name == law_session ]]; then
+  : "${OPEN_LAW_LENS_CONTROL_SOCKET:?Missing Law channel}" "${OPEN_LAW_LENS_CONTROL_NONCE:?Missing Law nonce}"
+  mkdir -p "$workspace/.pi/extensions"
+  gate=open-law-lens-law-session.ts
+  cp "$project_dir/.pi/extensions/$gate" "$workspace/.pi/extensions/"
+  followup_args+=(--extension "$workspace/.pi/extensions/$gate" --no-mcp)
+  for name in law-question prior-briefs this-authority; do
+    mkdir -p "$workspace/.pi/choices/$name"
+    cp "$project_dir/.pi/skills/$name/SKILL.md" "$workspace/.pi/choices/$name/"
+  done
+  cp "$skill" "$workspace/.pi/legal-researcher.md"
+  export OPEN_LAW_LENS_PYTHON="$(dirname "$cli_bin")/python"
+  export OPEN_LAW_LENS_ADAPTER="$project_dir/open_law_lens/law_command.py"
+  [[ -x $OPEN_LAW_LENS_PYTHON && -s $OPEN_LAW_LENS_ADAPTER ]] || exit 2
+else
+  printf '\n' >> "$workspace/.pi/SYSTEM.md"
+  cat "$workflow_skill" >> "$workspace/.pi/SYSTEM.md"
+fi
 export TMPDIR="$workspace/tmp"
 export UV_CACHE_DIR="$workspace/uv-cache"
 export PI_CODING_AGENT_SESSION_DIR="$workspace/pi-sessions"
@@ -185,7 +202,7 @@ export OPEN_LAW_LENS_CACHE_DIR="$cache_root"
 [[ -z "$library_db" ]] || export OPEN_LAW_LENS_LIBRARY_DB="$library_db"
 [[ -z "$prior_briefs_db" ]] || export OPEN_LAW_LENS_PRIOR_BRIEFS_DB="$prior_briefs_db"
 [[ -z "$prior_briefs_dir" ]] || export OPEN_LAW_LENS_PRIOR_BRIEFS_DIR="$prior_briefs_dir"
-if [[ "$workflow_name" == this-authority ]]; then
+if [[ "$workflow_name" == this-authority || "$workflow_name" == law_session ]]; then
   # This workflow has no authorized live Lens data, even when invoked directly.
   export OPEN_LAW_LENS_CACHE_DIR="$workspace/research-cache"
   export OPEN_LAW_LENS_LIBRARY_DB="$workspace/local-library.sqlite3"
@@ -194,11 +211,17 @@ if [[ "$workflow_name" == this-authority ]]; then
   export OPEN_LAW_LENS_CONFIG="$workspace/local-config.json"
   export OPEN_LAW_LENS_CASE_ROOTS="$workspace/local-cases"
   export OPEN_LAW_LENS_CURRENT_CASE_FILE="$workspace/local-current-case"
-  unset COURTLISTENER_TOKEN
+  unset COURTLISTENER_TOKEN OPEN_LAW_LENS_CONCORDANCE_FILE
 fi
 
-prompt="$(<"$prompt_file")"
-tools="read,bash,grep,find,ls"
+prompt_args=()
+if [[ $workflow_name == law_session ]]; then
+  # Pi treats --tools as a ceiling. The gate activates only read before sending the question.
+  tools=read,bash
+else
+  prompt_args=("$(<"$prompt_file")")
+  tools="read,bash,grep,find,ls"
+fi
 args=(
   --approve
   --no-extensions
@@ -243,4 +266,4 @@ fi
 args+=(--tools "$tools")
 
 cd "$workspace"
-exec "${pi_prefix[@]}" "${args[@]}" "$prompt"
+exec "${pi_prefix[@]}" "${args[@]}" "${prompt_args[@]}"

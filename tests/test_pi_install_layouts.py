@@ -1,13 +1,14 @@
 """Official Pi shell/managed-Node and legacy JS compatibility, fixture-only."""
 import json
 import os
+import shutil
 from pathlib import Path
 import tempfile
 import unittest
 from unittest.mock import patch
 
 from open_law_lens import pi_runtime as runtime
-from open_law_lens.computer_use_mcp import resolve_computer_use_command
+from open_law_lens.computer_use_mcp import pi_computer_use_path, resolve_computer_use_command
 import test_agent_vte_wrapper as wrapper_fixture
 
 
@@ -39,7 +40,9 @@ class PiInstallLayoutTests(unittest.TestCase):
     def test_home_managed_node_fallback_and_independent_native_computer_use(self):
         pi = self.executable(self.agent / 'bin/pi', '#!/bin/sh\nexit 0\n')
         node = self.executable(self.root / '.local/share/pi-node/current/bin/node', '#!/bin/sh\nexit 0\n')
-        native = self.executable(self.root / '.local/share/open-law-lens/tools/computer-use/computer-use-linux', '#!/bin/sh\nexit 0\n')
+        native = pi_computer_use_path(dict(os.environ))
+        native.parent.mkdir(parents=True)
+        shutil.copy('/bin/true', native)
         self.assertEqual(runtime.find_pi_node_executable(str(pi)), str(node))
         self.assertEqual(resolve_computer_use_command(dict(os.environ)), [str(native)])
 

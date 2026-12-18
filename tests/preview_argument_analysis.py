@@ -78,6 +78,12 @@ def fake_pi():
                     write_turn(text, 'aborted' if 'interrupt' in text else 'stop')
 
 
+def open_catalog(window):
+    action = window._agent_mode_menu.get_popover().get_child().get_last_child()
+    assert action.get_label() == 'Scrutinize Arguments'
+    action.emit('clicked')
+
+
 def cold_button(*, hold: bool) -> int:
     from open_law_lens import app as ui
 
@@ -95,7 +101,7 @@ def cold_button(*, hold: bool) -> int:
             window = app._main_window()
             window.set_title('Synthetic Open Law Lens — First Click')
             if not clicked:
-                window._argument_analysis_button.emit('clicked')
+                open_catalog(window)
                 clicked = True
                 assert window._agent_request_pending
             choice = window._argument_analysis_filing_choice
@@ -277,7 +283,7 @@ def primary(root: Path, original: Path, other: Path, *, ambiguous: bool, hold_ch
         motion = panel.get_first_child().get_child().get_child().get_first_child()
         assert motion.get_next_sibling() is None  # old selector cannot widen to judicial notice
         panel.get_last_child().get_last_child().get_prev_sibling().emit('clicked')
-        window._argument_analysis_button.emit('clicked')
+        open_catalog(window)
         yield lambda: window._argument_analysis_filing_choice is not None
         panel, _ = window._argument_analysis_filing_choice
         listing = panel.get_first_child().get_child().get_child()
@@ -319,7 +325,7 @@ def primary(root: Path, original: Path, other: Path, *, ambiguous: bool, hold_ch
         # Browsing works even when Lens has no configured CourtListener token.
         token = os.environ.pop('COURTLISTENER_TOKEN')
         (root / 'selection').write_text('C555555 Single Filing')
-        window._argument_analysis_button.emit('clicked')
+        open_catalog(window)
         yield lambda: window._argument_analysis_filing_choice is not None
         panel, _ = window._argument_analysis_filing_choice
         row = panel.get_first_child().get_child().get_child().get_first_child()
@@ -336,7 +342,7 @@ def primary(root: Path, original: Path, other: Path, *, ambiguous: bool, hold_ch
         panel.get_last_child().get_last_child().get_prev_sibling().emit('clicked')
         os.environ['COURTLISTENER_TOKEN'] = token
         (root / 'selection').write_text(original.name)
-        window._argument_analysis_button.emit('clicked')
+        open_catalog(window)
         yield lambda: window._argument_analysis_filing_choice is not None
         panel, _ = window._argument_analysis_filing_choice
         listing = panel.get_first_child().get_child().get_child()

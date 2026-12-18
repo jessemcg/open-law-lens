@@ -124,7 +124,7 @@ Default, or Pi defaults. Every new Agent request, in both storage modes,
 verifies executable/terminal/launcher availability and its
 authorized model before preparing private source text or a run workspace. All fixed workflows expose only
 `read,bash,grep,find,ls`; no general web-search tool is available. Closed-corpus
-workflows keep their source restrictions. Baseline extraction works without
+workflows keep their source restrictions. Unified Law requires Pi 1.10-compatible extension hooks (tested on 1.10.0). It starts with only `read`, MCP disabled, and no fallback question on the command line. The three private skill copies are the only choices. The first complete read opens one source through a separate authenticated, temporary local socket. This Authority keeps only `read`; Law research and Prior Briefs add only scoped `bash`. The same-environment adapter accepts one direct CLI command, not arbitrary shell text. This confines Lens tools, not the operating system. See [Law sessions](law-session.md). Baseline extraction works without
 Computer Use; Scholar/LegInfo use only the native binary in the general Pi package
 (see [the checklist](source-install.md#standalone-computer-use)). Pi owns its updates. Optional
 GNOME Wayland setup requires affirmative consent after installation; there is no
@@ -141,7 +141,7 @@ automatic permission setup or first-run wizard.
 | Default prior-brief source folder | `$XDG_DATA_HOME/open-law-lens/prior_briefs/` |
 | Prior-brief indexes | `$XDG_DATA_HOME/open-law-lens/library/` |
 | Agent workspaces / session transport | `$XDG_STATE_HOME/open-law-lens/agent-workspaces/` |
-| Runtime requests and follow-up sockets | `$XDG_RUNTIME_DIR/open-law-lens-private/` |
+| Runtime requests, selection and follow-up sockets | `$XDG_RUNTIME_DIR/open-law-lens-private/` |
 
 Unset/relative XDG home variables use their standard absolute home defaults.
 Missing/relative `XDG_RUNTIME_DIR` uses an owned private per-UID temporary
