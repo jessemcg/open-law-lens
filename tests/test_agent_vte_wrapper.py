@@ -193,6 +193,7 @@ class AgentVteWrapperTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp_dir:
             root = Path(temp_dir)
             args, stderr = self._run(root, "general")
+            self.assertEqual(args[args.index("--use-theme") + 1], "light/dark")
             for flag in (
                 "--no-extensions",
                 "--no-skills",

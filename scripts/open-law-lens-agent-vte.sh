@@ -281,7 +281,7 @@ if [[ $workflow_name == skill_selection ]]; then
   # Only Pi receives the request, not argv or the metrics adapter.
   exec < "$prompt_file"
 else
-  args+=(--tools "$tools")
+  args+=(--use-theme light/dark --tools "$tools")
 fi
 
 cd "$workspace"

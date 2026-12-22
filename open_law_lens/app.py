@@ -496,24 +496,6 @@ TERMINAL_DARK_FOREGROUND = "#f2f4f8"
 TERMINAL_DARK_BACKGROUND = "#3d3d3d"
 TERMINAL_LIGHT_FOREGROUND = "#20242c"
 TERMINAL_LIGHT_BACKGROUND = "#f5f5f5"
-TERMINAL_PALETTE = (
-    "#2e3436",
-    "#cc0000",
-    "#4e9a06",
-    "#c4a000",
-    "#3465a4",
-    "#75507b",
-    "#06989a",
-    "#d3d7cf",
-    "#555753",
-    "#ef2929",
-    "#8ae234",
-    "#fce94f",
-    "#729fcf",
-    "#ad7fa8",
-    "#34e2e2",
-    "#eeeeec",
-)
 
 
 def _rgba(spec: str) -> Gdk.RGBA:
@@ -527,8 +509,7 @@ def _apply_terminal_theme(terminal: Any) -> None:
     dark = Adw.StyleManager.get_default().get_dark()
     foreground = _rgba(TERMINAL_DARK_FOREGROUND if dark else TERMINAL_LIGHT_FOREGROUND)
     background = _rgba(TERMINAL_DARK_BACKGROUND if dark else TERMINAL_LIGHT_BACKGROUND)
-    palette = [_rgba(spec) for spec in TERMINAL_PALETTE]
-    terminal.set_colors(foreground, background, palette)
+    terminal.set_colors(foreground, background, [])
     terminal.set_color_background(background)
     terminal.set_color_foreground(foreground)
     terminal.set_clear_background(True)
@@ -3652,6 +3633,7 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
         terminal.set_hexpand(True)
         terminal.set_vexpand(True)
         terminal.add_css_class("agent-terminal")
+        terminal.set_scrollback_lines(10_000)
         _apply_terminal_theme(terminal)
         key_controller = Gtk.EventControllerKey()
         key_controller.set_propagation_phase(Gtk.PropagationPhase.CAPTURE)
@@ -10958,6 +10940,8 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
             _apply_terminal_theme(self._agent_terminal)
             if channel is not None:
                 self._agent_terminal.feed(f'Skill Selection → {REVIEW_TASKS[profile_key]}\r\n'.encode())
+            env.update(TERM="xterm-256color", COLORTERM="truecolor",
+                       COLORFGBG="15;0" if Adw.StyleManager.get_default().get_dark() else "0;15")
             self._agent_terminal.spawn_async(
                 Vte.PtyFlags.DEFAULT,
                 str(PROJECT_DIR),
