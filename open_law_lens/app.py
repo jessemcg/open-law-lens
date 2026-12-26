@@ -120,7 +120,10 @@ from .config import (
     save_config,
 )
 from . import agent_prompts, argument_analysis, law_session, task_prerequisites
-from .authority_qa import AuthorityIdentity, AuthorityQA, AuthorityQuoteAnchor, AuthoritySource, authority_source
+from .authority_qa import (
+    DOCUMENT_LABELS, AuthorityIdentity, AuthorityQA, AuthorityQuoteAnchor, AuthoritySource,
+    authority_source, reader_document,
+)
 from .current_case import (
     CurrentCaseDocument,
     CurrentCaseError,
@@ -272,7 +275,7 @@ QUERY_MODE_BRIEF_SEARCH = "brief_search"
 FILING_TASK_DESCRIPTION = 'Check a filing’s arguments against the law and record.'
 QUERY_MODE_LABELS = {
     AGENT_MODE_GENERAL: "Law",
-    AGENT_MODE_AUTHORITY: "This Authority",
+    AGENT_MODE_AUTHORITY: "This Document",
     AGENT_MODE_BRIEF: "Prior Briefs",
     QUERY_MODE_BRIEF_SEARCH: "Search Briefs",
     AGENT_MODE_APPEAL: "Case Question",
@@ -280,7 +283,7 @@ QUERY_MODE_LABELS = {
 QUERY_MODE_PRESENTATION = {
     AGENT_MODE_GENERAL: {
         "placeholder": "Ask a question…",
-        "description": "Ask about governing law, the displayed authority, or your prior briefs. One source per conversation.",
+        "description": "Ask about the displayed document, governing law, or your prior briefs. Document questions send the displayed text to the answering model.",
         "submit": "Ask",
     },
     QUERY_MODE_BRIEF_SEARCH: {
@@ -305,7 +308,7 @@ AGENT_PROFILE_BY_MODE = {
 }
 LAW_BADGES = {
     AGENT_PROFILE_LAW: ('Research', 'Researches governing law using external legal authorities.'),
-    AGENT_PROFILE_RESEARCH_CACHE: ('Authority', 'Answers only from the authority displayed when you asked.'),
+    AGENT_PROFILE_RESEARCH_CACHE: ('Document', 'Answers only from the document displayed when you asked.'),
     AGENT_PROFILE_PRIOR_BRIEFS: ('Briefs', 'Searches and compares your indexed prior briefs.'),
 }
 PRIOR_BRIEF_MARKDOWN_LINK_RE = re.compile(
@@ -627,7 +630,7 @@ def saved_answer_reader_masthead(
                 or argument_analysis.PrepProvenance.from_payload(answer.get("brief_prep")))
     subtitle = answer.get("subtitle") or answer_entry.get("subtitle") or ""
     label = workflow.label if workflow else {
-        'case': 'Research Cache answer', AGENT_MODE_AUTHORITY: 'This Authority answer',
+        'case': 'Research Cache answer', AGENT_MODE_AUTHORITY: 'This Document answer',
     }.get(str(answer.get('mode') or ''), '')
     return reader_masthead(
         answer.get("title") or answer_entry.get("title") or "Saved agent answer",
@@ -674,7 +677,12 @@ class EnactmentReaderPayload:
     data: dict[str, Any]
 
 
-AuthorityReaderPayload = CaseReaderPayload | EnactmentReaderPayload
+@dataclass(frozen=True, slots=True)
+class DocumentReaderPayload:
+    authority: AuthoritySource
+
+
+AuthorityReaderPayload = CaseReaderPayload | EnactmentReaderPayload | DocumentReaderPayload
 
 
 def build_enactment_authority(kind: str, data: dict[str, Any]) -> EnactmentReaderPayload | None:
@@ -3554,7 +3562,7 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
 
     def _publish_reader_authority(self, view: AuthorityReaderPayload | None) -> None:
         self._reader_link_press = None
-        # A case can have a reader even without an ID suitable for This Authority.
+        # A case can have a reader even without an ID suitable for This Document.
         self._rendered_case = view if isinstance(view, CaseReaderPayload) and view.text == self._reader_text else None
         source = view.authority if view is not None else None
         self._reader_authority_view = view if source is not None and source.text == self._reader_text else None
@@ -4360,6 +4368,7 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
         style_spans: list[DisplayStyleSpan] | None = None,
         *,
         apply_markdown: bool = False,
+        rendered_snapshot: bool = False,
         kind: str = '',
         heading_levels: tuple[int, ...] = (),
         citation_context: CitationContext | None = None,
@@ -4389,12 +4398,13 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
             text = display.text
             page_markers = display.page_markers
             style_spans = display.style_spans
-        else:
+        elif not rendered_snapshot:
             text = normalize_malformed_quote_stacks(text)
         markdown_spans: list[tuple[int, int, str]] = []
         if apply_markdown:
             text, markdown_spans, _offset_map = self._render_markdown_text(text)
-        text = smart_quote_display_text(text)
+        if not rendered_snapshot:
+            text = smart_quote_display_text(text)
         self._set_reader_busy(False)
         self._close_reader_find(clear_entry=True)
         self._reader_text = text
@@ -4457,6 +4467,10 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
         update_paginated = getattr(self, "_update_find_paginated_copy_button", None)
         if update_paginated is not None:
             update_paginated()
+        # Only successful document loads supply a recognized kind. Capture exactly
+        # the text the reader shows, after Markdown and typography conversions.
+        if source := reader_document(kind, text):
+            OpenLawLensWindow._publish_reader_authority(self, DocumentReaderPayload(source))
         return False
 
     def _apply_shared_reader_link_chunk(
@@ -8536,6 +8550,9 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
     def _local_authority_view(self, identity: AuthorityIdentity) -> AuthorityReaderPayload:
         """Rebuild the identified edition only. Never route a saved quote through lookup."""
         kind, authority_id = identity.kind, identity.authority_id
+        if kind in DOCUMENT_LABELS:
+            # _saved_authority_view may still verify the exact open snapshot.
+            raise LookupError('open the original document before reopening this answer')
         cache, library = self.client.cache, self.client.library
         if kind in {'statute', 'rule'}:
             read = cache.read_cached_statute if kind == 'statute' else cache.read_cached_rule
@@ -9241,7 +9258,7 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
         if mode == "case":
             return "Research Cache answer"
         if mode == AGENT_MODE_AUTHORITY:
-            return "This Authority answer"
+            return "This Document answer"
         if mode == AGENT_MODE_BRIEF:
             return "Prior Brief answer"
         return "General legal answer"
@@ -12602,6 +12619,20 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
             return
         current = self._reader_authority_view
         if current is not None and current.authority.identity == source.identity:
+            self._show_authority_quote(source.identity, anchor)
+            return
+        if isinstance(view, DocumentReaderPayload):
+            # Reopen the frozen text, not today's current case or a changed brief.
+            self._capture_current_reader_position()
+            self._clear_reader_position_key()
+            self.case_list.unselect_all()
+            self._selected_cluster = self._selected_statute = self._selected_rule = None
+            self._selected_agent_answer = self._selected_prior_brief = None
+            self._reader_has_official_pagination = False
+            self._reader_pagination_mode = READER_PAGINATION_NONE
+            self._pending_quote_target = None
+            self._set_reader_header(source.title, None, None, 'Snapshot at question time')
+            self._set_reader_text(source.text, kind=source.identity.kind, rendered_snapshot=True)
             self._show_authority_quote(source.identity, anchor)
             return
         # Update selection when a row exists, but never open or fetch through the sidebar.

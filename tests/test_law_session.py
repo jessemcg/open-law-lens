@@ -10,7 +10,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 from open_law_lens import agent_prompts, law_session as law
-from open_law_lens.authority_qa import authority_source
+from open_law_lens.authority_qa import AuthorityQA, authority_source, reader_document
 from open_law_lens.law_command import parse
 from open_law_lens.prior_briefs import PriorBriefLibrary, PriorBriefExtraction
 
@@ -34,6 +34,30 @@ class LawTests(unittest.TestCase):
         self.assertNotIn('OPINION_CANARY', request)
         self.assertNotIn('SOCF', request)
         self.assertTrue(agent_prompts.law_session_request(question, None).endswith('null'))
+
+    def test_private_documents_disclose_only_kind_until_selected(self):
+        question = 'In this case, didn’t the court find the issue difficult?'
+        text = 'PRIVATE_FACT: The court called it “a difficult question.” (RT 10.)'
+        for kind in ('socf', 'brief', 'report', 'answer'):
+            with self.subTest(kind=kind):
+                source = reader_document(kind, text)
+                request = agent_prompts.law_session_request(question, source)
+                self.assertEqual(json.loads(request.splitlines()[-1]), {'title': source.title, 'citation': ''})
+                self.assertNotIn('PRIVATE_FACT', request)
+                self.assertNotIn(source.identity.authority_id, request)
+                qa = AuthorityQA(source.identity, ())
+                self.assertEqual(AuthorityQA.from_payload(qa.payload()), qa)
+                self.assertNotIn('PRIVATE_FACT', json.dumps(qa.payload()))
+                self.assertNotEqual(reader_document(kind, text + ' changed').identity, source.identity)
+                workspace = self.root / kind
+                workspace.mkdir()
+                sources = law.Sources(source, Mock(), self.root, '')
+                binding = sources.prepare('this-authority', workspace, threading.Event())
+                self.assertEqual(binding.mode, 'authority')
+                sources.briefs.sync.assert_not_called()
+                self.assertEqual((workspace / 'authority/part-0001.txt').read_text(), text)
+        self.assertIsNone(reader_document('socf', '  '))
+        self.assertIsNone(reader_document('loading', text))
 
     def test_requirements_are_conditional(self):
         empty = law.Sources(None, Mock(), self.root, '')

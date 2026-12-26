@@ -24,7 +24,7 @@ from .source_artifacts import export_source_artifacts
 from .task_prerequisites import MESSAGES, Reason
 
 MODES = {'law-question': 'general', 'this-authority': 'authority', 'prior-briefs': 'brief'}
-AUTHORITY_REQUIRED = 'Open a case, statute, or court rule to ask about it.'
+AUTHORITY_REQUIRED = 'Open a case, statute, rule, case statement, report, brief or saved answer to ask about it.'
 RETRY = 'Pi lost the connection while opening a Law source. See Terminal and try again.'
 ROUTER_ERROR = 'Skill Selection failed. Check its model in Settings and try again.'
 INVALID_CHOICE = 'Skill Selection did not return one supported skill. Try again.'

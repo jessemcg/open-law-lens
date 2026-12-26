@@ -308,17 +308,17 @@ def activate(application):
                 assert settings._selected_pi_profile() == quick
                 settings.profile_selector.set_selected(2)
                 assert settings.profile_tasks_label.get_text() == 'Use Deep Review for'
-                assert not authority.get_active() and authority.get_label() == 'This Authority (Quick Review)'
+                assert not authority.get_active() and authority.get_label() == 'This Document (Quick Review)'
                 settings.pi_model_row.set_selected(2)
                 settings.pi_thinking_row.set_selected(4)
                 assert settings._selected_pi_profile() == deep
                 authority.set_active(True)
                 settings.task_checks[treatment_key].set_active(True)
                 settings.profile_selector.set_selected(1)
-                assert not authority.get_active() and authority.get_label() == 'This Authority (Deep Review)'
+                assert not authority.get_active() and authority.get_label() == 'This Document (Deep Review)'
                 authority.set_active(True)
                 settings.profile_selector.set_selected(2)
-                assert not authority.get_active() and authority.get_label() == 'This Authority (Quick Review)'
+                assert not authority.get_active() and authority.get_label() == 'This Document (Quick Review)'
                 choose()
                 assert parent._appeal_fact_pattern_path_override == ALTERNATIVE
                 settings._on_reset_appeal_fact_pattern(None)

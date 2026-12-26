@@ -48,7 +48,7 @@ AGENT_PROFILE_SUBSEQUENT_TREATMENT = "subsequent_treatment"
 TASK_SCRUTINIZE = "scrutinize_arguments"
 REVIEW_TASKS = {
     AGENT_PROFILE_ROUTER: "Skill Selection",
-    AGENT_PROFILE_RESEARCH_CACHE: "This Authority",
+    AGENT_PROFILE_RESEARCH_CACHE: "This Document",
     AGENT_PROFILE_LAW: "Law Question",
     AGENT_PROFILE_PRIOR_BRIEFS: "Prior Briefs",
     AGENT_PROFILE_ASSESS_ARGUMENT: "Case Question",

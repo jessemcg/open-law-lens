@@ -68,7 +68,7 @@ class SharedAgentModelTests(unittest.TestCase):
         catalog = PiRuntimeCatalog((model,), model, 'low')
         request = ui.AgentRequest(1, AppConfig(), 'SECRET', PiAgentProfile('fixture', 'fast', ''), None, catalog)
         for task, label, title in [('law', 'Research', 'Law Question'),
-                                   ('research_cache', 'Authority', 'This Authority'),
+                                   ('research_cache', 'Document', 'This Document'),
                                    ('prior_briefs', 'Briefs', 'Prior Briefs')]:
             self.assertEqual(ui.LAW_BADGES[task][0], label)
             tooltip = ui.law_badge_tooltip(task, request)

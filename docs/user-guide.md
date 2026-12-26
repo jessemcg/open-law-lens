@@ -277,10 +277,10 @@ intentional design choice. The CLI path keeps the app more responsive, easier to
 install, and less dependent on extra runtime services while still tying legal
 authority lookup to CourtListener APIs and the app's local cache/library model.
 
-Use **Law** (`Ctrl+Q`) and press Enter. Each new question makes a separate **Skill Selection** request with your question and the displayed authority’s **title and citation**, if available. Even a question about your briefs discloses that metadata. The selector receives no document text, brief list, earlier answers or case facts beyond what you type. A separate answering session receives your original question and the chosen source context. Both requests can incur charges and may go to different providers. Follow-ups skip selection. For mixed or borderline questions, Pi chooses the single source that best fits your likely goal. Ask a separate question if you also need another source.
+Use **Law** (`Ctrl+Q`) and press Enter. Each new question makes a separate **Skill Selection** request with your question and the displayed public authority’s **title and citation** or a generic label for a private document, if available. Even a question about your briefs discloses that metadata. The selector receives no document text, brief list, earlier answers or case facts beyond what you type. A separate answering session receives your original question and the chosen source context. Both requests can incur charges and may go to different providers. Follow-ups skip selection. For mixed or borderline questions, Pi chooses the single source that best fits your likely goal. Ask a separate question if you also need another source.
 
 - “What law governs notice?” uses **Legal Researcher** for governing law, even with an opinion open.
-- “What did this court hold?” uses **This Authority**: the entire displayed edition of a case, statute or court rule, even without a cache entry. Navigating away after Enter does not change it. Briefs, saved answers and case files are not eligible reader sources.
+- “What did this court hold?” or “In this case, what did the juvenile court find?” uses **This Document**. The answering model receives the full displayed opinion, statute, court rule, Statement of Case and Facts, report, prior brief or saved answer. Navigating away after Enter does not change it. To ask about a single brief, open it and ask “What did I argue here?”
 - “Where did I last argue this?” uses **Prior Briefs**: a private snapshot of your indexed ODT archive, not the opinion. If the chosen source is unavailable, correct the problem and resubmit; Lens does not substitute a different source.
 
 The arrow menu also offers **Search Briefs** (`Ctrl+S`), **Case Question** and **Scrutinize Arguments**. The last opens filing choices without changing the input mode or launching a model. Other targeted workflows remain separate:
@@ -291,7 +291,7 @@ The arrow menu also offers **Search Briefs** (`Ctrl+S`), **Case Question** and *
 - Subsequent Treatment: analyze verified later published cases treating the
   currently viewed case, within the fixed discovery and recovery ceilings below.
 
-**This Authority** leaves you where you were reading until you click a verified
+**This Document** leaves you where you were reading until you click a verified
 quotation. Verified words appear in **bold** without surrounding quotation marks;
 click them to jump to the passage. They use **Linked Text Color**. If the wording
 occurs more than once, the reader shows a count and Previous/Next controls.
@@ -300,8 +300,9 @@ question uses the authority open when you press Enter; follow-ups keep their
 original source even if you browse elsewhere. The follow-up tooltip names it.
 
 **Save** keeps the answer and its verified passage positions, not a second copy
-of the authority. Reopened answers and restored Research Sets link only to the
-same local edition. If it is missing or has changed, the answer remains readable
+of the document. For a case statement, report, brief or saved answer, open the
+original document immediately before reopening its answer to restore quote links.
+Reopened answers and restored Research Sets link only to the same edition. If it is missing or has changed, the answer remains readable
 and Lens explains why the quote links are unavailable. Historical Research Cache
 answers remain readable. Research Cache rows still open when selected and retain
 their remove buttons; there are no row checkboxes.
@@ -338,7 +339,7 @@ it; an ambiguous delivery is never replayed and instead tells you to inspect
 closing the window, or the session exiting invalidates the
 channel and cleans up the application-owned runtime directory.
 
-After selection, a badge beside **Answer / Terminal** shows the active skill: **Research** (Law Question), **Authority** (This Authority), or **Briefs** (Prior Briefs). Hover over it for the answering model, thinking effort and source scope. It stays with the conversation, even when you navigate to a different document.
+After selection, a badge beside **Answer / Terminal** shows the active skill: **Research** (Law Question), **Document** (This Document), or **Briefs** (Prior Briefs). Hover over it for the answering model, thinking effort and source scope. It stays with the conversation, even when you navigate to a different document.
 
 New questions and follow-ups open **Terminal** so you can watch Pi work. When the formatted answer is ready, Lens switches to **Answer**. You can switch views at any time without interrupting Pi. If source selection fails, Pi stops but its terminal output stays available until a replacement session starts or you close the window.
 
@@ -359,7 +360,7 @@ Pi or model authorization. Saved material and local exact-phrase search do not
 need Agent setup. There is no setup wizard or diagnostics item in the app menu.
 
 Governing-law research, Case Question and Subsequent Treatment need a CourtListener API
-token: add it in **Settings → General**, Save, then retry. This Authority and
+token: add it in **Settings → General**, Save, then retry. This Document and
 Prior Briefs questions do not require that token. All new Agent sessions need Pi,
 GTK 4 VTE terminal support and an available authorized model. If prompted, open
 Pi and use `/login`, or choose an available model in **Settings → Agent Model**.
@@ -408,14 +409,14 @@ The GUI, CLI and newly prepared agent snapshots use the same resolver. Existing
 agent sessions keep their original snapshot; changing Settings never retargets
 follow-ups. See [source-location validation](settings-source-locations.md).
 
-**Agent Model** uses **Default** for tasks without a configured override. Under **Edit profile**, choose **Quick Review** or **Deep Review**, select an authorized model and optionally an effort, check the tasks it should handle, then Save. For example, assign **Skill Selection** and **This Authority** to Quick Review, and **Law Question** and **Prior Briefs** to Deep Review. Review existing assignments: the old Law setting now controls Law Question only, and previously stored This Authority and Prior Briefs assignments are active again. **Case Question**, **Scrutinize Arguments**, and **Subsequent Treatment** remain separate. If a task is assigned to the other profile, its name appears next
+**Agent Model** uses **Default** for tasks without a configured override. Under **Edit profile**, choose **Quick Review** or **Deep Review**, select an authorized model and optionally an effort, check the tasks it should handle, then Save. For example, assign **Skill Selection** and **This Document** to Quick Review, and **Law Question** and **Prior Briefs** to Deep Review. Review existing assignments: the old Law setting now controls Law Question only, and previously stored This Authority and Prior Briefs assignments are active again. **Case Question**, **Scrutinize Arguments**, and **Subsequent Treatment** remain separate. If a task is assigned to the other profile, its name appears next
 to the task. Checking it moves it to the profile you're editing. To return a
 task to **Default**, uncheck it in the profile that owns it and save; this
 keeps both model choices. To keep a profile's assignments but stop overriding
 the model and effort, select **Use app default** and save.
 
 Changes apply to new sessions. Live follow-ups keep their original model and,
-for **This Authority**, the case, statute, or rule originally submitted. When
+for **This Document**, the document originally submitted. When
 no Default profile has ever been saved, a valid saved legacy Law selection
 supplies that starting pair. Otherwise a Default profile with no model uses Pi
 defaults.
@@ -489,7 +490,7 @@ by general web search. In Law, Case Assessment, Subsequent Treatment, and all
 Scrutinize Arguments variants, selecting a case with `extract-case` (or `extract`
 when it detects a case) automatically allows one Scholar recovery if the
 Library/CourtListener/slip baseline has no text or lacks official reporter pages.
-Search results alone never open a browser. This Authority and Prior Briefs
+Search results alone never open a browser. This Document and Prior Briefs
 remain closed-corpus, and statutes and rules do not gain Scholar recovery.
 
 All research-capable modes also follow the skill's bounded execution contract:
@@ -586,8 +587,9 @@ title.
 The pinned Current Case section is separate from Research Set contents and
 cannot be removed by clearing the Research Cache. Click its first row to open the
 Statement of Case and Facts in the reader. **Case Question** uses these facts
-unless you choose another fact pattern. **Law** and **Prior Briefs** do not
-attach the current case.
+unless you choose another fact pattern. **Law** can answer from the displayed
+statement via **This Document**. Neither general legal research nor the prior
+brief archive search automatically attaches the current case.
 
 Choose **Scrutinize Arguments** from the composer’s arrow menu.
 Lens lists verified appellate briefs and motions for the current case. Select

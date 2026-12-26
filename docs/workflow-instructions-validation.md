@@ -50,8 +50,8 @@ not a legal-answer quality claim.
 | Previous location/requirement | New owner and review |
 |---|---|
 | General: small California-law task, federal exception when explicitly required | law-question; no jurisdiction selector or independent research procedure |
-| This Authority: use only the complete staged reader edition; no other source or SOCF | this-authority; displayed identity, metadata and manifest are request data |
-| This Authority: 6–12-word continuous verbatim quotes where practical, supported pinpoints only; distinguish holdings and separate opinions | this-authority and shared SYSTEM; Lens links only independently verified passages |
+| This Document: use only the complete staged reader edition, including the SOCF only when displayed; no other source | this-authority; displayed identity, metadata and manifest are request data |
+| This Document: 6–12-word continuous verbatim quotes where practical, supported pinpoints only; distinguish holdings and separate opinions | this-authority and shared SYSTEM; Lens links only independently verified passages |
 | Briefs: lookup vs research/comparison; newest substantive match, not just exact wording; no unsolicited attached-SOCF comparison | prior-briefs Select scope / Document lookup |
 | Briefs: newest-first short search; plausible newer candidates resolved; 1–2 concrete gap refinements; `has_more` not an obligation to read older matches | prior-briefs Document lookup; uncertainty is narrowly disclosed, not an exhaustive claim |
 | Briefs: one linked result/type/date and short explanation; ties/file-date fallback; no survey unless requested | prior-briefs Document lookup and answer rules |

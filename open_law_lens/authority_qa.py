@@ -8,7 +8,14 @@ from dataclasses import dataclass, field
 from typing import Any
 
 Range = tuple[int, int]
-KINDS = frozenset({'case', 'statute', 'rule'})
+# Generic labels keep client names, paths and private document titles out of routing.
+DOCUMENT_LABELS = {
+    'socf': 'Current Case — Statement of Case and Facts',
+    'brief': 'Displayed prior brief',
+    'report': 'Current case report',
+    'answer': 'Saved answer',
+}
+KINDS = frozenset({'case', 'statute', 'rule', *DOCUMENT_LABELS})
 _ID = re.compile(r'[A-Za-z0-9][A-Za-z0-9_.:-]{0,159}')
 
 
@@ -78,6 +85,14 @@ def authority_source(kind: str, authority_id: str, edition: str, title: str, cit
     digest.update(json.dumps([sections, markers], separators=(',', ':')).encode('ascii'))
     return AuthoritySource(AuthorityIdentity(kind, authority_id, edition, digest.hexdigest(), opinion_ids),
                            title, citation, text, sections, markers)
+
+
+def reader_document(kind: str, text: str) -> AuthoritySource | None:
+    """Identify a private snapshot by its rendered contents, never by a case path."""
+    if kind not in DOCUMENT_LABELS or not text.strip():
+        return None
+    document_id = hashlib.sha256(text.encode('utf-8')).hexdigest()
+    return authority_source(kind, document_id, 'reader-v1', DOCUMENT_LABELS[kind], '', text)
 
 
 @dataclass(frozen=True, slots=True)

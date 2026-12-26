@@ -29,7 +29,11 @@ selection = tuple(sys.argv[sys.argv.index(flag) + 1] for flag in ('--provider', 
 assert selection == SELECTIONS[workflow], (workflow, selection)
 if workflow == 'skill_selection':
     assert '--no-tools' in sys.argv and '--no-session' in sys.argv and '--no-mcp' in sys.argv
-    assert 'Displayed reader' in sys.stdin.read()
+    request = sys.stdin.read()
+    assert 'Displayed reader' in request
+    if 'In this case,' in request:
+        assert 'Statement of Case and Facts' in request and 'Synthetic private' not in request
+        assert 'what happened' in (root / '.pi/SYSTEM.md').read_text()
     print(json.dumps({'type': 'message_end', 'message': {'role': 'assistant', 'stopReason': 'stop',
           'content': [{'type': 'text', 'text': 'this-authority'}]}}))
     sys.exit(0)
@@ -164,7 +168,8 @@ def run(root):
     os.environ.pop('COURTLISTENER_TOKEN', None)
     (root / 'runtime').mkdir(mode=0o700)
     fake_pi = root / 'fake-pi'
-    sources = {'case': case_payload().authority.text, 'statute': STATUTE['text'], 'rule': RULE['text']}
+    sources = {'case': case_payload().authority.text, 'statute': STATUTE['text'], 'rule': RULE['text'],
+               'socf': 'Synthetic private facts. ' + ENACTMENT_QUOTE + '. (RT 10.)'}
     selections = {'research_cache': ('quick-provider', 'fast', 'off'),
                   'subsequent_treatment': ('deep-provider', 'careful', 'high'),
                   'skill_selection': ('default-provider', 'regular', 'low')}
@@ -264,9 +269,9 @@ def run(root):
             assert window._agent_followup_entry.get_visible()
             assert 'Synthetic v. Reader' in window._agent_followup_entry.get_tooltip_text()
             badge = window._law_badge
-            assert badge.get_mapped() and badge.get_label() == 'Authority'
+            assert badge.get_mapped() and badge.get_label() == 'Document'
             tooltip = badge.get_tooltip_text()
-            assert 'This Authority\nModel: fast — quick-provider\nThinking: Off' in tooltip
+            assert 'This Document\nModel: fast — quick-provider\nThinking: Off' in tooltip
             assign_authority_to_deep(True)
             window.reload_settings()
             assert ui.shared_agent_profile(load_config(config_path), 'research_cache') == deep
@@ -306,7 +311,7 @@ def run(root):
                 assert not badge.get_visible()
                 wait(lambda: len(requested) == 4 and not window._agent_request_pending)
                 assert badge.get_visible() and badge.get_tooltip_text() == tooltip
-                status.assert_called_with('This Authority: ' + ui.task_prerequisites.MESSAGES[ui.task_prerequisites.Reason.MODEL])
+                status.assert_called_with('This Document: ' + ui.task_prerequisites.MESSAGES[ui.task_prerequisites.Reason.MODEL])
             assert requested[-1] == quick
             assert window._agent_workspace_path == old_workspace and window._agent_last_answer_text == ANSWER
             authorized.insert(0, removed)
@@ -325,8 +330,8 @@ def run(root):
             with patch.object(ui.law_session, 'export_source_artifacts', side_effect=delayed_export):
                 window.agent_question_entry.emit('activate')
                 wait(lambda: bool(staged))
-                assert badge.get_visible() and badge.get_label() == 'Authority'
-                window._set_reader_text('Synthetic saved answer or SOCF.', apply_markdown=True)
+                assert badge.get_visible() and badge.get_label() == 'Document'
+                window._set_reader_text('Unclassified placeholder.')
                 window.agent_question_entry.emit('activate')
                 wait(lambda: window._agent_workspace_path != staged[0])
                 stage_gate.set()
@@ -374,6 +379,39 @@ def run(root):
             wait(lambda: window._agent_workspace_path != treatment_workspace and window._agent_answer_eligible
                  and not window._agent_answer_finishing)
             assert requested[-1] == quick
+            for kind in ('brief', 'report', 'answer'):
+                window._set_reader_text('Synthetic private document.', kind=kind)
+                assert window._reader_authority_view.authority.identity.kind == kind
+            previous = window._agent_workspace_path
+            current = ui.CurrentCaseSocf('Synthetic private client', root, root / 'private.odt')
+            with (patch.object(window, '_refresh_current_case_context', return_value=current),
+                  patch.object(ui, 'extract_fact_pattern_document', return_value=ui.FactPatternDocument(sources['socf']))):
+                window._open_current_case_socf()
+                assert window._reader_authority_view is None
+                wait(lambda: window._reader_text == sources['socf'])
+            window.agent_question_entry.set_text('In this case, didn’t the court order notice?')
+            window.agent_question_entry.emit('activate')
+            window._open_rule_in_reader(RULE)
+            wait(lambda: window._agent_workspace_path != previous and window._agent_answer_eligible
+                 and not window._agent_answer_finishing)
+            assert window._agent_authority_view.authority.identity.kind == 'socf'
+            click_quote(window, ENACTMENT_QUOTE)
+            assert highlighted(window) == ENACTMENT_QUOTE and window._reader_text == sources['socf']
+            window._on_save_agent_answer_clicked(None)
+            saved = next(e for e in window.client.cache.list_agent_answer_entries()
+                         if e['mode'] == 'authority' and e['answer_id'] not in ids)
+            window._set_reader_text(sources['socf'], kind='socf')
+            window._open_agent_answer(saved)
+            wait(lambda: bool(window._reader_saved_authority_links))
+            click_quote(window, ENACTMENT_QUOTE, saved=True)
+            wait(lambda: highlighted(window) == ENACTMENT_QUOTE)
+            assert window._reader_text == sources['socf']
+            window._set_reader_text(sources['socf'] + ' Edited.', kind='socf')
+            with patch.object(window, '_saved_authority_links_unavailable', return_value=False) as notice:
+                window._open_agent_answer(saved)
+                wait(lambda: notice.called)
+                assert not window._reader_saved_authority_links
+            print('PASS — private reader snapshot, navigation and verified quote return', flush=True)
             print('PASS — checked and launched Law and Treatment; unavailable Quick kept the answer; '
                   'live follow-up kept its original model and authority', flush=True)
             window._stop_agent()
@@ -414,7 +452,8 @@ def resume(saved_id):
             window.client.cache.upsert_statute({**STATUTE, 'text': STATUTE['text'] + ' Changed.'})
             click_quote(window, ENACTMENT_QUOTE, saved=True)
             wait(lambda: not window._reader_saved_authority_links)
-            assert ENACTMENT_QUOTE in window._reader_text and window._reader_authority_view is None
+            assert ENACTMENT_QUOTE in window._reader_text
+            assert window._reader_authority_view.authority.identity.kind == 'answer'
             window.client.cache.remove_statute(STATUTE['statute_id'])
             with patch.object(window, '_saved_authority_links_unavailable', wraps=window._saved_authority_links_unavailable) as notice:
                 window._open_agent_answer(saved_statute)
