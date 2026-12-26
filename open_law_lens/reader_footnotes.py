@@ -28,6 +28,49 @@ class FootnoteLink:
     destination: Span
 
 
+_DOCUMENT_MARK = re.compile(r'(?m)(^[ \t]*)?\[(\^[\w.-]{1,64}|[1-9][0-9]{0,3}|[*†‡§¶]+|[A-Za-z])\]')
+_NOTE_PROSE = re.compile(r':?[ \t]+\S')
+_MARKDOWN_PROSE = re.compile(r':[ \t]*(?:\n[ \t]+)?\S')
+
+
+def document_footnotes(text: str, occupied: tuple[Span, ...] = (), *,
+                       writer_notes: bool = False) -> tuple[FootnoteLink, ...]:
+    """Pair rendered Pandoc/Writer notes and Markdown definitions, never infer pages."""
+    references: dict[str, list[Span]] = {}
+    definitions: dict[str, list[Span]] = {}
+    for match in _DOCUMENT_MARK.finditer(text):
+        label = match[2]
+        start, end = match.start(2) - 1, match.end()
+        explicit = label.startswith('^')
+        if not writer_notes and (label.isalpha() or (label.isdecimal() and len(label) > 3)):
+            continue
+        if match[1] is not None:
+            if (_MARKDOWN_PROSE if explicit else _NOTE_PROSE).match(text, end):
+                definitions.setdefault(label, []).append((start, end))
+                continue
+            if not explicit:
+                continue
+        if not explicit:
+            if text[start - 1] in '[(' or (not writer_notes and text[start - 1].isspace()):
+                continue
+            if text[start - 1].isspace() and re.search(
+                    r'(?i)\b(?:see|id\.|ibid\.|fn\.|pp?\.|no\.)\s*$', text[max(0, start - 24):start]):
+                continue
+        if text[end:end + 1] != '(' and (not start or text[start - 1] != '\\'):
+            references.setdefault(label, []).append((start, end))
+
+    links = []
+    for label, bodies in definitions.items():
+        refs = references.get(label, [])
+        if len(refs) != 1 or len(bodies) != 1 or refs[0][0] >= bodies[0][0]:
+            continue
+        marker, body = refs[0], bodies[0]
+        if any(a < end and start < b for start, end in (marker, body) for a, b in occupied):
+            continue
+        links.extend((FootnoteLink(*marker, body), FootnoteLink(*body, marker)))
+    return tuple(links)
+
+
 @dataclass(frozen=True)
 class _Note:
     body: Span

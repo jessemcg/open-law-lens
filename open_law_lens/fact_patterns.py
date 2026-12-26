@@ -134,6 +134,26 @@ def _element_heading_level(
     return style_level
 
 
+def _detach_odt_notes(root: ElementTree.Element) -> list[str]:
+    """Keep references in place; don't flatten note paragraphs into their host twice."""
+    definitions = []
+    for number, note in enumerate(list(root.iter(f'{ODT_TEXT_NS}note')), 1):
+        body = note.find(f'{ODT_TEXT_NS}note-body')
+        if body is None:
+            continue
+        label = (note.findtext(f'{ODT_TEXT_NS}note-citation') or '').strip() or str(number)
+        paragraphs = [_clean_extracted_text(''.join(p.itertext())) for p in body.iter()
+                      if p.tag in {ODT_TEXT_PARAGRAPH, ODT_TEXT_HEADING}]
+        prose = '\n\n'.join(filter(None, paragraphs)) or _clean_extracted_text(''.join(body.itertext()))
+        marker = f'[{label}]'
+        if prose:
+            definitions.append(f'{marker} {prose}')
+        tail = note.tail
+        note.clear()
+        note.text, note.tail = marker, tail
+    return definitions
+
+
 def extract_odt_document(path: Path) -> FactPatternDocument:
     try:
         with zipfile.ZipFile(path) as archive:
@@ -149,6 +169,7 @@ def extract_odt_document(path: Path) -> FactPatternDocument:
     except ElementTree.ParseError as exc:
         raise FactPatternError(f"Could not parse ODT text: {exc}") from exc
     styles = _odt_styles(root, styles_content)
+    notes = _detach_odt_notes(root)
     parts: list[str] = []
     headings: list[FactPatternHeading] = []
     text_length = 0
@@ -175,7 +196,7 @@ def extract_odt_document(path: Path) -> FactPatternDocument:
                 )
             )
     return FactPatternDocument(
-        text="".join(parts),
+        text="\n\n".join(filter(None, ("".join(parts), *notes))),
         headings=tuple(headings),
     )
 

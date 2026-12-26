@@ -727,7 +727,13 @@ start of the note to return. Lens highlights the destination without
 selecting the text. You can still select the note’s prose or follow citations
 inside it.
 
-Select text within one note, or just its inline number, to copy the complete
+Current Case puts ODT notes at the end of the statement, leaving the
+reference in its sentence. Prior Briefs, statutes, rules, reports, and live
+and saved answers also link matching markers such as `Result.[1]` and
+`[1] Details.` or Markdown `[^name]` and `[^name]: Details.` Unmatched or
+ambiguous labels stay plain text.
+
+In a paginated opinion, select text within one note, or just its inline number, to copy the complete
 case citation with a footnote pinpoint. For example, if note 3 starts on page
 617 and continues on 618, selecting only the continuation gives `618, fn. 3`;
 selecting text across both pages gives `617–618, fn. 3`. Body text containing

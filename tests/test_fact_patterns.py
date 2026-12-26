@@ -82,6 +82,25 @@ class FactPatternTests(unittest.TestCase):
                 ["Overview", "History", "Details"],
             )
 
+    def test_odt_notes_keep_sentence_tail_and_heading_offsets(self) -> None:
+        xml = '''<doc xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0">
+          <text:p>Évidence<text:note><text:note-citation>3</text:note-citation>
+            <text:note-body><text:p>First <text:span>point.</text:span></text:p>
+            <text:p>Second point.</text:p></text:note-body></text:note> continues.</text:p>
+          <text:h>Later</text:h><text:p>End.<text:note><text:note-citation>†</text:note-citation>
+            <text:note-body><text:p>Last.</text:p></text:note-body></text:note></text:p>
+        </doc>'''
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / 'facts.odt'
+            with zipfile.ZipFile(path, 'w') as archive:
+                archive.writestr('content.xml', xml)
+            doc = extract_fact_pattern_document(path)
+            self.assertEqual(doc.text, 'Évidence[3] continues.\n\nLater\n\nEnd.[†]\n\n'
+                             '[3] First point.\n\nSecond point.\n\n[†] Last.')
+            heading, = doc.headings
+            self.assertEqual(doc.text[heading.start_offset:heading.end_offset], 'Later')
+            self.assertEqual(extract_fact_pattern_text(path), doc.text)
+
     def test_extract_pdf_text_uses_pdftotext_stdout(self) -> None:
         completed = SimpleNamespace(returncode=0, stdout=" Page one. \n\n Page two. ", stderr="")
         with patch("open_law_lens.fact_patterns.shutil.which", return_value="/usr/bin/pdftotext"):

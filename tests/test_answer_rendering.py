@@ -241,6 +241,22 @@ class AnswerRenderingTests(unittest.TestCase):
                                       for tag, target in getattr(w, name).items())
                     self.assertEqual(ranges(old), ranges(new))
 
+    def test_answer_footnotes_pair_after_formatting_and_respect_other_links(self):
+        from open_law_lens.reader_footnotes import document_footnotes, FootnoteLink
+        text = '**Résumé**[^detail]\n\n[^detail]: See Government Code section 815.6.'
+        plan = prepare_answer(text, 'general', [], _AgentAnswerTextFormatter().format,
+                              OpenLawLensWindow._external_url_links)
+        first, last = [s.target for s in plan.styles if isinstance(s.target, FootnoteLink)]
+        self.assertEqual(first.start_offset, len('Résumé'))
+        self.assertEqual(first.destination, (last.start_offset, last.end_offset))
+        self.assertEqual(last.destination, (first.start_offset, first.end_offset))
+        self.assertFalse(document_footnotes(plan.text, (last.destination,)))
+        self.assertFalse(document_footnotes('See [1]\n\n[1] List item.'))
+        self.assertFalse(document_footnotes('A.[1] B.[1]\n\n[1] Ambiguous.'))
+        self.assertFalse(document_footnotes('A.[1]\n\n[1] First.\n\n[1] Second.'))
+        self.assertFalse(document_footnotes('See [1]\n\n[1] List item.', writer_notes=True))
+        self.assertEqual(len(document_footnotes('A [1][2]\n\n[1] First.\n\n[2] Second.', writer_notes=True)), 4)
+
     def test_nested_emphasis_shared_reader_and_source_offsets(self):
         formatter = _AgentAnswerTextFormatter()
         citation = 'In re Caden C. (2021) 11 Cal.5th 614'

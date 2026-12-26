@@ -6794,6 +6794,29 @@ class SharedAuthorityReaderTests(unittest.TestCase):
             release.set()
             GLib.source_remove(timer)
 
+    def test_document_notes_share_navigation_and_keep_citations(self):
+        from test_answer_rendering import pump_until
+        from open_law_lens.reader_footnotes import FootnoteLink
+        reader = self.reader()
+        reader.reader_view = Mock()
+        reader._current_case_reader = lambda: None
+        for kind in ('socf', 'brief', 'report', 'answer', 'statute', 'rule'):
+            text = 'Évidence.[1]\n\n[1] Government Code section 815.6.'
+            reader._set_reader_text(text, kind=kind)
+            pump_until(lambda: len(reader._reader_citation_link_lookup) == 2)
+            self.assertEqual(len(reader._reader_statute_link_lookup), 1)
+            for offset in (text.index('[1]'), text.rindex('[1]')):
+                with patch('open_law_lens.app.text_iter_at_point',
+                           return_value=reader.reader_buffer.get_iter_at_offset(offset)):
+                    link = OpenLawLensWindow._reader_citation_link_at_coords(reader, 0, 0)
+                    self.assertIsInstance(link, FootnoteLink)
+                    self.assertNotEqual(link.destination[0], offset)
+                    self.assertEqual(text[slice(*link.destination)], '[1]')
+            reader._case_load_generation += 1
+            with patch('open_law_lens.app.text_iter_at_point',
+                       return_value=reader.reader_buffer.get_iter_at_offset(text.index('[1]'))):
+                self.assertIsNone(OpenLawLensWindow._reader_citation_link_at_coords(reader, 0, 0))
+
     def test_shared_case_and_answer_enactment_parity(self):
         from test_answer_rendering import pump_until
         from open_law_lens.answer_rendering import prepare_answer

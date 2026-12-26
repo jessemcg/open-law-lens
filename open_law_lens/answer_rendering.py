@@ -8,6 +8,7 @@ from typing import Any, Callable
 from .agent import CaseTextSource, QuoteTarget, authority_quote_anchors, resolved_agent_quote_spans
 from .authority_qa import AuthorityQA, AuthoritySource
 from .citation_links import citation_italic_spans, collect_authority_links, CitationContext
+from .reader_footnotes import document_footnotes
 from .rules import RuleLink
 from .statutes import StatuteLink
 
@@ -72,6 +73,9 @@ def prepare_answer(
     external = external_links(rendered)
     occupied = [(s.start, s.end) for s in styles if s.kind in {'quote', 'title'}]
     occupied.extend((start, end) for start, end, _url in external)
+    for note in document_footnotes(rendered, tuple(occupied)):
+        styles.append(AnswerStyle(note.start_offset, note.end_offset, 'citation', note))
+        occupied.append((note.start_offset, note.end_offset))
     kinds = ('case', 'statute', 'rule') if mode in {'general', 'appeal', 'authority'} else ('statute', 'rule')
     for link in collect_authority_links(rendered, context=CitationContext(
             california=True, declaration_source=text),

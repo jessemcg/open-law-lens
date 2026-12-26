@@ -175,7 +175,7 @@ from .prior_briefs import (
     prior_briefs_dir,
 )
 from .quality import official_pagination_quality
-from .reader_footnotes import FootnoteLink, OpinionIndex, build_opinion_index, selection_pinpoint
+from .reader_footnotes import FootnoteLink, OpinionIndex, build_opinion_index, document_footnotes, selection_pinpoint
 from .reader_highlights import (
     ReaderHighlight,
     resolved_reader_highlights,
@@ -2124,7 +2124,7 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
         self._case_agent_text_sources: list[CaseTextSource] = []
         self._agent_link_tags: list[Gtk.TextTag] = []
         self._agent_link_lookup: dict[Gtk.TextTag, QuoteTarget | AuthorityQuoteAnchor] = {}
-        self._agent_citation_link_lookup: dict[Gtk.TextTag, CitedCaseLink] = {}
+        self._agent_citation_link_lookup: dict[Gtk.TextTag, CitedCaseLink | FootnoteLink] = {}
         self._agent_statute_link_lookup: dict[Gtk.TextTag, StatuteLink] = {}
         self._agent_rule_link_lookup: dict[Gtk.TextTag, RuleLink] = {}
         self._agent_external_url_link_lookup: dict[Gtk.TextTag, AgentExternalUrlLink] = {}
@@ -2156,6 +2156,7 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
         self._reader_brief_subheading_tag: Gtk.TextTag | None = None
         self._reader_citation_italic_tag: Gtk.TextTag | None = None
         self._reader_citation_link_tags: list[Gtk.TextTag] = []
+        self._shared_link_generation: int | None = None
         self._reader_citation_link_lookup: dict[Gtk.TextTag, CitedCaseLink | FootnoteLink] = {}
         self._reader_statute_link_lookup: dict[Gtk.TextTag, StatuteLink] = {}
         self._reader_rule_link_lookup: dict[Gtk.TextTag, RuleLink] = {}
@@ -4434,11 +4435,13 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
         occupied += tuple(match.span(1) for match in PRIOR_BRIEF_MARKDOWN_LINK_RE.finditer(text))
 
         def prepare_links() -> None:
+            notes = document_footnotes(text, occupied, writer_notes=kind in {'socf', 'brief'})
             links = collect_authority_links(
-                text, context=context, occupied_ranges=occupied,
+                text, context=context,
+                occupied_ranges=occupied + tuple((n.start_offset, n.end_offset) for n in notes),
                 excluded_case_citations=excluded_case_citations,
             )
-            GLib.idle_add(self._apply_shared_reader_link_chunk, generation, text, links, 0)
+            GLib.idle_add(self._apply_shared_reader_link_chunk, generation, text, links + notes, 0)
         self._update_thread(target=prepare_links, daemon=True).start()
         apply_highlights = getattr(self, "_apply_saved_reader_highlights", None)
         if apply_highlights is not None:
@@ -4460,11 +4463,12 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
         self,
         generation: int,
         text: str,
-        links: tuple[CitedCaseLink | StatuteLink | RuleLink, ...],
+        links: tuple[CitedCaseLink | StatuteLink | RuleLink | FootnoteLink, ...],
         index: int,
     ) -> bool:
         if generation != self._case_load_generation or text != self._reader_text:
             return False
+        self._shared_link_generation = generation
         end = min(index + READER_RENDER_TAG_CHUNK_SIZE, len(links))
         for number, link in enumerate(links[index:end], start=index):
             self._apply_reader_authority_link(number, link)
@@ -5272,6 +5276,7 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
     def _clear_reader_citation_links(self) -> None:
         self._rendered_case = None
         self._reader_link_press = None
+        self._shared_link_generation = None
         table = self.reader_buffer.get_tag_table()
         if table is not None:
             for tag in self._reader_citation_link_tags:
@@ -5485,7 +5490,9 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
                 return anchor
         for tag in tags:
             link = self._reader_citation_link_lookup.get(tag)
-            if isinstance(link, FootnoteLink) and not self._current_case_reader():
+            if (isinstance(link, FootnoteLink)
+                    and getattr(self, '_shared_link_generation', None) != self._case_load_generation
+                    and not self._current_case_reader()):
                 continue
             if link is not None:
                 return link
@@ -5548,8 +5555,7 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
         if not self._link_release_is_click(self.reader_view, press, link, n_press, x, y):
             return
         if isinstance(link, FootnoteLink):
-            if self._current_case_reader():
-                self._highlight_linked_reader_range(*link.destination)
+            self._highlight_linked_reader_range(*link.destination)
             return
         if isinstance(link, StatuteLink):
             self._open_statute_link(link)
@@ -11574,9 +11580,11 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
                             if source.authority_type == 'prior_brief' and source.title
                             for match in re.finditer(re.escape(source.title), rendered, re.I))
         kinds = ('case', 'statute', 'rule') if self._agent_mode in {AGENT_MODE_GENERAL, AGENT_MODE_APPEAL} else ('statute', 'rule')
+        notes = document_footnotes(rendered, tuple(occupied))
+        occupied.extend((n.start_offset, n.end_offset) for n in notes)
         for link in collect_authority_links(rendered, context=CitationContext(
                 california=True, declaration_source=text),
-                                            kinds=kinds, occupied_ranges=occupied):
+                                            kinds=kinds, occupied_ranges=occupied) + notes:
             lookup = (self._agent_statute_link_lookup if isinstance(link, StatuteLink)
                       else self._agent_rule_link_lookup if isinstance(link, RuleLink)
                       else self._agent_citation_link_lookup)
@@ -12163,7 +12171,7 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
         self,
         x: float,
         y: float,
-    ) -> CitedCaseLink | StatuteLink | RuleLink | AgentExternalUrlLink | QuoteTarget | AuthorityQuoteAnchor | CourtListenerSearchResult | str | None:
+    ) -> CitedCaseLink | StatuteLink | RuleLink | FootnoteLink | AgentExternalUrlLink | QuoteTarget | AuthorityQuoteAnchor | CourtListenerSearchResult | str | None:
         view = self._agent_answer_view
         if view is None:
             return None
@@ -12252,6 +12260,19 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
         target = self._agent_link_at_coords(x, y)
         view = self._agent_answer_view
         if view is None or not self._link_release_is_click(view, press, target, n_press, x, y):
+            return
+        if isinstance(target, FootnoteLink):
+            buffer = view.get_buffer()
+            start, end = target.destination
+            tag = buffer.get_tag_table().lookup('agent-note-destination')
+            if tag is None:
+                tag = buffer.create_tag('agent-note-destination', underline=Pango.Underline.DOUBLE)
+            tag.set_priority(buffer.get_tag_table().get_size() - 1)
+            buffer.remove_tag(tag, *buffer.get_bounds())
+            position = buffer.get_iter_at_offset(start)
+            buffer.apply_tag(tag, position, buffer.get_iter_at_offset(end))
+            buffer.place_cursor(position)
+            view.scroll_to_iter(position, 0.15, True, 0.0, 0.2)
             return
         if target == SEARCH_NEXT_PAGE_TARGET:
             return
