@@ -24,6 +24,7 @@ from .client import (
     CourtListenerClient,
     CourtListenerError,
     cluster_short_title,
+    cluster_year,
     format_official_california_citation,
     official_california_reporter_citation,
 )
@@ -403,7 +404,7 @@ def case_identity_agrees(identity: CaseIdentity, cluster: dict[str, Any]) -> boo
     official = official_citation_from_cluster(cluster)
     if identity.citation and official and official != identity.citation:
         return False
-    year = str(cluster.get("date_filed") or "")[:4]
+    year = cluster_year(cluster)
     if identity.year and re.fullmatch(r"\d{4}", year) and year != identity.year:
         return False
     if not identity.name:

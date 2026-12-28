@@ -19,7 +19,9 @@ from open_law_lens.client import (
     cluster_citation_line,
     cluster_title,
     dedupe_case_clusters,
+    cluster_year,
     format_official_california_citation,
+    normalize_cluster_search_result,
     format_published_slip_opinion_citation,
     html_to_text,
     normalize_search_api_result,
@@ -659,6 +661,31 @@ class ClientTests(unittest.TestCase):
         cluster = {"citations": [{"volume": "1", "reporter": "Cal. Rptr.", "page": "2"}]}
 
         self.assertEqual(official_california_reporter_citation(cluster), "")
+
+    def test_reporter_decision_precedes_modification_on_rehearing(self) -> None:
+        cluster = {
+            "id": 2277389,
+            "case_name_short": "In Re Richard C.",
+            "case_name": "Richard C. v. Renee C.",
+            "date_filed": "1999-01-26",
+            "headmatter": '<decisiondate id="A0B">\n    Dec. 30, 1998.]\n   </decisiondate>',
+            "citations": [{"volume": "68", "reporter": "Cal.App.4th", "page": "1191"}],
+        }
+        citation = format_official_california_citation(cluster)
+        self.assertEqual(citation.plain_text, "In re Richard C. (1998) 68 Cal.App.4th 1191")
+        self.assertIn("(1998)", citation.html_text)
+        self.assertEqual(normalize_cluster_search_result(cluster).date_filed, "1998-12-30")
+        self.assertEqual(cluster["date_filed"], "1999-01-26")
+
+    def test_decision_year_requires_one_unambiguous_valid_date(self) -> None:
+        for head in (
+            None, "Dec. 30, 1998.", "<decisiondate>Feb. 30, 1998.</decisiondate>",
+            "<decisiondate>Modified Dec. 30, 1998.</decisiondate>",
+            "<decisiondate>July 1, 1998.</decisiondate><decisiondate>Jan. 2, 1999.</decisiondate>",
+        ):
+            with self.subTest(head=head):
+                self.assertEqual(cluster_year({"headmatter": head, "date_filed": "1999-01-26"}), "1999")
+        self.assertEqual(cluster_year({"headmatter": "<decisiondate>Sept. 1, 1998.</decisiondate>"}), "1998")
 
     def test_format_official_california_citation_italicizes_case_name_in_html(self) -> None:
         cluster = {

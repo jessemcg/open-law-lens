@@ -1,7 +1,42 @@
 from __future__ import annotations
 
 import re
+from datetime import date
 from typing import Any
+
+
+_MONTHS = (
+    'january', 'february', 'march', 'april', 'may', 'june',
+    'july', 'august', 'september', 'october', 'november', 'december',
+)
+_MONTH_NUMBERS = {label: n for n, month in enumerate(_MONTHS, 1) for label in (month, month[:3])}
+_MONTH_NUMBERS['sept'] = 9
+_DECISION_DATE = re.compile(
+    r'<decisiondate\b[^>]*>\s*\[?\s*([a-z]+)\.?\s+(\d{1,2}),\s+(\d{4})\.?\s*\]?\s*</decisiondate>',
+    re.IGNORECASE,
+)
+
+
+def cluster_decision_date(cluster: dict[str, Any]) -> str:
+    """CourtListener may file a later rehearing modification as date_filed."""
+    filed = cluster.get('dateFiled') or cluster.get('date_filed')
+    fallback = filed.strip() if isinstance(filed, str) else ''
+    head = cluster.get('headmatter')
+    if not isinstance(head, str) or len(re.findall(r'<decisiondate\b', head, re.I)) != 1:
+        return fallback
+    match = _DECISION_DATE.search(head)
+    if not match:
+        return fallback
+    month, day, year = match.groups()
+    try:
+        return date(int(year), _MONTH_NUMBERS[month.lower()], int(day)).isoformat()
+    except (KeyError, ValueError):
+        return fallback
+
+
+def cluster_year(cluster: dict[str, Any]) -> str:
+    year = cluster_decision_date(cluster)[:4]
+    return year if len(year) == 4 and year.isdigit() else ''
 
 
 OFFICIAL_CALIFORNIA_REPORTERS = {

@@ -19,6 +19,7 @@ from .case_titles import cluster_short_title_value, normalize_case_title
 from .citation_model import (
     canonicalize_cluster_citations,
     canonicalize_lookup_result,
+    cluster_year,
     official_citation_from_cluster,
     official_citation_from_parts,
     official_citation_parts_from_cluster,
@@ -648,13 +649,6 @@ def _page_marker_label(value: str) -> str:
 def _reconciliation_title_key(title: str) -> str:
     """Canonical normalized title key used by durable-case reconciliation."""
     return re.sub(r"\s+", " ", normalize_case_title(title or "").strip()).casefold()
-
-
-def _reconcile_filing_year(cluster: dict[str, Any]) -> str:
-    value = cluster.get("date_filed")
-    if isinstance(value, str) and len(value) >= 4 and value[:4].isdigit():
-        return value[:4]
-    return ""
 
 
 def _research_set_normalized_name(name: str) -> str:
@@ -1882,9 +1876,9 @@ class CaseLibrary:
         return candidates[0] if len(candidates) == 1 else None
 
     def _reconcile_by_title_and_year(self, cluster: dict[str, Any]) -> DurableCaseMatch | None:
-        """Match an uncited cluster on exact canonical title plus filing year."""
+        """Match an uncited cluster on exact canonical title plus decision year."""
         incoming_title = _reconciliation_title_key(cluster_short_title_value(cluster))
-        incoming_year = _reconcile_filing_year(cluster)
+        incoming_year = cluster_year(cluster)
         if not incoming_title or not incoming_year:
             return None
         candidates: list[DurableCaseMatch] = []
@@ -1893,7 +1887,7 @@ class CaseLibrary:
                 continue
             if _reconciliation_title_key(_cluster_title(stored)) != incoming_title:
                 continue
-            if _reconcile_filing_year(stored) != incoming_year:
+            if cluster_year(stored) != incoming_year:
                 continue
             match = self._eligible_durable_match(stored, opinion_ids)
             if match is not None:

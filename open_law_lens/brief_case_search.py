@@ -5,7 +5,7 @@ import re
 from typing import Any
 
 from .case_titles import cluster_display_title_value
-from .citation_model import OFFICIAL_CITATION_RE, official_citation_from_cluster
+from .citation_model import OFFICIAL_CITATION_RE, cluster_year, official_citation_from_cluster
 
 _CAPTION = re.compile(r'\bv\.?\s|^(?:in re|ex parte|\w+ of)\s', re.I)
 _CONNECTOR = re.compile(r'\s*,?\s*(?:\((\d{4})\)\s*)?')
@@ -50,7 +50,7 @@ class BriefCaseMatcher:
         self.names = re.compile(rf'(?<!\w)(?:{_alternatives(names)})(?!\w)', re.I)
         self.cites = re.compile(rf'(?<!\w)(?:{_alternatives(cites)})(?!\w)', re.I)
         self.has_citation = any(cites)
-        self.year = str(cluster.get('date_filed') or '')[:4]
+        self.year = cluster_year(cluster)
         aliases = set()
         for name in names:
             for party in re.split(r'\s+v\.?\s+|^In re\s+', name, flags=re.I):

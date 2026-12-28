@@ -16,7 +16,7 @@ from urllib.request import Request, urlopen
 from . import research_observation as observe
 from .cache import JsonCache, cluster_id_from_cluster, normalize_citation, resource_id_from_url
 from .case_titles import cluster_short_title_value, cluster_title_value
-from .citation_model import official_citation_dict_from_text
+from .citation_model import cluster_decision_date, cluster_year, official_citation_dict_from_text
 from .config import courtlistener_token
 from .library import CaseLibrary, DisplayText, decode_cp1252_control_chars, opinion_display_text
 from .quality import (
@@ -237,13 +237,6 @@ def _official_california_reporter_key(cluster: dict[str, Any]) -> tuple[str, str
     return official_california_reporter_key(cluster)
 
 
-def cluster_year(cluster: dict[str, Any]) -> str:
-    value = cluster.get("date_filed")
-    if isinstance(value, str) and len(value) >= 4 and value[:4].isdigit():
-        return value[:4]
-    return ""
-
-
 def format_official_california_citation(cluster: dict[str, Any]) -> FormattedCitation | None:
     citation = official_california_reporter_citation(cluster)
     if not citation:
@@ -397,7 +390,7 @@ def normalize_search_api_result(row: dict[str, Any]) -> CourtListenerSearchResul
         citation=_official_citation_from_search_row(row),
         court=str(row.get("court") or "").strip(),
         court_id=str(row.get("court_id") or row.get("courtId") or "").strip(),
-        date_filed=str(row.get("dateFiled") or row.get("date_filed") or "").strip(),
+        date_filed=cluster_decision_date(row),
         status=str(row.get("status") or row.get("precedential_status") or "").strip(),
         snippet=_search_row_snippet(row),
         opinion_ids=_search_row_opinion_ids(row),
@@ -467,7 +460,7 @@ def normalize_cluster_search_result(
         citation=official_california_reporter_citation(cluster),
         court=court,
         court_id=court_id,
-        date_filed=str(cluster.get("date_filed") or "").strip(),
+        date_filed=cluster_decision_date(cluster),
         status=str(cluster.get("precedential_status") or "").strip(),
         snippet=snippet,
     )
