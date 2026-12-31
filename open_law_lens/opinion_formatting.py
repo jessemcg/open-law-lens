@@ -484,6 +484,206 @@ def _notes_section_index(paragraphs: list[_Paragraph]) -> int | None:
     return None
 
 
+@dataclass(frozen=True, slots=True)
+class HeadingEvidence:
+    text: str  # Source snapshot; offsets must not survive unrelated text changes.
+    ranges: tuple[tuple[str, int, int], ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
+class ReaderHeading:
+    start: int
+    end: int
+    level: int
+    bold: tuple[tuple[int, int], ...]
+    separator: tuple[int, int] | None = None
+
+
+_REPORTER = re.compile(r'\[\*\d{1,5}\]|\[Slip opn\. p\. \d+\]')
+_LABEL = re.compile(r'(\()?([A-Za-z]|[IVXLCDM]{2,8}|[ivxlcdm]{2,8}|[1-9]\d?)(?(1)\)|[.)])(?:[ \t]+(\S.*))?$')
+
+
+def _label(value: str) -> tuple[str, str, str] | None:
+    if match := _LABEL.fullmatch(value):
+        mark = match[2]
+        if len(mark) > 1 and mark.isalpha() and not _roman_value(mark.upper()):
+            return None
+        return mark, '()' if match[1] else value[len(mark)], match[3] or ''
+    if _BARE_OUTLINE_RE.fullmatch(value) and value.isalpha():
+        return value, '', ''
+    return None
+
+
+def _rank(mark: str, previous: dict[int, str], following: str) -> tuple[int, int]:
+    if mark.isdigit():
+        return 2, int(mark)
+    letter = 1 if mark.isupper() else 3
+    roman = _roman_value(mark.upper())
+    if len(mark) == 1:
+        alphabetic = (previous.get(letter) == chr(ord(mark) - 1) or following == chr(ord(mark) + 1))
+        if not roman or alphabetic or mark.upper() not in 'IVX' or (
+            mark.islower() and following != 'ii' and 4 not in previous
+        ):
+            return letter, ord(mark.lower()) - 96
+    return (0 if mark.isupper() else 4), roman or 0
+
+
+def _title(value: str, emphasized: bool) -> bool:
+    if (not value or len(value) > 150 or len(value.split()) > 22 or not value[0].isupper()
+            or _is_metadata(value) or _REPORTER.search(value) or '\n' in value
+            or re.search(r'\bv\. |\bsupra\b|[!?;:]$|[.!?] [A-Z]|^We\b', value)):
+        return False
+    return emphasized or (not value.endswith('.') and _is_title_like(value))
+
+
+def _confirmed_ranks(labels: dict[int, tuple[str, str, str] | None],
+                     accepted: dict[int, int], candidates: dict[int, int]) -> dict[int, int]:
+    """Only adjacent siblings can corroborate each other; a parent ends all child runs."""
+    ranks = {}
+    stack = {}
+    previous = {}
+    confirmed = set(accepted)
+    starts = sorted(labels)
+    for i, a in enumerate(starts):
+        label = labels[a]
+        if not label:
+            stack.clear()
+            previous.clear()
+            continue
+        mark, delimiter, _ = label
+        following = labels[starts[i + 1]] if i + 1 < len(starts) else None
+        rank, value = _rank(mark, stack, following[0] if following and following[1] == delimiter else '')
+        stack = {k: v for k, v in stack.items() if k < rank}
+        previous = {k: v for k, v in previous.items() if k <= rank}
+        if a not in accepted and a not in candidates:
+            # Even a rejected paragraph can mark an ambiguous parent boundary.
+            previous.pop(rank, None)
+            continue
+        ranks[a] = rank
+        if rank in previous:
+            last, number, punctuation = previous[rank]
+            if number > 0 and number + 1 == value and punctuation == delimiter:
+                confirmed.update((last, a))
+        previous[rank] = a, value, delimiter
+        stack[rank] = mark
+    return {a: rank for a, rank in ranks.items() if a in confirmed}
+
+
+def _bold_parts(text: str, start: int, end: int) -> Iterable[tuple[int, int]]:
+    for marker in _REPORTER.finditer(text, start, end):
+        if start < marker.start():
+            yield start, marker.start()
+        start = marker.end()
+    if start < end:
+        yield start, end
+
+
+def resolve_reader_headings(
+    text: str, spans: Iterable[DisplayStyleSpan], evidence: HeadingEvidence | None = None,
+    excluded: Iterable[tuple[int, int]] = (),
+) -> tuple[ReaderHeading, ...]:
+    """Resolve one final opinion. Only verified structured sources permit additions."""
+    accepted = {s.start_offset: s.end_offset for s in spans if s.kind == 'heading'
+                and 0 <= s.start_offset < s.end_offset <= len(text)}
+    blocked = list(excluded)
+    captions = {}
+    semantic = {}
+    candidates = {}
+    labels = {a: _label(text[a:b]) for a, b in accepted.items()}
+    if evidence and evidence.text == text:
+        emphasis = set()
+        for tag, a, b in evidence.ranges:
+            if not 0 <= a < b <= len(text):
+                continue
+            if tag == 'exclude':
+                blocked.append((a, b))
+            elif tag in {'em', 'i', 'b', 'strong', 'heading'} or re.fullmatch('h[1-6]', tag):
+                emphasis.add((a, b))
+                if re.fullmatch('h[1-6]', tag):
+                    semantic[a] = int(tag[1])
+        paragraphs = _paragraphs(text)
+        for i, p in enumerate(paragraphs):
+            if _heading_key(p.text) in {'notes', 'footnotes'}:
+                break
+            a, b = p.start_offset, p.end_offset
+            label = _label(p.text)
+            if not label:
+                continue
+            labels.setdefault(a, label)
+            mark, delimiter, title = label
+            split = not title
+            if split:
+                if mark.isdigit() or accepted.get(a) != b or i + 1 >= len(paragraphs):
+                    continue
+                caption = paragraphs[i + 1]
+                title = caption.text
+                if (_label(title) or text[b:caption.start_offset].strip()
+                        or re.match(r'^(?:\(?\d+|[A-Za-z][.)] |\([A-Za-z]+\))', title)):
+                    continue
+                b = caption.end_offset
+            elif a in accepted:
+                continue
+            title_start = b - len(title)
+            styled = (title_start, b) in emphasis or (a, b) in emphasis
+            trusted = split and accepted.get(title_start) == b
+            if (split or delimiter == '()') and not (trusted or styled):
+                continue
+            if not _title(title, styled or trusted):
+                continue
+            if split and not trusted and title.endswith('.') and not _is_title_like(title):
+                continue
+            body = i + 1 + int(split)
+            if (body >= len(paragraphs) or not _looks_like_body(paragraphs[body].text)
+                    or _label(paragraphs[body].text) or paragraphs[body].start_offset in accepted
+                    or any(a < y and x < paragraphs[body].start_offset + 1 for x, y in blocked)):
+                continue
+            if any(x < b and a < y and x not in (a, title_start) for x, y in accepted.items()):
+                continue
+            if split:
+                captions[a] = (accepted[a], title_start)
+                accepted.pop(title_start, None)
+                labels.pop(title_start, None)
+                accepted[a] = b
+            else:
+                candidates[a] = b
+
+    # A provisional stack isolates sibling runs; rebuild without rejected candidates
+    # so an unsupported label never contributes indentation.
+    bounds = accepted | candidates
+    ranks = _confirmed_ranks(labels, accepted, candidates)
+    result = []
+    parents = set()
+    levels = []
+    for a in sorted(accepted.keys() | ranks.keys()):
+        b = bounds[a]
+        if a in semantic:
+            levels = [k for k in levels if k < semantic[a]] + [semantic[a]]
+        elif a not in ranks:
+            levels.clear()
+        if a in ranks:
+            rank = ranks[a]
+            parents = {k for k in parents if k < rank}
+            parents.add(rank)
+            level = len(parents)
+        else:
+            parents.clear()
+            level = max(1, len(levels))
+        left, right = captions.get(a, (b, b))
+        bold = (*_bold_parts(text, a, left), *_bold_parts(text, right, b))
+        newline = text.find('\n', left, right)
+        separator = (newline + 1, right) if newline >= 0 and '\n' in text[newline + 1:right] else None
+        result.append(ReaderHeading(a, b, level, bold, separator))
+    return tuple(result)
+
+
+def closing_parenthesis_spans(text: str) -> Iterable[DisplayStyleSpan]:
+    for match in re.finditer(r'(?<=[^\s(_…—-]) (?=\))', text):
+        a = match.start()
+        if text[max(0, a - 3):a] != '...':
+            yield DisplayStyleSpan('closing-space', a, a + 1)
+            yield DisplayStyleSpan('closing-boundary', a - 1, a + 2)
+
+
 def _heading_span(paragraph: _Paragraph) -> DisplayStyleSpan:
     return DisplayStyleSpan("heading", paragraph.start_offset, paragraph.end_offset)
 

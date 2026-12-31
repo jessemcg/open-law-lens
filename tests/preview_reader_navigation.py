@@ -14,6 +14,65 @@ ANSWER = ('# Navigation sample\n\n' + FILL * 2 + '## Already visible\n' + FILL *
           + ''.join(FILL * 3 + f'## Section {i}\n' for i in range(16)) + '## End\n')
 
 
+def authority(window, check):
+    from open_law_lens.library import opinion_display_text
+
+    outline = window._reader_outline
+    buf = window.reader_buffer
+    cluster = {'id': 42, 'case_name': 'In re Example', 'source_provider': 'courtlistener'}
+    body = ('<p>The court considered the entire record (including the exhibits ) before deciding '
+            'whether the order should stand.</p>')
+    html = ('<p>Opening text for this example.</p><h2>I. Reasons</h2>' + body * 12 + '<p>B.</p><p><em>The Next Issue</em></p>'
+            + body + '<p>1. First Topic</p>' + body + '<p>2. Second Topic</p>' + body * 12 + '<h2>Disposition</h2>')
+    payload = ui.build_case_reader_payload(cluster, [opinion_display_text({'html': html})],
+                                           generation=window._begin_case_load(cluster))
+    window._start_reader_payload_render(payload)
+    yield 650
+    assert [r.label for r in outline.entries] == ['I. Reasons', 'B. The Next Issue', '1. First Topic',
+                                                  '2. Second Topic', 'Disposition'], outline.entries
+    assert buf.get_text(*buf.get_bounds(), False) == payload.text
+    for span in payload.style_spans:
+        if span.kind.startswith('heading') and span.kind != 'heading-separator':
+            for offset in range(span.start_offset, span.end_offset):
+                assert any(tag.props.weight == 700 for tag in buf.get_iter_at_offset(offset).get_tags())
+    window._open_reader_find()
+    window._reader_find_entry.set_text('exhibits )')
+    yield 350
+    assert len(window._reader_find_matches) == 26
+    window._close_reader_find(clear_entry=True)
+    window.reader_view.grab_focus()
+    buf.select_range(buf.get_iter_at_offset(2), buf.get_iter_at_offset(6))
+    for index in (1, -1, 1):
+        outline.button.popup()
+        yield 200
+        outline.listing.emit('row-activated', outline.listing.get_row_at_index(index % len(outline.entries)))
+        yield 400
+        check(index)
+        assert [i.get_offset() for i in buf.get_selection_bounds()] == [2, 6]
+    location = window.reader_view.get_iter_location
+    for span in payload.style_spans:
+        if span.kind == 'closing-space':
+            a = span.start_offset
+            gap = location(buf.get_iter_at_offset(a))
+            close = location(buf.get_iter_at_offset(a + 1))
+            before = location(buf.get_iter_at_offset(a - 1))
+            assert gap.width <= 1 and before.y == close.y
+    print('PASS authority', window.reader_view.get_width(), flush=True)
+    if '--auto' not in sys.argv:
+        return
+    rule = '(a) Caption\nA rule referring to (b).\n(1) Child.\n(b) Other.\n'
+    for _ in range(3):
+        window._set_reader_text('(a) Replaced.\n' * 80, kind='statute')
+    window._set_reader_text(rule, kind='rule')
+    yield 450
+    outline.rebind()
+    yield 400
+    tag = window._authority_tags['subdivision']
+    assert ''.join(ch for i, ch in enumerate(rule) if buf.get_iter_at_offset(i).has_tag(tag)) == '(a) Caption(1)(b)'
+    print('PASS enactment replacement', flush=True)
+    window.get_application().quit()
+
+
 def exercise(window):
     outline = window._reader_outline
     view, buf = window.reader_view, window.reader_buffer
@@ -38,7 +97,11 @@ def exercise(window):
     # not a fake adjustment or text view.
     overlay = window.reader_header_box.get_parent().get_parent()
     overlay.set_valign(ui.Gtk.Align.START)
-    overlay.set_size_request(-1, 600)
+    overlay.set_size_request(420 if '--narrow' in sys.argv else 760, 600)
+    if '--authority' in sys.argv:
+        yield 300
+        yield from authority(window, check)
+        return
     show()
     yield 450
     assert len(outline.entries) == 20, outline.entries
@@ -129,7 +192,7 @@ def activate(app):
     window = Preview(app)
     set_preview_appearance(window)
     window.set_title('Lens Outline — isolated navigation')
-    window.set_default_size(1150, 780)
+    window.set_default_size(820 if '--narrow' in sys.argv else 1150, 780)
     window.present()
     steps = exercise(window)
 

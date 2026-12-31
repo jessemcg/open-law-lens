@@ -707,7 +707,13 @@ list is taller than the available screen space. Click an entry or use the arrow 
 it just below the title bar, as far as the end of the document allows. Escape
 or a click outside closes the list without moving your place or closing Find.
 
-Cases use opinion starts and displayed headings. The SOCF and prior briefs use
+Cases use opinion starts and bold headings. When a label and caption form one
+heading, both stay on their printed lines and share one Outline entry. In statutes
+and rules, bold marks printed subdivision labels and separate rule captions, not
+parent labels added by Outline. In opinions, a space before `)` can look tighter
+but remains in ordinary Copy and Find. Reopen the authority to see these changes.
+
+The SOCF and prior briefs use
 ODT heading levels; saved answers and Current Case reports use Markdown headings.
 Statutes and rules list subdivisions and numbered paragraphs with short excerpts.
 When a document or opinion lacks useful headings, Lens uses displayed pages or,

@@ -2323,6 +2323,61 @@ class AppReaderPayloadTests(unittest.TestCase):
             ],
         )
 
+    def test_case_headings_are_shared_and_local_to_each_opinion(self):
+        from open_law_lens.library import opinion_display_text
+        from open_law_lens.reader_outline import OutlineSource, build_reader_outline
+
+        body = '<p>The court considered the record before deciding the appeal.</p>'
+        raw = ('<p>😀 Introduction</p><h2>I. [*12] Reasons</h2><p>B.</p>'
+               '<p><em>The Next Issue</em></p>' + body + '<p>1. First Topic</p>' + body
+               + '<p>2. Second Topic</p>' + body)
+        section = opinion_display_text({'html': raw})
+        payload = build_case_reader_payload({}, [section, section])
+        rows = build_reader_outline(OutlineSource(payload.text, 'case', headings=payload.headings,
+                                                 opinions=payload.opinion_ranges))
+        self.assertEqual([(r.label, r.depth) for r in rows if r.kind == 'heading'],
+                         [('I. Reasons', 1), ('B. The Next Issue', 2), ('1. First Topic', 3),
+                          ('2. Second Topic', 3)] * 2)
+        for kind, expected in [('heading', ['I. ', ' Reasons']), ('heading-child', ['B.', 'The Next Issue']),
+                               ('heading-separator', ['\n']), ('heading-deep', ['1. First Topic', '2. Second Topic'])]:
+            self.assertEqual([payload.text[s.start_offset:s.end_offset] for s in payload.style_spans
+                              if s.kind == kind], expected * 2)
+
+    def test_source_emphasis_does_not_promote_notes_lists_or_citations(self):
+        from open_law_lens.library import opinion_display_text
+
+        body = '<p>The court considered the record before deciding the appeal.</p>'
+        pair = '<p>(a) <i>First subject.</i></p>' + body + '<p>(b) <i>Next subject.</i></p>' + body
+        for wrapper in ('blockquote', 'li', 'footnote', 'pre'):
+            display = opinion_display_text({'html': f'<{wrapper}>{pair}</{wrapper}>'})
+            self.assertFalse(build_case_reader_payload({}, [display]).headings, wrapper)
+        for html in (pair.replace('</i>', '</i> and more.'), pair.replace('<i>', '<cite>').replace('</i>', '</cite>')):
+            self.assertFalse(build_case_reader_payload({}, [opinion_display_text({'html': html})]).headings)
+        sections = [opinion_display_text({'html': part}) for part in pair.split(body) if part]
+        self.assertFalse(build_case_reader_payload({}, sections).headings)
+        display = opinion_display_text({'html': pair})
+        self.assertEqual(len(build_case_reader_payload({}, [display]).headings), 2)
+
+    def test_stale_subdivision_batches_never_style_replacement(self):
+        from open_law_lens.reader_outline_view import ReaderOutline, OutlineSource, build_reader_outline
+
+        source = OutlineSource(''.join(f'({i}) Text.\n' for i in range(1, 66)), 'statute')
+        owner = SimpleNamespace(_reader_text=source.text, _case_load_generation=1, reader_buffer=Mock(),
+                                _start_background_worker=Mock(), _apply_reader_style_span=Mock())
+        owner.reader_buffer.get_char_count.return_value = len(source.text)
+        control = ReaderOutline.__new__(ReaderOutline)
+        control.owner = owner
+        control.scroller, control.popover, control.button = Mock(), Mock(), Mock()
+        with patch('open_law_lens.reader_outline_view.GLib.idle_add') as idle:
+            control.publish(source)
+            control._populate(control.identity, build_reader_outline(source))
+            batch = idle.call_args.args[0]
+            self.assertTrue(batch())
+            self.assertEqual(owner._apply_reader_style_span.call_count, 32)
+            owner._reader_text = 'x' * len(source.text)
+            self.assertFalse(batch())
+            self.assertEqual(owner._apply_reader_style_span.call_count, 32)
+
     def test_outline_reopen_and_busy_invalidate_pending_publications(self):
         from open_law_lens.reader_outline_view import ReaderOutline, OutlineSource, navigate
 

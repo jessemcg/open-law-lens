@@ -1,10 +1,13 @@
 from __future__ import annotations
 
+import re
 import unittest
 
 from open_law_lens.opinion_formatting import (
     DisplayStyleSpan,
+    HeadingEvidence,
     infer_opinion_heading_spans,
+    resolve_reader_headings,
 )
 
 
@@ -18,6 +21,47 @@ class OpinionFormattingTests(unittest.TestCase):
     def styled_text(self, text: str, semantic_spans=()) -> list[str]:
         spans = infer_opinion_heading_spans(text, semantic_spans)
         return [text[span.start_offset:span.end_offset] for span in spans]
+
+    def test_siblings_require_same_parent_delimiter_and_title_evidence(self):
+        def headings(first, second, between='', styled=False):
+            text = f'{first}\n\n{BODY}\n\n{between}{second}\n\n{BODY}'
+            ranges = tuple(('em', text.index(x), text.index(x) + len(x)) for x in (first, second))
+            existing = [DisplayStyleSpan('heading', text.index(between), text.index(between) + 2)] if between else []
+            hints = HeadingEvidence(text, ranges if styled else ())
+            return [text[h.start:h.end] for h in resolve_reader_headings(text, existing, hints)]
+
+        self.assertEqual(headings('1. First Issue', '2. Next Issue'), ['1. First Issue', '2. Next Issue'])
+        self.assertEqual(headings('1. First Issue', '2. Next Issue', 'B.\n\n'), ['B.'])
+        self.assertFalse(headings('1. First Issue', '2) Next Issue'))
+        self.assertFalse(headings('1. First Issue', '3. Later Issue'))
+        self.assertFalse(headings('(a) First issue.', '(b) Next issue.'))
+        self.assertEqual(len(headings('(a) First issue.', '(b) Next issue.', styled=True)), 2)
+        self.assertFalse(headings('1. People v. Example', '2. People v. Another', styled=True))
+        self.assertFalse(headings('1', '2', styled=True))
+
+    def test_split_caption_boundaries_and_stale_hints(self):
+        for caption in ('Next Issue', 'C. Other Issue', 'We affirm the order.', '[*42] Next Issue'):
+            text = f'B.\n\n{caption}\n\n{BODY}'
+            span = DisplayStyleSpan('heading', 0, 2)
+            hints = HeadingEvidence(text, (('em', 4, 4 + len(caption)),))
+            result = resolve_reader_headings(text, [span], hints)
+            self.assertEqual(result[0].end, 4 + len(caption) if caption == 'Next Issue' else 2)
+            self.assertEqual(resolve_reader_headings(text, [span], hints, [(4, 9)])[0].end, 2)
+            self.assertEqual(resolve_reader_headings(text + '!', [span], hints)[0].end, 2)
+
+    def test_semantic_levels_reset_at_new_major_section(self):
+        text = 'Facts\n\nReview\n\nDetails\n\nResult'
+        spans = [DisplayStyleSpan('heading', m.start(), m.end()) for m in re.finditer(r'[^\n]+', text)]
+        evidence = HeadingEvidence(text, tuple((tag, s.start_offset, s.end_offset)
+                                              for tag, s in zip(('h2', 'h3', 'h4', 'h2'), spans)))
+        self.assertEqual([h.level for h in resolve_reader_headings(text, spans, evidence)], [1, 2, 3, 1])
+
+    def test_ambiguous_letters_and_missing_parents(self):
+        lines = ['I. Major', 'H. Earlier', 'I. Next', 'J. Last', '1. Test', 'h. One', 'i. Two',
+                 'II. Major', '1. Test', 'Discussion', 'a. Alone']
+        text = '\n'.join(lines)
+        spans = [DisplayStyleSpan('heading', m.start(), m.end()) for m in re.finditer(r'[^\n]+', text)]
+        self.assertEqual([h.level for h in resolve_reader_headings(text, spans)], [1, 2, 2, 2, 3, 4, 4, 1, 2, 1, 1])
 
     def test_infers_canonical_legal_headings(self) -> None:
         text = (

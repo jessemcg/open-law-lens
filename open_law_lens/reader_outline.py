@@ -22,6 +22,7 @@ class OutlineEntry:
     offset: int
     depth: int = 0
     kind: str = 'heading'
+    emphasis_end: int | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -145,7 +146,10 @@ def _enactment(text: str, kind: str) -> tuple[list[OutlineEntry], int, list[Rang
                                  or (following_marker and following_marker.parts[0].isdigit())))
         label = prefix + ''.join(marker.printed.split())
         excerpt = caption if separate_caption else _opening(caption)
-        rows.append(OutlineEntry(f'{label} {excerpt}'.rstrip(), marker.offset, depth, 'subdivision'))
+        emphasis_end = marker.offset + len(marker.printed)
+        if separate_caption:
+            emphasis_end = marker.offset + len(text[marker.offset:newline if newline >= 0 else stop].rstrip())
+        rows.append(OutlineEntry(f'{label} {excerpt}'.rstrip(), marker.offset, depth, 'subdivision', emphasis_end))
     return rows, end, skipped
 
 
@@ -166,29 +170,15 @@ def _headings(source: OutlineSource, lo: int, hi: int, blocked: list[Range]) -> 
         return []
     first = min(headings)
     prefix = source.text[lo:first]
-    if not (_REPORTER.sub('', prefix) if case else prefix).strip() and (len(headings) == 1 or (
+    split = case and any(a == first and '\n\n' in source.text[a:b] for a, b, _ in source.headings
+                         if _valid(a, b, hi))
+    if not split and not (_REPORTER.sub('', prefix) if case else prefix).strip() and (len(headings) == 1 or (
         markdown and headings[first][0].casefold() in {_compact(t).casefold() for t in source.titles}
     )):
         del headings[first]
     base = min((level for _, level in headings.values()), default=1) if markdown else 1
-    rows = []
-    roman = letter = False
-    for start, (label, level) in sorted(headings.items()):
-        depth = level - base
-        if case:
-            depth = 0
-            token = re.match(r'^([A-Z]+|\d+)(?:[.)](?:\s|$)|$)', label)
-            mark = token[1] if token else ''
-            if re.fullmatch(r'I{1,3}|IV|V|VI{1,3}|IX|X[IVX]*', mark):
-                roman, letter = True, False
-            elif len(mark) == 1 and mark.isupper():
-                depth, letter = int(roman), True
-            elif mark.isdigit():
-                depth = int(roman) + int(letter)
-            else:
-                roman = letter = False
-        rows.append(OutlineEntry(label, start, depth))
-    return rows
+    return [OutlineEntry(label, start, level - base)
+            for start, (label, level) in sorted(headings.items())]
 
 
 def _fallback(source: OutlineSource, lo: int, hi: int, blocked: list[Range]) -> list[OutlineEntry]:

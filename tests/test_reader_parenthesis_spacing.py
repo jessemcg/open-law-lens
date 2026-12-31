@@ -42,6 +42,14 @@ class ParenthesisSpacingTests(unittest.TestCase):
         self.assertEqual(payload.text[payload.cited_links[-1].start_offset:payload.cited_links[-1].end_offset], 'WIC § 300')
         self.assertNotIn('( ', payload.text)
 
+    def test_closing_padding_is_only_styled_not_removed(self):
+        text = '😀 (outer (inner ) ) ( ) (___ ) (x  ) (x\t) (x\n) (... )'
+        payload = build_case_reader_payload({}, [DisplayText(text, '', [])])
+        self.assertEqual(payload.text, text)
+        for kind, expected in [('closing-space', [' ', ' ']), ('closing-boundary', ['r )', ') )'])]:
+            self.assertEqual([text[s.start_offset:s.end_offset] for s in payload.style_spans
+                              if s.kind == kind], expected)
+
     def test_line_breaks_and_empty_fields_are_not_collapsed(self):
         text = '(\nIndented text) and (   )'
         self.assertEqual(normalize_display_parenthesis_spacing(DisplayText(text, '', [], [])).text, text)

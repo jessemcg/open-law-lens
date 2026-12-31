@@ -26,6 +26,19 @@ OPINION
 
 
 class LibraryTests(unittest.TestCase):
+    def test_only_structured_html_retains_translated_heading_evidence(self):
+        html = ('<p>😀 ( space) &quot;\'quoted\'&quot;</p><h3>Heading</h3>'
+                '<blockquote><p><b>A. Example</b></p></blockquote><ul><li>List</li></ul>')
+        display = opinion_display_text({'html': html})
+        hints = display.heading_evidence
+        self.assertEqual(hints.text, display.text)
+        self.assertEqual([(tag, display.text[a:b]) for tag, a, b in hints.ranges], [
+            ('h3', 'Heading'), ('b', 'A. Example'), ('exclude', 'A. Example'),
+            ('exclude', 'List'), ('exclude', 'List')])
+        for raw in ('<pre>' + html + '</pre>', html + '<em>broken'):
+            self.assertIsNone(opinion_display_text({'html': raw}).heading_evidence)
+        self.assertIsNone(opinion_display_text({'html': html, 'formatting_mode': 'basic_external_html'}).heading_evidence)
+
     def test_ensure_drops_legacy_statute_and_rule_tables(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
             db_path = Path(temp_dir) / "library.sqlite3"

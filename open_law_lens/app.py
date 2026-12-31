@@ -162,7 +162,7 @@ from .library import (
 )
 from .scholar_recovery_service import OUTCOME_BUSY, OUTCOME_CANCELLED, recover_official_copy, recovery_presentation
 from .official_import import persist_official_opinion
-from .opinion_formatting import DisplayStyleSpan
+from .opinion_formatting import DisplayStyleSpan, closing_parenthesis_spans, resolve_reader_headings
 from .pi_runtime import (
     PiModel,
     PiRuntimeCatalog,
@@ -669,6 +669,7 @@ class CaseReaderPayload:
     authority: AuthoritySource | None = None
     opinion_ranges: tuple[tuple[int, int], ...] = ()
     footnotes: tuple[OpinionIndex, ...] = ()
+    headings: tuple[tuple[int, int, int], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -858,14 +859,7 @@ def build_case_reader_payload(
             )
             for marker in display.page_markers
         )
-        style_spans.extend(
-            DisplayStyleSpan(
-                kind=span.kind,
-                start_offset=base_offset + span.start_offset,
-                end_offset=base_offset + span.end_offset,
-            )
-            for span in display.style_spans
-        )
+    headings = []
     text = smart_quote_display_text("".join(text_parts) or "No opinion text found.")
     quality = official_pagination_quality(cluster, displays)
     resolved_pagination_mode = pagination_mode or (
@@ -881,6 +875,27 @@ def build_case_reader_payload(
         section = text[start:end]
         idx = build_opinion_index(replace(display, text=section), start, opening, provider)
         indexes.append(idx)
+        excluded = [(note.body[0] - start, note.body[1] - start) for note in idx.notes]
+        excluded.extend((a - start, b - start) for a, b in idx.marks)
+        excluded.extend((n.start_offset, n.end_offset) for n in display.footnote_spans)
+        excluded.extend((m.start_offset, m.end_offset) for m in display.page_markers)
+        evidence = display.heading_evidence
+        # Smart quotes change glyphs, not Unicode positions. Never rebase stale evidence.
+        if (evidence and evidence.text == display.text and len(section) == len(display.text)
+                and resolved_pagination_mode != READER_PAGINATION_SLIP):
+            evidence = replace(evidence, text=section)
+        else:
+            evidence = None
+        local = [s for s in display.style_spans if s.kind != 'heading']
+        for heading in resolve_reader_headings(section, display.style_spans, evidence, excluded):
+            headings.append((start + heading.start, start + heading.end, heading.level))
+            kind = ('heading', 'heading-child', 'heading-deep')[min(heading.level, 3) - 1]
+            local.extend(DisplayStyleSpan(kind, a, b) for a, b in heading.bold)
+            if heading.separator:
+                local.append(DisplayStyleSpan('heading-separator', *heading.separator))
+        local.extend(closing_parenthesis_spans(section))
+        style_spans.extend(DisplayStyleSpan(s.kind, start + s.start_offset, start + s.end_offset)
+                           for s in local)
         links.extend(replace(link, start_offset=link.start_offset + start, end_offset=link.end_offset + start)
                      for link in collect_authority_links(section, context=context, occupied_ranges=idx.occupied(),
                                                          excluded_case_citations=exclusions))
@@ -907,6 +922,7 @@ def build_case_reader_payload(
         italic_spans=citation_italic_spans(text),
         cited_links=links,
         footnotes=tuple(indexes),
+        headings=tuple(headings),
         quality_eligible=quality.eligible,
         quality_reason=quality.reason,
         opinion_source=opinion_source,
@@ -3266,6 +3282,16 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
             pixels_below_lines=4,
             foreground="#000000",
         )
+        self._authority_tags = {
+            'heading-child': self.reader_buffer.create_tag(
+                'reader-child', weight=Pango.Weight.BOLD, pixels_above_lines=5, pixels_below_lines=2),
+            'heading-deep': self.reader_buffer.create_tag(
+                'reader-deep', weight=Pango.Weight.BOLD, pixels_above_lines=3, pixels_below_lines=1),
+            'heading-separator': self.reader_buffer.create_tag('reader-separator', scale=0.12),
+            'closing-space': self.reader_buffer.create_tag('reader-closing-space', scale=0.03),
+            'closing-boundary': self.reader_buffer.create_tag('reader-closing-boundary', allow_breaks=False),
+            'subdivision': self.reader_buffer.create_tag('reader-subdivision', weight=Pango.Weight.BOLD),
+        }
         self._reader_brief_subheading_tag = self.reader_buffer.create_tag(
             "reader-brief-subheading",
             weight=Pango.Weight.BOLD,
@@ -4537,7 +4563,7 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
         elif span.kind == "brief-subheading":
             heading_tag = getattr(self, "_reader_brief_subheading_tag", None)
         else:
-            heading_tag = None
+            heading_tag = getattr(self, '_authority_tags', {}).get(span.kind)
         if heading_tag is None:
             return
         start = max(0, min(span.start_offset, text_length))
@@ -4683,8 +4709,7 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
         if (outline := getattr(self, '_reader_outline', None)) and payload.opinion_ranges:
             outline.publish(OutlineSource(
                 self._reader_text, 'case', opinions=payload.opinion_ranges,
-                headings=tuple((s.start_offset, s.end_offset, 1) for s in payload.style_spans
-                               if s.kind == 'heading'),
+                headings=payload.headings,
                 pages=tuple((m.start_offset, m.end_offset, m.page_label, m.marker_text)
                             for m in payload.page_markers),
             ))

@@ -6,6 +6,7 @@ from typing import TYPE_CHECKING
 
 from gi.repository import GLib, Gtk, Pango
 
+from .opinion_formatting import DisplayStyleSpan
 from .reader_outline import OutlineEntry, OutlineSource, build_reader_outline
 
 if TYPE_CHECKING:
@@ -134,6 +135,9 @@ class ReaderOutline:
     def _populate(self, token: object, entries: tuple[OutlineEntry, ...]) -> bool:
         if not self._current(token) or not entries:
             return False
+        source = self.source
+        if source is None or source.text is not self.owner._reader_text:
+            return False
         listing = Gtk.ListBox(activate_on_single_click=True)
         listing.connect('row-activated', self._activate, token)
 
@@ -141,9 +145,16 @@ class ReaderOutline:
 
         def batch() -> bool:
             nonlocal start
-            if not self._current(token):
+            if (not self._current(token) or self.source is not source
+                    or source.text is not self.owner._reader_text):
                 return False
             for entry in entries[start:start + 32]:
+                end = entry.emphasis_end
+                if (source.kind in ('statute', 'rule') and entry.kind == 'subdivision'
+                        and end is not None and 0 <= entry.offset < end <= len(source.text)
+                        and self.owner.reader_buffer.get_char_count() == len(source.text)):
+                    self.owner._apply_reader_style_span(
+                        DisplayStyleSpan('subdivision', entry.offset, end), len(source.text))
                 label = Gtk.Label(label=entry.label, xalign=0, wrap=True, lines=2,
                                   wrap_mode=Pango.WrapMode.WORD_CHAR, ellipsize=Pango.EllipsizeMode.END)
                 label.set_margin_start(min(entry.depth, 4) * 14)

@@ -1,6 +1,7 @@
 import unittest
 from dataclasses import FrozenInstanceError
 
+from open_law_lens.opinion_formatting import DisplayStyleSpan, resolve_reader_headings
 from open_law_lens.reader_outline import OutlineSource, build_reader_outline
 
 
@@ -13,7 +14,8 @@ class ReaderOutlineTests(unittest.TestCase):
         lines = ['I. [*13] Reasons', 'A. Proof', '1. Notice', 'A. Proof', 'II. Result', 'A. Proof']
         text = '\n'.join(lines)
         starts = [sum(len(s) + 1 for s in lines[:i]) for i in range(len(lines))]
-        heads = tuple((a, a + len(label), 1) for a, label in zip(starts, lines))
+        spans = [DisplayStyleSpan('heading', a, a + len(label)) for a, label in zip(starts, lines)]
+        heads = tuple((h.start, h.end, h.level) for h in resolve_reader_headings(text, spans))
         rows = outline(text, headings=heads + heads, opinions=((0, starts[-1] - 1), (starts[-1], len(text))))
         self.assertEqual([(r.label, r.depth) for r in rows], [
             ('Opinion 1', 0), ('A. Proof', 2), ('1. Notice', 3), ('A. Proof', 2),
@@ -56,6 +58,8 @@ class ReaderOutlineTests(unittest.TestCase):
             ('(c) Last', 0)])
         self.assertEqual([text[r.offset] for r in rows], ['('] * len(rows))
         self.assertEqual(rows[1].offset, text.index('(1)'))
+        self.assertEqual([text[r.offset:r.emphasis_end] for r in rows],
+                         ['(a)', '(1)', '(2)', '(b)(1)(A)', '(2)', '(c)'])
 
     def test_rule_prefix_numbered_only_and_marker_alone(self):
         text = 'Rule 8.1115.  (1)\nRule 8.1115.  (2) Next\nAdvisory Committee Comment to rule 8.1115\n(3) Ignored'
@@ -67,7 +71,9 @@ class ReaderOutlineTests(unittest.TestCase):
         caption = 'Mandatory notice requirements for an expedited appeal involving more than one party'
         text = (f'(a) {caption}\nA party must give notice.\n'
                 '(a) amended effective January 1.\n(b) Other\n(Amended by Stats. 2026.)\n(c) Ignored')
-        self.assertEqual([r.label for r in outline(text, 'rule')], [f'(a) {caption}', '(b) Other'])
+        rows = outline(text, 'rule')
+        self.assertEqual([r.label for r in rows], [f'(a) {caption}', '(b) Other'])
+        self.assertEqual([text[r.offset:r.emphasis_end] for r in rows], [f'(a) {caption}', '(b)'])
 
     def test_roman_ambiguity_does_not_reparent_numbered_children(self):
         text = '(h) First\n(1) Child\n(A) Inside\n(i) Roman\n(ii) Roman\n(2) Second\n(i) Alphabetic\n(j) Last'
