@@ -37,7 +37,7 @@ SELECTOR_ERROR = "Use one analysis selector with an absolute --case-dir, without
 ROLES = {"aob": "appellant’s opening brief", "rb": "respondent’s brief", "motion": "opposing appellate motion"}
 FEATURE_LABEL = "Scrutinize Arguments"
 FILING_SIDES = {"own": "My filing", "opposing": "Opposing filing"}
-OPENING_BRIEF_MARKER = "_AOB_"
+OPENING_BRIEF_HINT = "Use a filename containing _AOB_ or the full title, such as Appellants_Opening_Brief.pdf."
 CASE_NUMBER = re.compile(r"\b[A-H]\d{6}\b", re.I)
 COVER_CASE = re.compile(r"\b([A-H])\s*[- ]?\s*(\d{6})\b", re.I)
 ROLE_PATTERNS = {
@@ -335,8 +335,11 @@ def _hints(path: Path) -> set[str]:
 
 
 def _opening_brief_filename(path: Path) -> bool:
-    name = path.stem.upper()
-    return OPENING_BRIEF_MARKER in name and not re.search(r"(?:^|_)AMENDED_POS(?:_|$)", name)
+    # A service filing can include the actual brief's cover as an attachment.
+    name = re.sub(r"[\s_.-]+", " ", path.stem.casefold())
+    if re.search(r"\b(?:pos|proof of service)\b", name):
+        return False
+    return "_aob_" in path.stem.casefold() or bool(re.search(rf"\b(?:{ROLE_PATTERNS['aob']})\b", name))
 
 
 def _draft(path: Path) -> bool:
@@ -694,7 +697,7 @@ def discover(case: CaseRoot, kind: str, workspace: Path, *, allow_ocr: bool = Fa
                 if number is None:
                     notice += " The case folder or a verified opening brief must identify the appeal number."
             elif role in required:
-                hint = f" Opening-brief filenames must contain {OPENING_BRIEF_MARKER}." if role == "aob" else ""
+                hint = f" {OPENING_BRIEF_HINT}" if role == "aob" else ""
                 raise AnalysisError(f"{FEATURE_LABEL} needs the {ROLES[role]} for this appeal. No verified filing found.{hint}{detail}")
             continue
         if role != "motion" and role in required:
@@ -729,7 +732,7 @@ def _inspect_selected(case: CaseRoot, catalog: FilingCatalog, path: Path, worksp
         except _FILE_ERRORS as exc:
             raise AnalysisError(_failure(exc)) from exc
     if filing is None:
-        hint = (f" Choose the opening brief itself (with {OPENING_BRIEF_MARKER} in its filename), not an amended proof of service."
+        hint = (f" Choose the opening brief itself, not a proof of service. {OPENING_BRIEF_HINT}"
                 if not catalog.motion_only and not _opening_brief_filename(relative) else "")
         raise AnalysisError("Could not verify an appellate filing title, appeal number and (for a motion) the filer on the cover."
                             + hint)

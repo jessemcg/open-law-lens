@@ -36,10 +36,10 @@ identities and historical recommendations are not reclassified as analyses.
 
 The private manifest distinguishes the target, comparison/context and partial
 record availability. It marks each selected filing `own`, `opposing`, or
-`unspecified` (optional motion context only). AOB verification requires the
-literal `_AOB_` filename marker (case-insensitive) and corroborating cover/case
-evidence, including for manual picks and OCR. An `Amended_POS` filename is not
-an opening brief even if the marker is also present. Filing indexes resolve
+`unspecified` (optional motion context only). AOB verification requires `_AOB_`
+or a spelled-out appellant’s opening brief title in the filename (case-insensitive)
+and corroborating cover/case evidence, including for manual picks and OCR.
+`POS` and `Proof of Service` tokens disqualify either filename form. Filing indexes resolve
 beside their parts; record map
 entries resolve from `record/`. Candidate discovery uses bounded cover matter
 and does not export any candidate. Selected source files are re-opened through
@@ -59,7 +59,7 @@ cases, credentials or model calls. For a private desktop test bus use a distinct
 - `tests/test_argument_analysis.py`: full selected-filing part transport,
   source immutability, a pinned root and re-opened files, missing/unreadable
   briefs, OCR opt-in/unavailable, explicit motion and filer checks, exclusions,
-  multiple motions and co-parties, literal AOB marker and amended POS exclusion,
+  multiple motions and co-parties, AOB marker, spelled-out titles and service exclusions,
   both brief-side choices and ID round-trips, display rank without dropping distinct motions,
   no unselected corpus leakage, mapping confidence/uniqueness and exact labels,
   CLI compatibility and diagnostics resources, and legacy/new cache IDs and

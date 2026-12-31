@@ -238,7 +238,18 @@ class SourceTests(unittest.TestCase):
         self.assertEqual(analysis.inspect_filing(self.case, catalog, aob, self.work).role, 'aob')
         self.assertEqual(list(self.work.iterdir()), [])  # Browsing does not stage model evidence.
 
-    def test_aob_requires_literal_filename_marker_and_verified_cover(self):
+    def test_spelled_out_opening_brief_in_case_root(self):
+        brief = self.filing('B123456_Agency_Appellants_Opening_Brief.pdf', 'AOB')
+        self.filing('B123456_Appellants_Opening_Brief_Proof_of_Service.pdf', 'AOB', text='Attachment')
+        self.filing('B123456_Appellants_Opening_Brief_Amended_POS.pdf', 'AOB', text='Service')
+        self.filing('D234567_Appellants_Opening_Brief.pdf', 'AOB', 'D234567')
+        pdf(self.root / 'B123456_Appellants_Opening_Brief_Notice.pdf', ['B123456', 'Notice'])
+        catalog = analysis.discover_catalog(self.case, self.work)
+        self.assertEqual([f.path for f in catalog.openings], [brief.relative_to(self.root)])
+        self.assertEqual(analysis.inspect_filing(self.case, catalog, brief, self.work), catalog.openings[0])
+        self.assertEqual(list(analysis.discover(self.case, 'aob', self.work).choices['aob']), list(catalog.openings))
+
+    def test_aob_requires_filename_evidence_and_verified_cover(self):
         # Model a proof of service with an attached brief cover that fooled title-only detection.
         pos = self.filing('B123456_Amended_POS.pdf', 'AOB', text='Synthetic proof of service.')
         pos_with_marker = self.filing('B123456_AOB_Amended_POS.pdf', 'AOB', text='Another proof of service.')

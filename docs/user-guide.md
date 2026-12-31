@@ -604,8 +604,9 @@ For a motion, confirm that the named filer is opposing; optionally include a
 verified opening brief as context. Lens never substitutes a summary or draft for
 a required filing.
 
-Opening-brief filenames must contain `_AOB_`, regardless of which party filed
-them, and the cover must corroborate the filing. **Choose another PDF…** uses
+Lens recognizes `_AOB_` or a spelled-out title such as `Appellants_Opening_Brief.pdf`
+in the filename. It skips `POS` and `Proof of Service` filenames for opening briefs
+and checks the title and appeal number on the cover. **Choose another PDF…** uses
 the same filename, cover, and case checks. To try already
 provisioned local LightOnOCR on scans, click **Check scanned PDFs with local
 OCR**. It only reads staged copies. In standalone Lens, you can choose a case
