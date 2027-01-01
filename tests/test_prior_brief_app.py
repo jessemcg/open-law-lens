@@ -708,6 +708,17 @@ class PriorBriefAppTests(unittest.TestCase):
         self.assertEqual(len(window.client.cache.upserts), 1)
         self.assertIn("already in the Research Cache", window.status)
 
+    def test_quote_scroll_stops_after_navigation_document_or_cursor_change(self) -> None:
+        window = SimpleNamespace(
+            _case_load_generation=5, _reader_navigation=7, reader_buffer=Mock(), reader_view=Mock(),
+        )
+        window.reader_buffer.get_iter_at_mark.return_value.get_offset.return_value = 101
+        for generation, serial, offset in ((4, 7, 101), (5, 6, 101), (5, 7, 100)):
+            self.assertFalse(OpenLawLensWindow._scroll_linked_quote(
+                window, generation, serial, offset, 1,
+            ))
+        window.reader_view.scroll_to_mark.assert_not_called()
+
     def test_stale_search_scroll_does_not_override_new_match(self) -> None:
         brief = self._brief(
             "a" * 64,

@@ -40,6 +40,9 @@ class Preview(ui.OpenLawLensWindow):
         pass
 
 
+passed = False
+
+
 def activate(app):
     window = Preview(app)
     window.set_title('Synthetic Prior Brief Quality Acceptance')
@@ -57,6 +60,19 @@ def activate(app):
     title = next(t for t in targets if t.phrase == brief.title)
     print('PASS saved answer readback; Agent panel title and short quote targets', flush=True)
 
+    def check_visible():
+        global passed
+        assert window._selected_prior_brief.brief_id == brief.brief_id
+        start = window.reader_buffer.get_iter_at_offset(window._reader_text.index(quote.phrase))
+        assert start.has_tag(window._reader_highlight_tag)
+        line = window.reader_view.get_iter_location(start)
+        visible = window.reader_view.get_visible_rect()
+        assert visible.y <= line.y and line.y + line.height <= visible.y + visible.height, (
+            line.y, visible.y, visible.height)
+        print('PASS highlighted quotation visible without scrolling', flush=True)
+        passed = True
+        return False
+
     def title_check():
         window._open_quote_target(title)
         assert window._selected_prior_brief.brief_id == brief.brief_id
@@ -69,9 +85,11 @@ def activate(app):
         print('PASS short quote target dispatched to source reader', flush=True)
         return False
 
-    ui.GLib.timeout_add_seconds(20, title_check)
-    ui.GLib.timeout_add_seconds(35, quote_check)
-    ui.GLib.timeout_add_seconds(65, lambda: (app.quit(), False)[1])
+    # Open the quote directly: opening the title first masks pending-layout failures.
+    ui.GLib.timeout_add(500, quote_check)
+    ui.GLib.timeout_add(1500, check_visible)
+    ui.GLib.timeout_add_seconds(8, title_check)
+    ui.GLib.timeout_add_seconds(9, lambda: (app.quit(), False)[1])
     print('READY', os.getpid(), ROOT, flush=True)
 
 
@@ -84,3 +102,5 @@ with patch.object(socket.socket, 'connect', blocked):
                             flags=Gio.ApplicationFlags.NON_UNIQUE)
     app.connect('activate', activate)
     app.run([])
+    if not passed:
+        raise SystemExit('Quote visibility check failed')

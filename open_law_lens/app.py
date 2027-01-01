@@ -258,8 +258,8 @@ READER_PAGE_MARKER_FG = "#344054"
 READER_PAGE_MARKER_SCALE = 0.9
 READER_RENDER_TEXT_CHUNK_SIZE = 8000
 READER_RENDER_TAG_CHUNK_SIZE = 250
-BRIEF_SEARCH_SCROLL_MAX_ATTEMPTS = 4
-BRIEF_SEARCH_SCROLL_RETRY_MS = 50
+READER_SCROLL_MAX_ATTEMPTS = 4
+READER_SCROLL_RETRY_MS = 50
 AGENT_PANEL_MIN_HEIGHT = 260
 AGENT_ANSWER_MIN_HEIGHT = 36
 AGENT_ANSWER_HEIGHT_PADDING = 4
@@ -5925,9 +5925,9 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
         ):
             return False
         self.reader_view.scroll_to_iter(start_iter, 0.15, True, 0.0, 0.2)
-        if attempt + 1 < BRIEF_SEARCH_SCROLL_MAX_ATTEMPTS:
+        if attempt + 1 < READER_SCROLL_MAX_ATTEMPTS:
             GLib.timeout_add(
-                BRIEF_SEARCH_SCROLL_RETRY_MS,
+                READER_SCROLL_RETRY_MS,
                 self._scroll_brief_search_hit_after_layout,
                 generation,
                 brief_id,
@@ -12727,8 +12727,30 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
                     cursor = b
         buffer.apply_tag(tag, buffer.get_iter_at_offset(cursor), buffer.get_iter_at_offset(end))
         buffer.place_cursor(start_iter)
-        navigate(self)
-        self.reader_view.scroll_to_iter(start_iter, 0.15, True, 0.0, 0.2)
+        # Wait for the reader header and wrapped lines to acquire their new
+        # sizes. A scroll during set_text can land pages short of the quote.
+        GLib.idle_add(self._scroll_linked_quote, self._case_load_generation, navigate(self), start, 0)
+
+    def _scroll_linked_quote(self, generation: int, serial: int, start: int, attempt: int) -> bool:
+        if generation != self._case_load_generation or serial != self._reader_navigation:
+            return False
+        mark = self.reader_buffer.get_insert()
+        position = self.reader_buffer.get_iter_at_mark(mark)
+        if position.get_offset() != start:
+            return False
+        view = self.reader_view
+        if attempt:
+            line = view.get_iter_location(position)
+            visible = view.get_visible_rect()
+            if visible.y <= line.y and line.y + max(1, line.height) <= visible.y + visible.height:
+                return False
+        view.scroll_to_mark(mark, 0.15, True, 0.0, 0.2)
+        if attempt + 1 < READER_SCROLL_MAX_ATTEMPTS:
+            GLib.timeout_add(
+                READER_SCROLL_RETRY_MS, self._scroll_linked_quote,
+                generation, serial, start, attempt + 1,
+            )
+        return False
 
     def _on_agent_terminal_style_changed(self, *_args: object) -> None:
         if self._agent_terminal is not None:
