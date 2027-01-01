@@ -602,7 +602,6 @@ class AppReaderPayloadTests(unittest.TestCase):
         )
 
         self.assertEqual(window.reader_source_label.text, "Source: Google Scholar")
-        self.assertTrue(window.reader_source_label.visible)
         self.assertIsNone(window.reader_source_label.tooltip)
         self.assertEqual(window.reader_source_label.max_width, -1)
 
@@ -673,7 +672,7 @@ class AppReaderPayloadTests(unittest.TestCase):
         self.assertIs(window._reader_header_citation, formatted)
         self.assertEqual(window.reader_header_metadata_label.text, "(2020) 1 Cal.5th 1")
         self.assertTrue(window.reader_header_metadata_label.visible)
-        self.assertTrue(window.reader_source_label.visible)
+        self.assertEqual(window.reader_source_label.text, "Source: Google Scholar")
         self.assertTrue(window.reader_header_box.visible)
 
         window._reader_source_url = "https://scocal.stanford.edu/opinion/example"
@@ -689,7 +688,6 @@ class AppReaderPayloadTests(unittest.TestCase):
         self.assertEqual(window.reader_header_metadata_label.text, "")
         self.assertFalse(window.reader_header_metadata_label.visible)
         self.assertEqual(window.reader_source_label.text, "")
-        self.assertFalse(window.reader_source_label.visible)
         self.assertFalse(window.reader_header_box.visible)
 
     def test_menu_scopes_and_inline_filing_action(self):

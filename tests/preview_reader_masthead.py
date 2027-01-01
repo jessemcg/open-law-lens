@@ -116,6 +116,7 @@ def activate(app):
                   for outline in (False, True))
     layouts = set()
     sizes = set()
+    navigation_positions = {}
     total = 0
     current = None
     minimum_width_growth = set()
@@ -143,7 +144,8 @@ def activate(app):
         owner._set_reader_header(title, subtitle=metadata)
         owner._reader_outline.button.set_visible(outline)
         assert owner.reader_source_label.get_tooltip_text() is None
-        assert not owner.reader_source_label.get_visible()
+        assert owner.reader_source_label.get_visible()
+        assert not owner.reader_source_label.get_text()
         if provider:
             owner._reader_source_url = "https://an-unusually-long-synthetic-external-source.example.org/opinion"
             owner._set_reader_source_provider(provider)
@@ -202,11 +204,11 @@ def activate(app):
         assert menu.get_visible() == outline
         assert back.get_width() >= 24 and forward.get_width() >= 24
         assert back.get_child().get_pixel_size() == forward.get_child().get_pixel_size() == 16
-        if provider:
-            ok, label = source.compute_bounds(header)
-            assert ok and label.get_y() + label.get_height() <= control.get_y()
-        else:
-            assert abs(control.get_y() + control.get_height() / 2 - leading.get_y() - leading.get_height() / 2) <= 1
+        ok, label = source.compute_bounds(header)
+        assert ok and label.get_height() > 0 and label.get_y() + label.get_height() <= control.get_y()
+        if not owner._compact_header:
+            position = (control.get_x(), control.get_y())
+            assert position == navigation_positions.setdefault(width, position), (current, position)
         total += 1
         ui.GLib.idle_add(advance)
         return False

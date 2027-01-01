@@ -3379,7 +3379,7 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
         self.reader_header_box.set_visible(False)
 
         self.reader_header_leading_spacer = Gtk.Box(orientation=Gtk.Orientation.VERTICAL,
-                                                    valign=Gtk.Align.CENTER, spacing=1)
+                                                    valign=Gtk.Align.START, spacing=1)
         self.reader_header_leading_spacer.set_hexpand(False)
         self.reader_header_box.attach(self.reader_header_leading_spacer, 0, 0, 1, 1)
 
@@ -3414,7 +3414,7 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
         self.reader_source_label.set_valign(Gtk.Align.START)
         self.reader_source_label.set_hexpand(False)
         self.reader_source_label.set_can_target(True)
-        self.reader_source_label.set_visible(False)
+        # Keep an empty line above navigation even when there is no source.
         self.reader_header_leading_spacer.append(self.reader_source_label)
         self.reader_navigation_row = Gtk.Box(halign=Gtk.Align.START)
         for _, name, key, icon in READER_DIRECTIONS:
@@ -5008,7 +5008,6 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
             source_label.set_tooltip_text(None)
             source_label.set_ellipsize(Pango.EllipsizeMode.NONE)
             source_label.set_max_width_chars(-1)
-            source_label.set_visible(False)
         self.reader_header_label.set_text(header)
         metadata_label = getattr(self, "reader_header_metadata_label", None)
         if metadata_label is not None:
@@ -5087,8 +5086,7 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
         )
         self.reader_source_label.set_max_width_chars(24 if external else -1)
         self.reader_source_label.set_tooltip_text(text if external else None)
-        self.reader_source_label.set_text(text)
-        self.reader_source_label.set_visible(bool(self.reader_header_label.get_text().strip()))
+        self.reader_source_label.set_text(text if self.reader_header_label.get_text().strip() else "")
 
     def _case_header_text(self, cluster: dict[str, Any]) -> str:
         formatted_citation = format_official_california_citation(cluster)
