@@ -355,5 +355,9 @@ def build_opinion_index(display: DisplayText, base: int, opening: int, provider:
         label = base + n.start, base + n.label_end
         links.extend((FootnoteLink(*marker, label), FootnoteLink(*label, marker)))
         notes.append(_Note(bounds, marker, n.label, _local_pages(anchors, body, n, ref, base)))
+    # The first printed break can skip the reporter's opening pages. Infer
+    # only the preceding body page, never a page for a detached footnote.
+    if body and body[0][0] > base and body[0][1] > opening:
+        body = ((base, body[0][1] - 1), *body)
     return OpinionIndex((base, base + len(display.text)), tuple(links), tuple(notes),
                         tuple((base + m.start, base + m.end) for m in marks), body)

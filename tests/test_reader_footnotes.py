@@ -120,6 +120,16 @@ class ReaderFootnoteTests(unittest.TestCase):
             self.assertFalse(index.links)
             self.assertIsNone(pinpoint(text, index, text.splitlines()[2]))
 
+    def test_body_before_first_break_uses_preceding_page(self):
+        text, index = reader('Opening words. *1341 Next page. *1342 Last.', opening=1339)
+        self.assertEqual(pinpoint(text, index, 'Opening words.'), '1340')
+        self.assertEqual(pinpoint(text, index, 'words. [*1341] Next'), '1340–1341')
+        self.assertEqual(pinpoint(text, index, 'Next page.'), '1341')
+        for source in ('Opening words.', 'Opening words. *1339 Next.',
+                       'Opening words. *1341 Next. *1343 Gap.'):
+            text, index = reader(source, opening=1339)
+            self.assertIsNone(pinpoint(text, index, 'Opening words.'))
+
     def test_unknown_page_allows_navigation_but_not_copy(self):
         source = 'Body.<footnotemark>3</footnotemark> *617 Last.<footnote label="3">Note.</footnote>'
         for opening, base in ((0, 0), (616, 100), (614, 0)):
@@ -153,7 +163,7 @@ class ReaderFootnoteTests(unittest.TestCase):
         text, index = reader(source)
         self.pair(text, index, '[2]', '[2]')
         self.assertEqual(pinpoint(text, index, 'Details.'), '617, fn. 2')
-        self.assertEqual(index.body_pages, ((text.index('[*617]'), 617),))
+        self.assertEqual(index.body_pages, ((0, 616), (text.index('[*617]'), 617)))
         self.assertIn('(É)', text)
         self.assertIn('"`disappears\'"', text)
 

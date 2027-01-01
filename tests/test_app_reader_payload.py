@@ -6069,7 +6069,7 @@ Opinion text.
         OpenLawLensWindow._publish_reader_authority(window, None)
         copy(0, 4)
         window._set_formatted_clipboard.assert_not_called()
-        window._set_status.assert_called_with('Could not determine a pinpoint citation for the selected text.')
+        self.assertIn('Clipboard unchanged', window._set_status.call_args.args[0])
 
     def test_reader_case_selection_pinpoint_uses_current_page(self) -> None:
         class DummyWindow:
@@ -6279,7 +6279,7 @@ Opinion text.
 
         self.assertEqual(citation, "In re Caden C. (2021) 11 Cal.5th 614, 631–632")
 
-    def test_reader_case_selection_before_first_marker_uses_official_first_page(self) -> None:
+    def test_reader_case_selection_before_first_marker_uses_preceding_page(self) -> None:
         class DummyWindow:
             def __init__(self) -> None:
                 self._selected_cluster = {
@@ -6302,7 +6302,7 @@ Opinion text.
             window._reader_text.index("markers"),
         )
 
-        self.assertEqual(citation, "In re Caden C. (2021) 11 Cal.5th 614, 614")
+        self.assertEqual(citation, "In re Caden C. (2021) 11 Cal.5th 614, 630")
 
     def test_reader_case_selection_without_markers_returns_empty_pinpoint(self) -> None:
         class DummyWindow:
@@ -6642,7 +6642,8 @@ Opinion text.
                     if expected is None:
                         window._set_formatted_clipboard.assert_not_called()
                         window._set_status.assert_called_once_with(
-                            "Could not determine a pinpoint citation for the selected text."
+                            "Could not determine a pinpoint. Clipboard unchanged. "
+                            "Clear the selection to copy the full citation without a pinpoint."
                         )
                         continue
                     payload = window._set_formatted_clipboard.call_args.args[0]
@@ -6660,6 +6661,19 @@ Opinion text.
                         window._set_status.assert_called_once_with("Pinpoint citation copied.")
                     else:
                         window._set_status.assert_not_called()
+
+    def test_copy_reader_offers_html_and_both_plain_text_formats(self) -> None:
+        citation = FormattedCitation(
+            plain_text="In re Example (2026) 1 Cal.5th 2, 3–4",
+            html_text="<i>In re Example</i> (2026) 1 Cal.5th 2, 3–4",
+        )
+        with patch('open_law_lens.app.Gdk.Display') as display:
+            clipboard = display.get_default.return_value.get_clipboard.return_value
+            self.assertTrue(OpenLawLensWindow._set_formatted_clipboard(Mock(), citation, 'Failed'))
+            provider = clipboard.set_content.call_args.args[0]
+            formats = provider.ref_formats()
+            for mime in ('text/html', 'text/plain', 'text/plain;charset=utf-8'):
+                self.assertTrue(formats.contain_mime_type(mime), mime)
 
     def test_copy_reader_citation_uses_reader_header_citation(self) -> None:
         class DummyWindow:
@@ -6747,7 +6761,8 @@ Opinion text.
         self.assertEqual(window.copied, [])
         self.assertEqual(
             window.statuses,
-            ["Could not determine a pinpoint citation for the selected text."],
+            ["Could not determine a pinpoint. Clipboard unchanged. "
+             "Clear the selection to copy the full citation without a pinpoint."],
         )
 
     def test_background_worker_marshals_success_to_idle(self) -> None:

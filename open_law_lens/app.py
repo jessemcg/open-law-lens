@@ -5240,7 +5240,10 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
         start_offset, end_offset, _selected_text = selection
         citation = self._reader_selection_pinpoint_formatted_citation(start_offset, end_offset)
         if citation is None:
-            self._set_status("Could not determine a pinpoint citation for the selected text.")
+            self._set_status(
+                "Could not determine a pinpoint. Clipboard unchanged. "
+                "Clear the selection to copy the full citation without a pinpoint."
+            )
             return
         if self._set_formatted_clipboard(citation, "Could not copy pinpoint citation."):
             self._set_status("Pinpoint citation copied.")
@@ -5408,7 +5411,13 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
         first_page = OpenLawLensWindow._case_first_official_page(cluster)
         start_page = OpenLawLensWindow._reader_page_for_offset(self, start_offset)
         if start_page is None:
-            start_page = first_page
+            marker = min(self._reader_page_markers, key=lambda m: m.start_offset)
+            label = str(marker.page_label).strip()
+            if not first_page or not first_page.isdecimal() or not re.fullmatch(r"\d{1,5}", label):
+                return None
+            if int(label) <= int(first_page):
+                return None
+            start_page = str(int(label) - 1)
         end_page = OpenLawLensWindow._reader_page_for_offset(
             self,
             max(start_offset, end_offset - 1),
@@ -9002,11 +9011,13 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
             "text/html",
             GLib.Bytes.new(citation.html_text.encode("utf-8")),
         )
-        plain_provider = Gdk.ContentProvider.new_for_bytes(
-            "text/plain",
-            GLib.Bytes.new(citation.plain_text.encode("utf-8")),
-        )
-        provider = Gdk.ContentProvider.new_union([html_provider, plain_provider])
+        # Wayland clients can request either plain-text MIME type explicitly.
+        plain = GLib.Bytes.new(citation.plain_text.encode("utf-8"))
+        provider = Gdk.ContentProvider.new_union([
+            html_provider,
+            Gdk.ContentProvider.new_for_bytes("text/plain;charset=utf-8", plain),
+            Gdk.ContentProvider.new_for_bytes("text/plain", plain),
+        ])
         if not display.get_clipboard().set_content(provider):
             self._set_status(failure_message)
             return False
