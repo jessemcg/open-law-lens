@@ -3370,6 +3370,9 @@ class AppReaderPayloadTests(unittest.TestCase):
 
     def test_case_worker_uses_slip_opinion_before_scholar_fallback(self) -> None:
         class DummyWindow:
+            _case_load_generation = 7
+            _research_cache_generation = 8
+
             def __init__(self) -> None:
                 self.payloads = []
                 self.client = MagicMock()
@@ -3503,6 +3506,8 @@ class AppReaderPayloadTests(unittest.TestCase):
             def __init__(self) -> None:
                 self.payloads = []
                 self.busy: list[tuple[bool, str]] = []
+                self._case_load_generation = 7
+                self._research_cache_generation = 8
                 self._case_load_is_current = lambda generation, cluster_id: (generation, cluster_id) == (7, '42')
                 self.client = MagicMock()
                 self.client.fetch_cluster_opinions.side_effect = AssertionError(
@@ -3709,7 +3714,8 @@ class AppReaderPayloadTests(unittest.TestCase):
             def search_cases(self, _query: str, *, page_size: int) -> EmptySearchPage:
                 return EmptySearchPage()
 
-            def fetch_slip_opinion(self, _case_number: str) -> SlipOpinionResult:
+            def fetch_slip_opinion(self, _case_number: str, *, still_current) -> SlipOpinionResult:
+                assert still_current()
                 return SlipOpinionResult(
                     case_number="A173218",
                     source_url="https://www4.courts.ca.gov/opinions/archive/A173218.PDF",
@@ -3726,6 +3732,7 @@ class AppReaderPayloadTests(unittest.TestCase):
             def __init__(self) -> None:
                 self.client = DummyClient()
                 self.finished: list[dict[str, object]] = []
+                self._case_load_generation = self._research_cache_generation = 1
 
             def _finish_case_number_direct_slip_lookup(
                 self,
@@ -3768,6 +3775,7 @@ class AppReaderPayloadTests(unittest.TestCase):
             def __init__(self, cluster: dict[str, object]) -> None:
                 self.client = DummyClient(cluster)
                 self._research_cache_generation = 3
+                self._case_load_generation = 8
                 self.sidebar_kwargs: list[dict[str, object]] = []
                 self.worker_args: list[tuple[dict[str, object], int, int, bool]] = []
 
@@ -3802,6 +3810,7 @@ class AppReaderPayloadTests(unittest.TestCase):
                 cluster,
                 "A173218",
                 3,
+                8,
             )
 
         self.assertTrue(window.sidebar_kwargs[0]["suppress_selection_lookup"])
@@ -5671,6 +5680,8 @@ Opinion text.
             def __init__(self) -> None:
                 self.pending: list[str] = []
 
+            _case_load_generation = 5
+
             def show_open_authority_pending(self) -> None:
                 self.pending.append("pending")
 
@@ -5690,7 +5701,7 @@ Opinion text.
             )
 
         self.assertEqual(window.pending, ["pending"])
-        idle_add.assert_called_once_with(window.open_authority_text, "300")
+        idle_add.assert_called_once_with(window.open_authority_text, "300", 5)
 
     def test_command_line_without_open_authority_consumes_startup_request(self) -> None:
         class DummyOptions:

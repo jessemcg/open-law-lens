@@ -72,7 +72,7 @@ class ReaderOutline:
         self.popover.set_child(self.scroller)
         self.button.set_popover(self.popover)
         self.popover.connect('show', self._opened)
-        owner.reader_header_leading_spacer.append(self.button)
+        owner.reader_navigation_row.append(self.button)
         # Observe real input, not value-changed: text validation also changes the adjustment.
         for events, signal in (
             (Gtk.EventControllerScroll(flags=Gtk.EventControllerScrollFlags.BOTH_AXES), 'scroll'),

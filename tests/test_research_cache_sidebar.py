@@ -116,6 +116,22 @@ class SidebarTests(unittest.TestCase):
         self.window.render(select_first=True)
         self.assertIn(self.window.case_list.get_selected_row()._open_law_lens_authority_type, ("statute", "rule"))
 
+    def test_history_reselects_stable_id_without_lookup_or_fallback(self):
+        from open_law_lens.reader_history import Enactment, ReaderHistory
+        w = self.window
+        w._current_case_context_list = w._current_case_document_list = None
+        w._history = ReaderHistory()
+        w._history.commit(('rule', 'CRC:8.11'), Enactment({}), 0)
+        changes = []
+        w.case_list.connect('row-selected', lambda _, row: changes.append(w._suppress_sidebar_selection_lookup)
+                            if row else None)
+        w.render()
+        self.assertEqual(w.case_list.get_selected_row()._open_law_lens_authority_id, 'CRC:8.11')
+        self.assertEqual(changes, [True])
+        self.assertFalse(w._suppress_sidebar_selection_lookup)
+        w._select_reader_row(('statute', 'missing'), Enactment({}))
+        self.assertIsNone(w.case_list.get_selected_row())
+
     def test_statute_rows_use_code_name_and_section_without_repeating_citation(self):
         examples = [
             ({"title": "Welfare and Institutions Code section 300",

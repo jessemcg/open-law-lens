@@ -471,13 +471,22 @@ class PriorBriefAppTests(unittest.TestCase):
             def _set_status(self, _text: str) -> None:
                 pass
 
+        from open_law_lens.reader_history import Brief, ReaderHistory
         window = Window()
+        window._history = ReaderHistory()
+        window._sync_reader_history = Mock()
+        window._select_reader_row = Mock()
+        window._commit_reader = OpenLawLensWindow._commit_reader.__get__(window)
+        window._reader_text = brief.text
         OpenLawLensWindow._show_current_brief_search_hit(window)
+        self.assertEqual(window._history.current.display, Brief(brief, False))
         self.assertIsNone(window._reader_position_key)
         self.assertIs(window._selected_prior_brief, brief)
         window._set_reader_text.assert_called_once_with(
             brief.text, kind='brief', heading_levels=(), style_spans=[],
         )
+        OpenLawLensWindow._show_current_brief_search_hit(window)
+        self.assertEqual(len(window._history.visits), 1)
 
     def test_search_hit_scrolls_after_brief_layout_and_confirms_visibility(self) -> None:
         brief = self._brief(

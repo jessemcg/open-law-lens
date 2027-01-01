@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from html.parser import HTMLParser
 from http.client import HTTPException
-from typing import Any
+from typing import Any, Callable
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
@@ -1057,7 +1057,8 @@ class CourtListenerClient:
             )
         return results
 
-    def fetch_url(self, url: str, *, kind: str, refresh: bool = False) -> dict[str, Any]:
+    def fetch_url(self, url: str, *, kind: str, refresh: bool = False,
+                  still_current: Callable[[], bool] | None = None) -> dict[str, Any]:
         full_url = url if url.startswith("http") else f"{BASE_URL}{url}"
         resource_id = resource_id_from_url(full_url)
         self.last_resource_source = ""
@@ -1096,7 +1097,8 @@ class CourtListenerClient:
             observe.shape_error()
             raise CourtListenerError(f"CourtListener {kind} endpoint returned unexpected JSON.")
         result = tagged_source_payload(result, SOURCE_PROVIDER_COURTLISTENER)
-        self.cache.write_resource(kind, resource_id, result)
+        if still_current is None or still_current():
+            self.cache.write_resource(kind, resource_id, result)
         self.last_resource_source = "CourtListener API"
         return result
 
@@ -1154,13 +1156,17 @@ class CourtListenerClient:
         case_number: str,
         *,
         refresh: bool = False,
+        still_current: Callable[[], bool] | None = None,
     ) -> SlipOpinionResult:
         result = fetch_slip_opinion(
             case_number,
             self.cache,
             refresh=refresh,
             timeout=self.timeout,
+            still_current=still_current,
         )
+        if still_current is not None and not still_current():
+            return result
         self.cache.write_slip_opinion_payload(
             result.case_number,
             tagged_source_payload(

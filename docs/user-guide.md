@@ -686,10 +686,31 @@ acceptance window with fresh temporary state. See
 [enactment link validation](enactment-links-validation.md) for automated,
 desktop, and official-source checks.
 
+### Back and Forward
+
+Use **Alt+Left** (Back) and **Alt+Right** (Forward), or the **‹ ›** buttons
+beside Outline, to retrace documents in the main reader. For example, follow
+a statute link in a case, go Back to the passage in the case, then go Forward
+to where you left the statute. Mouse buttons mapped to those shortcuts work
+the same way. Dimmed arrows mean there is nothing in that direction.
+
+History keeps up to 50 visits in this window, including separate places for
+repeat visits. It reopens the displayed edition without a new lookup or AI
+request. Find, Outline, footnotes and other jumps within a document don't add
+visits. **Back to case** still goes straight to the case that started a brief
+search. Reopening a search hit doesn't restart that search.
+
+If a lookup replaces the reader with a loading or error message, Back restores
+the last document. After going Back, opening a different document successfully
+replaces the forward path. The conversation and drafts don't change. Closing
+the window, clearing Research Cache or loading another Research Set clears
+history. Ordinary reopenings still use saved reading positions.
+
 ### Reader masthead
 
 The reader keeps the title and citation/subtitle centered, with a small muted
-source at the upper left and unchanged actions at the right. Ordinary provider
+source at the upper left and actions at the right. In a narrow pane the title
+and subtitle move above the controls. Ordinary provider
 names remain fully visible; long external-web descriptions are ellipsized, with
 complete accessible text and a hover tooltip. Navigation clears source details.
 The title remains 13 pt semibold; metadata is 10.5 pt and source text 9.5 pt.

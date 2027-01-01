@@ -110,8 +110,12 @@ def activate(app):
     actions = [owner.reader_clipboard_button, owner.case_briefs_button, owner.reader_subsequent_treatment_button,
                owner.reader_find_paginated_button, owner.reader_save_prior_brief_button,
                owner.reader_cache_prior_brief_button]
-    matrix = iter((width, example, count) for width in (420, 580, 880)
-                  for example in EXAMPLES for count in (0, 1, 4, len(actions)))
+    matrix = iter((width, example, count, outline) for width in (360, 580, 1172)
+                  for example in EXAMPLES
+                  for count in ((0, 4) if width == 360 else (0, 1, 4, len(actions)))
+                  for outline in (False, True))
+    layouts = set()
+    sizes = set()
     total = 0
     current = None
     minimum_width_growth = set()
@@ -121,6 +125,9 @@ def activate(app):
         try:
             current = next(matrix)
         except StopIteration:
+            assert layouts == {False, True}
+            assert not minimum_width_growth, minimum_width_growth
+            print(f'Navigation sizes {sorted(sizes)}', flush=True)
             print(f"PASS {total} native layouts; dark={manager.get_dark()} high_contrast={manager.get_high_contrast()} large={bool(os.getenv('OLL_PREVIEW_LARGE'))}; minimum width growth={sorted(minimum_width_growth)}", flush=True)
             if "--auto" in sys.argv:
                 app.quit()
@@ -132,9 +139,9 @@ def activate(app):
                     action.set_sensitive(True)
                 window.set_default_size(580, 240)
             return False
-        width, (title, metadata, provider), count = current
+        width, (title, metadata, provider), count, outline = current
         owner._set_reader_header(title, subtitle=metadata)
-        owner._reader_outline.button.set_visible(True)
+        owner._reader_outline.button.set_visible(outline)
         assert owner.reader_source_label.get_tooltip_text() is None
         assert not owner.reader_source_label.get_visible()
         if provider:
@@ -151,7 +158,8 @@ def activate(app):
 
     def check():
         nonlocal total
-        width, (title, metadata, provider), count = current
+        width, (title, metadata, provider), count, outline = current
+        layouts.add(owner._compact_header)
         center = owner.reader_header_center_box
         ok, bounds = center.compute_bounds(header)
         assert ok
@@ -174,18 +182,31 @@ def activate(app):
         if provider == "external_web":
             assert source.get_tooltip_text() == source.get_text()
         ok, leading = owner.reader_header_leading_spacer.compute_bounds(header)
-        assert ok and leading.get_x() + leading.get_width() <= bounds.get_x()
+        assert ok
         ok, trailing = owner.reader_header_action_box.compute_bounds(header)
-        assert ok and bounds.get_x() + bounds.get_width() <= trailing.get_x()
+        assert ok and leading.get_x() + leading.get_width() <= trailing.get_x() + 1, current
+        if owner._compact_header:
+            assert bounds.get_y() + bounds.get_height() <= leading.get_y()
+            assert bounds.get_y() + bounds.get_height() <= trailing.get_y()
+        else:
+            assert leading.get_x() + leading.get_width() <= bounds.get_x()
+            assert bounds.get_x() + bounds.get_width() <= trailing.get_x() + 1
         if count:
             assert abs(trailing.get_x() + trailing.get_width() - (whole.get_x() + whole.get_width() - 12)) <= 1
-        ok, control = owner._reader_outline.button.compute_bounds(header)
-        assert ok and control.get_x() + control.get_width() <= bounds.get_x()
+        row = owner.reader_navigation_row
+        ok, control = row.compute_bounds(header)
+        assert ok and control.get_x() == leading.get_x()
+        sizes.add((outline, row.get_width(), row.get_height()))
+        back, forward, menu = list(row)
+        assert not back.is_sensitive() and not forward.is_sensitive()
+        assert menu.get_visible() == outline
+        assert back.get_width() >= 24 and forward.get_width() >= 24
+        assert back.get_child().get_pixel_size() == forward.get_child().get_pixel_size() == 16
         if provider:
             ok, label = source.compute_bounds(header)
             assert ok and label.get_y() + label.get_height() <= control.get_y()
         else:
-            assert abs(control.get_y() + control.get_height() / 2 - header.get_height() / 2) <= 1
+            assert abs(control.get_y() + control.get_height() / 2 - leading.get_y() - leading.get_height() / 2) <= 1
         total += 1
         ui.GLib.idle_add(advance)
         return False

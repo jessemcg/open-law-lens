@@ -6,7 +6,7 @@ import subprocess
 from dataclasses import dataclass
 from datetime import UTC, date, datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
@@ -237,6 +237,7 @@ def fetch_slip_opinion(
     refresh: bool = False,
     timeout: float = 30.0,
     date_filed: str = "",
+    still_current: Callable[[], bool] | None = None,
 ) -> SlipOpinionResult:
     clean_case_number = normalize_case_number(case_number)
     if not clean_case_number:
@@ -248,6 +249,7 @@ def fetch_slip_opinion(
             slip_opinion_urls(clean_case_number),
             pdf_path,
             timeout=timeout,
+            still_current=still_current,
         )
     display = extract_slip_pdf_display(pdf_path)
     if not display.text:
@@ -340,11 +342,14 @@ def _download_first_available_pdf(
     pdf_path: Path,
     *,
     timeout: float,
+    still_current: Callable[[], bool] | None = None,
 ) -> str:
     tried: list[str] = []
     for url in urls:
         tried.append(url)
-        if _download_pdf(url, pdf_path, timeout=timeout):
+        if still_current is not None and not still_current():
+            raise SlipOpinionError('Superseded slip request.')
+        if _download_pdf(url, pdf_path, timeout=timeout, still_current=still_current):
             return url
     raise SlipOpinionError(
         "California Courts slip opinion PDF was not found at any known URL: "
@@ -352,7 +357,8 @@ def _download_first_available_pdf(
     )
 
 
-def _download_pdf(url: str, pdf_path: Path, *, timeout: float) -> bool:
+def _download_pdf(url: str, pdf_path: Path, *, timeout: float,
+                  still_current: Callable[[], bool] | None = None) -> bool:
     request = Request(url, headers={"User-Agent": "OpenLawLens/0.1"}, method="GET")
     try:
         with urlopen(request, timeout=timeout) as response:
@@ -365,6 +371,8 @@ def _download_pdf(url: str, pdf_path: Path, *, timeout: float) -> bool:
         raise SlipOpinionError(f"Unable to reach California Courts slip opinion PDF: {exc.reason}") from exc
     if not data:
         raise SlipOpinionError("California Courts slip opinion PDF download was empty.")
+    if still_current is not None and not still_current():
+        raise SlipOpinionError('Superseded slip request.')
     pdf_path.parent.mkdir(parents=True, exist_ok=True)
     pdf_path.write_bytes(data)
     return True
