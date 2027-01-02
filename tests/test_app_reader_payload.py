@@ -2949,7 +2949,7 @@ class AppReaderPayloadTests(unittest.TestCase):
                 )
                 self.next_indexes: list[int] = []
 
-            def _case_load_is_current(self, _generation: int, _cluster_id: str) -> bool:
+            def _render_current(self, _payload) -> bool:
                 return True
 
             def _apply_reader_page_marker(self, marker: PageMarker, text: str) -> None:
@@ -3068,8 +3068,10 @@ class AppReaderPayloadTests(unittest.TestCase):
                 self.applied: list[DisplayStyleSpan] = []
                 self.next_indexes: list[int] = []
 
-            def _case_load_is_current(self, _generation: int, _cluster_id: str) -> bool:
+            def _render_current(self, _payload) -> bool:
                 return True
+
+            _join_case_render = OpenLawLensWindow._join_case_render
 
             def _apply_reader_style_span(
                 self,
@@ -3098,6 +3100,7 @@ class AppReaderPayloadTests(unittest.TestCase):
             ],
         )
         window = DummyWindow()
+        window._case_render = SimpleNamespace(styled=False, applying=False, final=payload)
 
         with patch("open_law_lens.app.GLib.idle_add", side_effect=lambda func, *args: func(*args)):
             OpenLawLensWindow._apply_reader_payload_style_chunk(  # type: ignore[arg-type]
@@ -3378,12 +3381,10 @@ class AppReaderPayloadTests(unittest.TestCase):
                     {"id": 10, "plain_text": "Unpaginated CourtListener text."}
                 ]
                 self.client.last_opinion_source = "Fetched"
-                self.client.reader_opinions.return_value = self.client.fetch_cluster_opinions.return_value
-                self.client.opinion_display.return_value = DisplayText(
-                    "Unpaginated CourtListener text.",
-                    "plain_text",
-                    [],
-                )
+                self.client.reader_opinion_displays.return_value = [(
+                    self.client.fetch_cluster_opinions.return_value[0],
+                    DisplayText('Unpaginated CourtListener text.', 'plain_text', []),
+                )]
                 self.client.fetch_cluster_slip_opinion.return_value = SlipOpinionResult(
                     case_number="A173218",
                     source_url="https://www4.courts.ca.gov/opinions/archive/A173218.PDF",
@@ -3396,9 +3397,8 @@ class AppReaderPayloadTests(unittest.TestCase):
                     date_filed="2026-06-01",
                 )
 
-            def _start_reader_payload_render(self, payload):  # type: ignore[no-untyped-def]
-                self.payloads.append(payload)
-                return False
+            def _stage_case(self, *args, **kwargs):
+                self.payloads.append(build_case_reader_payload(*args, **kwargs))
 
             def _apply_case_error(self, *_args):  # type: ignore[no-untyped-def]
                 raise AssertionError("case error should not be used")
@@ -3462,19 +3462,17 @@ class AppReaderPayloadTests(unittest.TestCase):
                     self.client.fetch_cluster_opinions.return_value = [
                         {"id": 10, "plain_text": "Unpaginated CourtListener text."}
                     ]
-                    self.client.reader_opinions.return_value = self.client.fetch_cluster_opinions.return_value
-                    self.client.opinion_display.return_value = DisplayText(
-                        "Unpaginated CourtListener text.",
-                        "plain_text",
-                        [],
-                    )
+                    self._case_load_generation = 7
+                    self.client.reader_opinion_displays.return_value = [(
+                        self.client.fetch_cluster_opinions.return_value[0],
+                        DisplayText('Unpaginated CourtListener text.', 'plain_text', []),
+                    )]
                     self.client.fetch_cluster_slip_opinion.side_effect = AssertionError(
                         "Slip PDF should already be cached"
                     )
 
-                def _start_reader_payload_render(self, payload):  # type: ignore[no-untyped-def]
-                    self.payloads.append(payload)
-                    return False
+                def _stage_case(self, *args, **kwargs):
+                    self.payloads.append(build_case_reader_payload(*args, **kwargs))
 
                 def _apply_case_error(self, *_args):  # type: ignore[no-untyped-def]
                     raise AssertionError("case error should not be used")
@@ -3526,9 +3524,8 @@ class AppReaderPayloadTests(unittest.TestCase):
             def _set_reader_busy(self, busy: bool, message: str = "") -> None:
                 self.busy.append((busy, message))
 
-            def _start_reader_payload_render(self, payload):  # type: ignore[no-untyped-def]
-                self.payloads.append(payload)
-                return False
+            def _stage_case(self, *args, **kwargs):
+                self.payloads.append(build_case_reader_payload(*args, **kwargs))
 
             def _apply_case_error(self, *_args):  # type: ignore[no-untyped-def]
                 raise AssertionError("case error should not be used")
@@ -4897,7 +4894,7 @@ Opinion text.
 
         import time
         window._clear_reader_citation_links = lambda: None
-        def prepared(_generation, rendered, links, _index):
+        def prepared(_generation, rendered, links, _index, _italics, _request):
             window.link_text = rendered
             self.assertEqual(len(links), 3)
             return False
@@ -6854,7 +6851,7 @@ class SharedAuthorityReaderTests(unittest.TestCase):
             release.wait(3)
             return real(text, **kw)
         try:
-            with patch('open_law_lens.app.collect_authority_links', side_effect=delayed):
+            with patch('open_law_lens.reader_jobs.collect_authority_links', side_effect=delayed):
                 window._set_reader_text('WIC § 300; CRC 5.112.1\n\n' * 400)
                 self.assertTrue(entered.wait(1))
                 pump_until(lambda: len(beats) > 5)

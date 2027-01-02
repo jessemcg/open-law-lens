@@ -19,12 +19,13 @@ def collect_authority_links(
     excluded_case_citations: Iterable[str] = (),
     kinds: Iterable[str] = ('case', 'statute', 'rule'),
     occupied_ranges: Iterable[tuple[int, int]] = (),
+    _slips: tuple[re.Match[str], ...] | None = None,
 ) -> tuple[CitedCaseLink | StatuteLink | RuleLink, ...]:
     """Collect pure, sorted, nonoverlapping targets in the rendered string."""
     candidates = []
     kinds = frozenset(kinds)
     if 'case' in kinds:
-        candidates.extend(cited_case_links(text, excluded_citations=excluded_case_citations))
+        candidates.extend(cited_case_links(text, excluded_citations=excluded_case_citations, _slips=_slips))
     if 'statute' in kinds or 'rule' in kinds:
         candidates.extend(link for link in enactment_links(text, context)
                           if ('statute' if isinstance(link, StatuteLink) else 'rule') in kinds)
@@ -143,10 +144,16 @@ class CitationStyleSpan:
     end_offset: int
 
 
+def slip_matches(text: str) -> tuple[re.Match[str], ...]:
+    # Both reporter blanks are mandatory; avoid expensive name backtracking.
+    return tuple(SLIP_PUBLISHED_CITATION_RE.finditer(text)) if '___' in text else ()
+
+
 def cited_case_links(
     text: str,
     *,
     excluded_citations: Iterable[str] = (),
+    _slips: tuple[re.Match[str], ...] | None = None,
 ) -> list[CitedCaseLink]:
     excluded = {
         _citation_key(value)
@@ -172,7 +179,7 @@ def cited_case_links(
                 full_text=text[span[0]:span[1]],
             )
         )
-    for match in SLIP_PUBLISHED_CITATION_RE.finditer(text):
+    for match in slip_matches(text) if _slips is None else _slips:
         case_number = match.group("case_number").upper()
         if not case_number or _citation_key(case_number) in excluded:
             continue
@@ -192,11 +199,11 @@ def cited_case_links(
     return links
 
 
-def citation_italic_spans(text: str) -> list[CitationStyleSpan]:
+def citation_italic_spans(text: str, *, _slips: tuple[re.Match[str], ...] | None = None) -> list[CitationStyleSpan]:
     spans: list[tuple[int, int]] = []
     for match in FULL_OFFICIAL_CITATION_RE.finditer(text):
         spans.append(_case_name_span_without_signal_prefix(match))
-    for match in SLIP_PUBLISHED_CITATION_RE.finditer(text):
+    for match in slip_matches(text) if _slips is None else _slips:
         spans.append(_case_name_span_without_signal_prefix(match))
     for match in SUPRA_CASE_NAME_RE.finditer(text):
         spans.append(_case_name_span_without_signal_prefix(match))

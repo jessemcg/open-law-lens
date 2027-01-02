@@ -1201,28 +1201,34 @@ class CourtListenerClient:
         return result
 
     def first_opinion_text(self, cluster: dict[str, Any], *, refresh: bool = False) -> str:
-        opinions = self.reader_opinions(self.fetch_cluster_opinions(cluster, refresh=refresh))
-        for opinion in opinions:
-            text = self.opinion_display(opinion).text
-            if text:
-                return text
-        return ""
+        pairs = self.reader_opinion_displays(self.fetch_cluster_opinions(cluster, refresh=refresh))
+        return pairs[0][1].text if pairs else ""
 
-    def opinion_display(self, opinion: dict[str, Any]) -> DisplayText:
+    def opinion_display(self, opinion: dict[str, Any], *,
+                        extract: Callable[[dict[str, Any]], DisplayText] = opinion_display_text) -> DisplayText:
         opinion_id = str(opinion.get("id") or "").strip()
         if opinion_id:
-            display = self.library.read_opinion_display(opinion_id)
+            display = self.library.read_opinion_display(opinion_id, extract=extract)
             if display is not None:
                 return display
-        return opinion_display_text(opinion)
+        return extract(opinion)
 
     def reader_opinions(self, opinions: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        return [opinion for opinion, _ in self.reader_opinion_displays(opinions)]
+
+    def reader_opinion_displays(
+        self, opinions: list[dict[str, Any]], *,
+        extract: Callable[[dict[str, Any]], DisplayText] = opinion_display_text,
+    ) -> list[tuple[dict[str, Any], DisplayText]]:
+        displays = {}
         combined: list[tuple[int, dict[str, Any]]] = []
         imported_combined: list[tuple[int, dict[str, Any]]] = []
         separate: list[tuple[int, dict[str, Any]]] = []
         for index, opinion in enumerate(opinions):
-            if not self.opinion_display(opinion).text:
+            display = self.opinion_display(opinion, extract=extract)
+            if not display.text:
                 continue
+            displays[index] = display
             if str(opinion.get("type") or "").casefold() == "010combined":
                 item = (index, opinion)
                 combined.append(item)
@@ -1234,11 +1240,8 @@ class CourtListenerClient:
         # opinion. Do not concatenate it with CourtListener's combined copy:
         # the latter may carry parallel-reporter markers that contaminate both
         # the displayed text and pagination-quality result.
-        if imported_combined:
-            return [imported_combined[-1][1]]
-        if combined:
-            return [opinion for _, opinion in sorted(combined, key=_opinion_sort_key)]
-        return [opinion for _, opinion in sorted(separate, key=_opinion_sort_key)]
+        selected = imported_combined[-1:] or sorted(combined or separate, key=_opinion_sort_key)
+        return [(opinion, displays[index]) for index, opinion in selected]
 
     @staticmethod
     def clusters_from_lookup(result: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -1252,6 +1255,8 @@ class CourtListenerClient:
     def preferred_lookup_clusters(
         self,
         clusters: list[dict[str, Any]],
+        *,
+        extract: Callable[[dict[str, Any]], DisplayText] = opinion_display_text,
     ) -> list[dict[str, Any]]:
         grouped: dict[tuple[str, str, str], list[tuple[int, dict[str, Any]]]] = {}
         keep: list[tuple[int, dict[str, Any]]] = []
@@ -1281,8 +1286,7 @@ class CourtListenerClient:
                     continue
                 if first_evaluated is None:
                     first_evaluated = candidate
-                reader_opinions = self.reader_opinions(opinions)
-                displays = [self.opinion_display(opinion) for opinion in reader_opinions]
+                displays = [display for _, display in self.reader_opinion_displays(opinions, extract=extract)]
                 if official_pagination_quality(candidate, displays).eligible:
                     selected = candidate
                     break

@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import contextlib
+from concurrent.futures import CancelledError
 from contextvars import ContextVar
+from functools import wraps
 import json
 import os
 import re
@@ -179,7 +181,7 @@ from .prior_briefs import (
     DEFAULT_PRIOR_BRIEFS_DIR, PriorBrief, PriorBriefError, PriorBriefLibrary,
     prior_briefs_dir,
 )
-from .quality import official_pagination_quality
+from .quality import OfficialPaginationQuality, official_pagination_quality
 from .reader_footnotes import FootnoteLink, OpinionIndex, build_opinion_index, document_footnotes, selection_pinpoint
 from .reader_highlights import (
     ReaderHighlight,
@@ -236,7 +238,9 @@ from .statutes import (
     statute_subdivisions_for_range,
     statute_title,
 )
-from .text_search import literal_match_ranges
+from .reader_find import ReaderFind
+from .reader_jobs import Annotation, Decorations, Extraction, Section
+from .reader_processes import ReaderProcesses
 from .text_formatting import normalize_malformed_quote_stacks, smart_quote_display_text
 from .web_import import ExtractedWebpage, extract_webpage_text
 
@@ -691,7 +695,8 @@ ReaderDisplay = CaseReaderPayload | Enactment | SavedAnswer | Brief | CurrentDoc
 READER_DIRECTIONS = ((-1, 'Back', 'Left', 'previous'), (1, 'Forward', 'Right', 'next'))
 
 
-def build_enactment_authority(kind: str, data: dict[str, Any]) -> EnactmentReaderPayload | None:
+def build_enactment_authority(kind: str, data: dict[str, Any], *,
+                              rendered: str | None = None) -> EnactmentReaderPayload | None:
     text = data.get('text')
     if not isinstance(text, str) or not text.strip():
         return None
@@ -700,7 +705,7 @@ def build_enactment_authority(kind: str, data: dict[str, Any]) -> EnactmentReade
     source = authority_source(
         kind, str(data.get(f'{kind}_id') or '').strip(), 'current-official-text', label,
         str(data.get('citation') or '').strip(),
-        smart_quote_display_text(normalize_malformed_quote_stacks(text)),
+        rendered if rendered is not None else smart_quote_display_text(normalize_malformed_quote_stacks(text)),
     )
     return EnactmentReaderPayload(source, dict(data)) if source else None
 
@@ -817,7 +822,7 @@ def case_citation_context(cluster: dict[str, Any]) -> CitationContext:
     ))
 
 
-def build_case_reader_payload(
+def build_case_reader_core(
     cluster: dict[str, Any],
     displays: list[DisplayText],
     *,
@@ -831,9 +836,8 @@ def build_case_reader_payload(
     pagination_mode: str = "",
     slip_source_url: str = "",
     slip_case_number: str = "",
+    quality: OfficialPaginationQuality | None = None,
 ) -> CaseReaderPayload:
-    exclusions = cluster_citation_texts(cluster)
-    context = case_citation_context(cluster)
     text_parts: list[str] = []
     page_markers: list[PageMarker] = []
     style_spans: list[DisplayStyleSpan] = []
@@ -866,7 +870,7 @@ def build_case_reader_payload(
         )
     headings = []
     text = smart_quote_display_text("".join(text_parts) or "No opinion text found.")
-    quality = official_pagination_quality(cluster, displays)
+    quality = quality or official_pagination_quality(cluster, displays)
     resolved_pagination_mode = pagination_mode or (
         READER_PAGINATION_OFFICIAL if quality.eligible else READER_PAGINATION_NONE
     )
@@ -875,7 +879,6 @@ def build_case_reader_payload(
     opening = (int(parts[2]) if parts and parts[2].isdecimal()
                and resolved_pagination_mode == READER_PAGINATION_OFFICIAL else 0)
     indexes: list[OpinionIndex] = []
-    links: list[CitedCaseLink | StatuteLink | RuleLink | FootnoteLink] = []
     for display, (start, end) in zip(rendered, opinion_ranges, strict=True):
         section = text[start:end]
         idx = build_opinion_index(replace(display, text=section), start, opening, provider)
@@ -901,10 +904,6 @@ def build_case_reader_payload(
         local.extend(closing_parenthesis_spans(section))
         style_spans.extend(DisplayStyleSpan(s.kind, start + s.start_offset, start + s.end_offset)
                            for s in local)
-        links.extend(replace(link, start_offset=link.start_offset + start, end_offset=link.end_offset + start)
-                     for link in collect_authority_links(section, context=context, occupied_ranges=idx.occupied(),
-                                                         excluded_case_citations=exclusions))
-        links.extend(idx.links)
     citation = (format_published_slip_opinion_citation(cluster, case_number=slip_case_number)
                 if resolved_pagination_mode == READER_PAGINATION_SLIP
                 else format_official_california_citation(cluster))
@@ -924,8 +923,8 @@ def build_case_reader_payload(
         text=text,
         page_markers=page_markers,
         style_spans=style_spans,
-        italic_spans=citation_italic_spans(text),
-        cited_links=links,
+        italic_spans=[],
+        cited_links=[],
         footnotes=tuple(indexes),
         headings=tuple(headings),
         quality_eligible=quality.eligible,
@@ -939,6 +938,53 @@ def build_case_reader_payload(
         slip_source_url=slip_source_url,
         slip_case_number=slip_case_number,
     )
+
+
+def case_annotation(core: CaseReaderPayload) -> Annotation:
+    return Annotation(core.text, case_citation_context(core.cluster), tuple(cluster_citation_texts(core.cluster)),
+                      tuple(Section(idx.bounds, idx.occupied(), idx.links) for idx in core.footnotes))
+
+
+def assemble_case(core: CaseReaderPayload, result: Decorations) -> CaseReaderPayload:
+    return replace(core, italic_spans=list(result.italics), cited_links=list(result.links))
+
+
+def build_case_reader_payload(cluster: dict[str, Any], displays: list[DisplayText], **options) -> CaseReaderPayload:
+    core = build_case_reader_core(cluster, displays, **options)
+    return assemble_case(core, case_annotation(core).run())
+
+
+@dataclass
+class _CaseRender:
+    core: CaseReaderPayload
+    request: object
+    final: CaseReaderPayload | None = None
+    styled: bool = False
+    applying: bool = False
+    warning: bool = False
+
+
+def reader_continuation(callback):
+    """A guarded result may synchronously select a sidebar row or start another load."""
+    @wraps(callback)
+    def resume(self, *args, **kwargs):
+        previous = getattr(self, '_continuing_request', None)
+        self._continuing_request = getattr(self, '_reader_request', None)
+        try:
+            return callback(self, *args, **kwargs)
+        finally:
+            self._continuing_request = previous
+    return resume
+
+
+def tag_batch(items, start, apply, *, limit=READER_RENDER_TAG_CHUNK_SIZE):
+    deadline = time.monotonic() + .004
+    end = min(start + limit, len(items))
+    for index in range(start, end):
+        apply(index, items[index])
+        if time.monotonic() >= deadline:
+            return index + 1
+    return end
 
 
 class DbusCommandsWindow(Adw.ApplicationWindow):
@@ -2037,7 +2083,7 @@ list.research-cache.cache-high-contrast row.case-cache-row button.cache-row-remo
 """
 
 
-class OpenLawLensWindow(Adw.ApplicationWindow):
+class OpenLawLensWindow(Adw.ApplicationWindow, ReaderFind):
     def __init__(self, app: Adw.Application) -> None:
         super().__init__(application=app)
         self.client = CourtListenerClient.default()
@@ -2225,6 +2271,12 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
         self._reader_slip_source_url = ""
         self._reader_slip_case_number = ""
         self._case_load_generation = 0
+        self._reader_processes = ReaderProcesses()
+        self._reader_request = object()
+        self._case_render: _CaseRender | None = None
+        self._shared_render_generation: int | None = None
+        self._find_visible = set()
+        self._reader_shutdown_signal = self.get_application().connect('shutdown', self._shutdown_reader)
         self._research_cache_generation = 0
         self._last_lookup_text = ""
         self._external_lookup_window: Gtk.Window | None = None
@@ -3264,10 +3316,12 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
         else:
             GLib.idle_add(finish, cluster)
 
+    @reader_continuation
     def _start_lookup_from_idle(self, lookup_text: str) -> bool:
         self._start_lookup(lookup_text)
         return False
 
+    @reader_continuation
     def _finish_library_case_suggestion_open(self, result: LibrarySuggestionOpenResult) -> bool:
         if result.cache_generation != self._research_cache_generation:
             return False
@@ -3278,6 +3332,7 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
         self._set_sidebar_clusters(self.client.cached_clusters(), select_cluster_id=cluster_id)
         self._refresh_case_suggestion_index_async(force=True)
         if self.case_list.get_selected_row() is None:
+            OpenLawLensWindow._new_reader_request(self)
             self._set_reader_busy(False)
             self._set_status(f"Library: cached {result.lookup_text}, but could not select the case.")
         else:
@@ -3517,6 +3572,10 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
         reader_scroller.set_hexpand(True)
         reader_scroller.set_vexpand(True)
         reader_scroller.set_child(self.reader_view)
+        adjustment = reader_scroller.get_vadjustment()
+        adjustment.connect('value-changed', self._queue_find_paint)
+        adjustment.connect('changed', self._queue_find_paint)
+        self.reader_view.connect('notify::width', self._queue_find_paint)
         self._reader_outline = ReaderOutline(self, reader_scroller)
 
         frame = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
@@ -3539,7 +3598,16 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
         frame.append(self.case_briefs_bar)
         find_overlay = Gtk.Overlay()
         find_overlay.set_child(reader_scroller)
-        find_overlay.add_overlay(self._build_reader_find_bar())
+        find_bar = self._build_reader_find_bar()
+        find_overlay.add_overlay(find_bar)
+
+        def reserve_find_space(bar, _param):
+            # Keep the overlay anchored, but don't hide the first match under
+            # it in a narrow reader (including at scroll offset zero).
+            height = bar.measure(Gtk.Orientation.VERTICAL, -1).natural if bar.get_visible() else 0
+            reader_scroller.set_margin_top(height)
+
+        find_bar.connect('notify::visible', reserve_find_space)
         frame.append(find_overlay)
         reader_overlay = Gtk.Overlay()
         reader_overlay.set_hexpand(True)
@@ -4089,7 +4157,9 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
             GLib.idle_add(on_success, result)
 
     def app_update_blocked(self) -> str | None:
-        if (getattr(self, "_update_workers", None) or getattr(self, "_prior_brief_save_dialogs", 0)
+        if (getattr(self, '_case_render', None) or getattr(self, '_shared_render_generation', None)
+                or getattr(self, "_update_workers", None)
+                or getattr(self, "_prior_brief_save_dialogs", 0)
                 or self._browser_recovery_running
                 or self._case_suggestion_refresh_pending or getattr(self, "_agent_request_pending", False)
                 or self._agent_active or self._agent_followup_pending or self._agent_answer_finishing
@@ -4107,6 +4177,17 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
             return "Close other Open Law Lens windows before restarting."
         return None
 
+    def _shutdown_reader(self, *_args) -> None:
+        if self._reader_processes.extraction.closed:
+            return
+        self.get_application().disconnect(self._reader_shutdown_signal)
+        self._case_load_generation += 1
+        self._reader_request = object()
+        self._case_render = self._shared_render_generation = None
+        self._cancel_find_work()
+        self._find_buffer = None
+        self._reader_processes.close()
+
     def _on_window_close_request(self, _window: Gtk.Window) -> bool:
         self._agent_request_generation = getattr(self, "_agent_request_generation", 0) + 1
         self._agent_request_pending = False
@@ -4122,7 +4203,10 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
             outline.clear()
         if getattr(self, '_case_search_origin', None):
             self._clear_brief_search_session()
-        self._case_load_generation = getattr(self, '_case_load_generation', 0) + 1
+        if hasattr(self, '_reader_processes'):
+            self._shutdown_reader()
+        else:
+            self._case_load_generation = getattr(self, '_case_load_generation', 0) + 1
         self._stop_agent_answer_polling()
         self._capture_current_reader_position()
         if history := getattr(self, '_history', None):
@@ -4332,6 +4416,7 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
             return False
         self._set_reader_busy(False)
         self._reader_text = ""
+        OpenLawLensWindow._new_reader_request(self)
         self.reader_buffer.set_text(message)
         self._set_status(f"Unable to load {document.title}: {message}")
         return False
@@ -4377,6 +4462,7 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
             return False
         self._set_reader_busy(False)
         self._reader_text = ""
+        OpenLawLensWindow._new_reader_request(self)
         if self._pending_quote_target is not None and self._pending_quote_target.authority_type == "socf":
             self._pending_quote_target = None
         self.reader_buffer.set_text(message)
@@ -4390,6 +4476,7 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
         self._clear_display()
 
     def _clear_display(self) -> None:
+        OpenLawLensWindow._new_reader_request(self)
         self._case_load_generation += 1
         self._pending_quote_target = self._reader_authority_jump = None
         self._selected_cluster = self._selected_statute = self._selected_rule = None
@@ -4422,10 +4509,23 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
             self.lookup_action('reader_' + name.lower()).set_enabled(self._history.target(step) is not None)
         self.reader_header_box.set_visible(bool(self.reader_header_label.get_text() or self._history.visits))
 
+    def _new_reader_request(self) -> None:
+        self._reader_request = object()
+        self._case_render = self._shared_render_generation = None
+        self._find_buffer = None
+        if getattr(self, '_reader_find_bar', None) is not None:
+            self._close_reader_find(clear_entry=True)
+
     def _begin_reader_change(self) -> None:
-        # Traversal already captured the outgoing visit and owns its request.
+        # Traversal and guarded result dispatch already own the request.
         if getattr(self, '_dispatching_history', False):
             return
+        continuing = getattr(self, '_continuing_request', None)
+        if continuing is not None and continuing is self._reader_request:
+            if getattr(self, '_find_buffer', None) is not None:
+                self._invalidate_find_buffer()
+            return
+        OpenLawLensWindow._new_reader_request(self)
         if capture := getattr(self, '_capture_current_reader_position', None):
             capture()
         if history := getattr(self, '_history', None):
@@ -4480,6 +4580,7 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
         if history.target(step) is None:
             return
         self._capture_current_reader_position()
+        OpenLawLensWindow._new_reader_request(self)
         visit = history.traverse(step)
         assert visit is not None
         self._sync_reader_history()
@@ -4657,7 +4758,8 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
         if not rendered_snapshot:
             text = smart_quote_display_text(text)
         self._set_reader_busy(False)
-        self._close_reader_find(clear_entry=True)
+        if hasattr(self, '_invalidate_find_buffer'):
+            self._invalidate_find_buffer()
         self._reader_text = text
         self._reader_page_markers = list(page_markers or [])
         if not page_markers:
@@ -4673,7 +4775,6 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
         for span in style_spans or []:
             self._apply_reader_style_span(span, len(text))
         self._apply_reader_markdown_spans(markdown_spans)
-        self._apply_reader_citation_italics(text)
         self._apply_reader_prior_brief_links(text, markdown_spans)
         install_tables(getattr(self, 'reader_view', None), markdown_spans)
         if outline and kind and text.strip():
@@ -4695,14 +4796,39 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
                          if kind.startswith('prior_brief:'))
         occupied += tuple(match.span(1) for match in PRIOR_BRIEF_MARKDOWN_LINK_RE.finditer(text))
 
+        if hasattr(self, '_reader_text_ready') and text.strip():
+            self._reader_text_ready()
+        job = Annotation(text, context, excluded_case_citations, occupied=occupied,
+                         writer_notes=kind in {'socf', 'brief'})
+        request = getattr(self, '_reader_request', None)
+        replay = rendered_snapshot or getattr(self, '_dispatching_history', False)
+        processes = None if replay else getattr(self, '_reader_processes', None)
+        self._shared_render_generation = generation
+
+        def current():
+            return generation == self._case_load_generation and request is getattr(self, '_reader_request', None)
+
+        def failed() -> bool:
+            if current():
+                self._shared_render_generation = None
+                self._show_toast('Some reader formatting is unavailable.')
+            return False
+
         def prepare_links() -> None:
-            notes = document_footnotes(text, occupied, writer_notes=kind in {'socf', 'brief'})
-            links = collect_authority_links(
-                text, context=context,
-                occupied_ranges=occupied + tuple((n.start_offset, n.end_offset) for n in notes),
-                excluded_case_citations=excluded_case_citations,
-            )
-            GLib.idle_add(self._apply_shared_reader_link_chunk, generation, text, links + notes, 0)
+            try:
+                if not current():
+                    return
+                result = processes.run(job, current) if processes else job.run()
+                if not processes:
+                    result.validate(len(text))
+            except CancelledError:
+                return
+            except Exception:
+                GLib.idle_add(failed)
+                return
+            if current():
+                GLib.idle_add(self._apply_shared_reader_link_chunk, generation, text, result.links, 0,
+                              result.italics, request)
         self._update_thread(target=prepare_links, daemon=True).start()
         apply_highlights = getattr(self, "_apply_saved_reader_highlights", None)
         if apply_highlights is not None:
@@ -4730,15 +4856,23 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
         text: str,
         links: tuple[CitedCaseLink | StatuteLink | RuleLink | FootnoteLink, ...],
         index: int,
+        italics: tuple[CitationStyleSpan, ...] = (),
+        request: object | None = None,
     ) -> bool:
-        if generation != self._case_load_generation or text != self._reader_text:
+        if (generation != self._case_load_generation or text is not self._reader_text
+                or request is not getattr(self, '_reader_request', None)):
             return False
         self._shared_link_generation = generation
-        end = min(index + READER_RENDER_TAG_CHUNK_SIZE, len(links))
-        for number, link in enumerate(links[index:end], start=index):
-            self._apply_reader_authority_link(number, link)
+        if index < len(italics) and getattr(self, '_reader_citation_italic_tag', None) is not None:
+            end = tag_batch(italics, index, self._apply_reader_italic)
+            GLib.idle_add(self._apply_shared_reader_link_chunk, generation, text, links, end, italics, request)
+            return False
+        end = tag_batch(links, max(0, index - len(italics)), self._apply_reader_authority_link)
         if end < len(links):
-            GLib.idle_add(self._apply_shared_reader_link_chunk, generation, text, links, end)
+            GLib.idle_add(self._apply_shared_reader_link_chunk, generation, text, links, end + len(italics),
+                          italics, request)
+        else:
+            self._shared_render_generation = None
         return False
 
     def _apply_reader_authority_link(
@@ -4807,11 +4941,70 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
         selected_cluster_id = cluster_id_from_cluster(self._selected_cluster or {})
         return not cluster_id or cluster_id == selected_cluster_id
 
-    def _start_reader_payload_render(self, payload: CaseReaderPayload) -> bool:
+    def _stage_case(self, cluster: dict[str, Any], displays: list[DisplayText], **options) -> None:
+        """Called inside the update-tracked retrieval/preparation thread."""
+        generation = options['generation']
+        request = self._reader_request
+
+        def current():
+            return request is self._reader_request and generation == self._case_load_generation
+
+        if not current():
+            return
+        try:
+            core = build_case_reader_core(cluster, displays, **options)
+        except Exception:
+            if current():
+                GLib.idle_add(self._apply_case_error, cluster_id_from_cluster(cluster),
+                              'Unable to prepare opinion text.', generation)
+            return
+        if not current():
+            return
+        render = _CaseRender(core, request)
+        # Register the render before its result callback, even on an immediate reply.
+        GLib.idle_add(self._start_reader_payload_render, core, render, priority=GLib.PRIORITY_HIGH_IDLE)
+        try:
+            annotations = self._reader_processes.run(case_annotation(core), current)
+        except CancelledError:
+            return
+        except Exception:
+            annotations = None
+        if current():
+            GLib.idle_add(self._annotations_received, render, annotations)
+
+    def _render_current(self, payload: CaseReaderPayload) -> bool:
         if not self._case_load_is_current(payload.generation, payload.cluster_id):
             return False
         if payload.history_token is not None and payload.history_token != self._history.token:
             return False
+        render = self._case_render
+        return (render is not None and render.request is self._reader_request
+                and (payload is render.core or payload is render.final))
+
+    def _annotations_received(self, render: _CaseRender, result: Decorations | None) -> bool:
+        if self._case_render is not render or not self._render_current(render.core) or render.final is not None:
+            return False
+        render.warning = result is None
+        if result is None:
+            result = Decorations(tuple(link for idx in render.core.footnotes for link in idx.links), ())
+        render.final = assemble_case(render.core, result)
+        self._join_case_render(render)
+        return False
+
+    def _join_case_render(self, render: _CaseRender) -> None:
+        if render.styled and render.final is not None and not render.applying:
+            render.applying = True
+            GLib.idle_add(self._apply_reader_payload_italic_chunk, render.final, 0)
+
+    def _start_reader_payload_render(self, payload: CaseReaderPayload, render: _CaseRender | None = None) -> bool:
+        if not self._case_load_is_current(payload.generation, payload.cluster_id):
+            return False
+        if payload.history_token is not None and payload.history_token != self._history.token:
+            return False
+        request = getattr(self, '_reader_request', None)
+        if render is not None and render.request is not request:
+            return False
+        self._case_render = render or _CaseRender(payload, request, final=payload)
         OpenLawLensWindow._publish_reader_authority(self, None)
         if outline := getattr(self, '_reader_outline', None):
             outline.clear()
@@ -4821,7 +5014,8 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
                 list(payload.opinion_ids),
                 mark_dirty=False,
             )
-        self._close_reader_find(clear_entry=True)
+        if hasattr(self, '_invalidate_find_buffer'):
+            self._invalidate_find_buffer()
         self._reader_text = ""
         self._reader_page_markers = list(payload.page_markers)
         self._reader_has_official_pagination = False
@@ -4848,11 +5042,14 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
         self._clear_reader_citation_links()
         self.reader_buffer.set_text("")
         self._update_reader_clipboard_button()
+        self._render_navigation = getattr(self, '_reader_navigation', 0)
+        if payload.history_token is not None:
+            self._replay_serial = self._render_navigation
         GLib.idle_add(self._insert_reader_payload_text_chunk, payload, 0)
         return False
 
     def _insert_reader_payload_text_chunk(self, payload: CaseReaderPayload, offset: int) -> bool:
-        if not self._case_load_is_current(payload.generation, payload.cluster_id):
+        if not self._render_current(payload):
             return False
         end = min(offset + READER_RENDER_TEXT_CHUNK_SIZE, len(payload.text))
         if end > offset:
@@ -4863,16 +5060,20 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
         if end < len(payload.text):
             GLib.idle_add(self._insert_reader_payload_text_chunk, payload, end)
             return False
+        if self.reader_buffer.get_char_count() != len(payload.text):
+            return self._apply_case_error(payload.cluster_id, 'Unable to display opinion text.', payload.generation)
         self._reader_text = payload.text
+        self._set_reader_busy(False)
+        if payload.opinion_ranges:
+            self._reader_text_ready()
         GLib.idle_add(self._apply_reader_payload_page_marker_chunk, payload, 0)
         return False
 
     def _apply_reader_payload_page_marker_chunk(self, payload: CaseReaderPayload, index: int) -> bool:
-        if not self._case_load_is_current(payload.generation, payload.cluster_id):
+        if not self._render_current(payload):
             return False
-        end_index = min(index + READER_RENDER_TAG_CHUNK_SIZE, len(payload.page_markers))
-        for marker in payload.page_markers[index:end_index]:
-            self._apply_reader_page_marker(marker, payload.text)
+        end_index = tag_batch(payload.page_markers, index,
+                              lambda _, marker: self._apply_reader_page_marker(marker, payload.text), limit=125)
         if end_index < len(payload.page_markers):
             GLib.idle_add(self._apply_reader_payload_page_marker_chunk, payload, end_index)
             return False
@@ -4884,34 +5085,24 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
         payload: CaseReaderPayload,
         index: int,
     ) -> bool:
-        if not self._case_load_is_current(payload.generation, payload.cluster_id):
+        if not self._render_current(payload):
             return False
-        end_index = min(index + READER_RENDER_TAG_CHUNK_SIZE, len(payload.style_spans))
-        for span in payload.style_spans[index:end_index]:
-            self._apply_reader_style_span(span, len(payload.text))
+        end_index = tag_batch(payload.style_spans, index,
+                              lambda _, span: self._apply_reader_style_span(span, len(payload.text)))
         if end_index < len(payload.style_spans):
             GLib.idle_add(self._apply_reader_payload_style_chunk, payload, end_index)
             return False
-        GLib.idle_add(self._apply_reader_payload_italic_chunk, payload, 0)
+        self._case_render.styled = True
+        self._join_case_render(self._case_render)
         return False
 
     def _apply_reader_payload_italic_chunk(self, payload: CaseReaderPayload, index: int) -> bool:
-        if not self._case_load_is_current(payload.generation, payload.cluster_id):
+        if not self._render_current(payload):
             return False
         if self._reader_citation_italic_tag is None:
             GLib.idle_add(self._apply_reader_payload_link_chunk, payload, 0)
             return False
-        end_index = min(index + READER_RENDER_TAG_CHUNK_SIZE, len(payload.italic_spans))
-        for span in payload.italic_spans[index:end_index]:
-            start = max(0, min(span.start_offset, len(payload.text)))
-            end = max(start, min(span.end_offset, len(payload.text)))
-            if start == end:
-                continue
-            self.reader_buffer.apply_tag(
-                self._reader_citation_italic_tag,
-                self.reader_buffer.get_iter_at_offset(start),
-                self.reader_buffer.get_iter_at_offset(end),
-            )
+        end_index = tag_batch(payload.italic_spans, index, self._apply_reader_italic)
         if end_index < len(payload.italic_spans):
             GLib.idle_add(self._apply_reader_payload_italic_chunk, payload, end_index)
             return False
@@ -4919,11 +5110,9 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
         return False
 
     def _apply_reader_payload_link_chunk(self, payload: CaseReaderPayload, index: int) -> bool:
-        if not self._case_load_is_current(payload.generation, payload.cluster_id):
+        if not self._render_current(payload):
             return False
-        end_index = min(index + READER_RENDER_TAG_CHUNK_SIZE, len(payload.cited_links))
-        for link_index, link in enumerate(payload.cited_links[index:end_index], start=index):
-            self._apply_reader_authority_link(link_index, link)
+        end_index = tag_batch(payload.cited_links, index, self._apply_reader_authority_link)
         if end_index < len(payload.cited_links):
             GLib.idle_add(self._apply_reader_payload_link_chunk, payload, end_index)
             return False
@@ -4931,13 +5120,12 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
         return False
 
     def _finish_reader_payload_render(self, payload: CaseReaderPayload) -> bool:
-        if not self._case_load_is_current(payload.generation, payload.cluster_id):
+        render = self._case_render
+        if not render or render.final is not payload or not self._render_current(payload):
             return False
-        restore = True
+        self._case_render = None
+        restore = self._render_navigation == self._reader_navigation
         if payload.history_token is not None:
-            if payload.history_token != self._history.token:
-                return False
-            # Publishing Outline advances the serial; check user input first.
             restore = self._replay_serial == self._reader_navigation
         if (outline := getattr(self, '_reader_outline', None)) and payload.opinion_ranges:
             outline.publish(OutlineSource(
@@ -4955,7 +5143,7 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
             self._highlight_reader_quote_target(target)
         else:
             schedule_restore = getattr(self, "_schedule_reader_position_restore", None)
-            if schedule_restore is not None:
+            if restore and schedule_restore is not None:
                 schedule_restore()
         if hasattr(self, '_history') and payload.text != 'No opinion text found.':
             identity = payload.cluster_id or payload.slip_case_number or sha256(payload.text.encode()).hexdigest()
@@ -4977,6 +5165,8 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
             payload.cache_generation,
             cluster=payload.cluster,
         )
+        if render.warning and payload.generation == self._case_load_generation:
+            self._show_toast('Some reader formatting is unavailable.')
         jump = getattr(self, '_reader_authority_jump', None)
         if jump is not None and jump[0] == payload.generation:
             self._reader_authority_jump = None
@@ -5313,6 +5503,8 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
         selected_statute = getattr(self, "_selected_statute", None)
         selected_rule = getattr(self, "_selected_rule", None)
         if selected_cluster is not None:
+            if getattr(self, '_case_render', None) is not None:
+                return None
             if getattr(self, "_reader_pagination_mode", READER_PAGINATION_NONE) == READER_PAGINATION_SLIP:
                 return OpenLawLensWindow._case_selection_slip_pinpoint_formatted_citation(
                     self,
@@ -5734,19 +5926,12 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
         self._reader_citation_link_tags.append(tag)
         self._reader_rule_link_lookup[tag] = link
 
-    def _apply_reader_citation_italics(self, text: str) -> None:
-        if self._reader_citation_italic_tag is None:
-            return
-        for span in citation_italic_spans(text):
-            start = max(0, min(span.start_offset, len(text)))
-            end = max(start, min(span.end_offset, len(text)))
-            if start == end:
-                continue
-            self.reader_buffer.apply_tag(
-                self._reader_citation_italic_tag,
-                self.reader_buffer.get_iter_at_offset(start),
-                self.reader_buffer.get_iter_at_offset(end),
-            )
+    def _apply_reader_italic(self, _index: int, span: CitationStyleSpan) -> None:
+        self.reader_buffer.apply_tag(
+            self._reader_citation_italic_tag,
+            self.reader_buffer.get_iter_at_offset(span.start_offset),
+            self.reader_buffer.get_iter_at_offset(span.end_offset),
+        )
 
     def _install_reader_citation_link_controllers(self) -> None:
         if self._reader_citation_motion_controller is None:
@@ -6261,9 +6446,11 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
         self._reader_find_bar.set_visible(True)
         self._reader_find_entry.grab_focus()
         self._reader_find_entry.select_region(0, -1)
-        self._refresh_reader_find_matches(scroll_to_match=True)
+        if not self._reader_find_matches:
+            self._queue_find()
 
     def _close_reader_find(self, *, clear_entry: bool) -> None:
+        self._cancel_find_work()
         if getattr(self, '_reader_find_verified_quote', False):
             self._reader_find_verified_quote = False
             self._reader_find_entry.set_editable(True)
@@ -6280,8 +6467,7 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
         self._clear_reader_find_tags()
 
     def _on_reader_find_entry_changed(self, _entry: Gtk.Entry) -> None:
-        self._reader_find_index = 0
-        self._refresh_reader_find_matches(scroll_to_match=True)
+        self._queue_find()
 
     def _on_reader_find_entry_activate(self, _entry: Gtk.Entry) -> None:
         self._move_reader_find_match(1)
@@ -6313,16 +6499,6 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
         self._close_reader_find(clear_entry=False)
         self.reader_view.grab_focus()
 
-    def _refresh_reader_find_matches(self, *, scroll_to_match: bool) -> None:
-        query = self._reader_find_entry.get_text() if self._reader_find_entry is not None else ""
-        self._reader_find_matches = literal_match_ranges(self._reader_text, query)
-        if not self._reader_find_matches:
-            self._reader_find_index = -1
-        elif self._reader_find_index < 0 or self._reader_find_index >= len(self._reader_find_matches):
-            self._reader_find_index = 0
-        self._apply_reader_find_tags(scroll_to_match=scroll_to_match)
-        self._update_reader_find_count()
-
     def _move_reader_find_match(self, direction: int) -> None:
         if self._reader_find_bar is None or not self._reader_find_bar.get_visible():
             self._open_reader_find()
@@ -6336,34 +6512,6 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
         else:
             self._apply_reader_find_tags(scroll_to_match=True)
         self._update_reader_find_count()
-
-    def _clear_reader_find_tags(self) -> None:
-        start = self.reader_buffer.get_start_iter()
-        end = self.reader_buffer.get_end_iter()
-        if self._reader_find_tag is not None:
-            self.reader_buffer.remove_tag(self._reader_find_tag, start, end)
-        if self._reader_find_current_tag is not None:
-            self.reader_buffer.remove_tag(self._reader_find_current_tag, start, end)
-
-    def _apply_reader_find_tags(self, *, scroll_to_match: bool) -> None:
-        self._clear_reader_find_tags()
-        if self._reader_find_tag is None or self._reader_find_current_tag is None:
-            return
-        for start, end in self._reader_find_matches:
-            self.reader_buffer.apply_tag(
-                self._reader_find_tag,
-                self.reader_buffer.get_iter_at_offset(start),
-                self.reader_buffer.get_iter_at_offset(end),
-            )
-        if 0 <= self._reader_find_index < len(self._reader_find_matches):
-            start, end = self._reader_find_matches[self._reader_find_index]
-            start_iter = self.reader_buffer.get_iter_at_offset(start)
-            end_iter = self.reader_buffer.get_iter_at_offset(end)
-            self.reader_buffer.apply_tag(self._reader_find_current_tag, start_iter, end_iter)
-            self.reader_buffer.place_cursor(start_iter)
-            if scroll_to_match:
-                navigate(self)
-                self.reader_view.scroll_to_iter(start_iter, 0.15, True, 0.0, 0.2)
 
     def _update_reader_find_count(self) -> None:
         if self._reader_find_count_label is None:
@@ -6955,8 +7103,10 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
         return False
 
     def open_authority_text(self, text: str, generation: int | None = None) -> bool:
-        if generation is not None and generation != self._case_load_generation:
-            return False
+        if generation is not None:
+            if generation != self._case_load_generation:
+                return False
+            return reader_continuation(OpenLawLensWindow.open_authority_text)(self, text)
         entry_text = re.sub(r"\s+", " ", text).strip()
         if not entry_text:
             self._set_status("No authority text provided.")
@@ -7038,10 +7188,16 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
             self._clear_brief_search_session()
         self._research_cache_generation += 1
         displayed = OpenLawLensWindow._current_case_reader(self)
-        if (history := getattr(self, '_history', None)) and history.pending:
+        history = getattr(self, '_history', None)
+        if history and (history.pending or history.displaced or getattr(self, '_case_render', None)):
             history.begin()
             self._clear_display()
-        self._case_load_generation += 1
+        else:
+            searchable = getattr(self, '_find_buffer', None) is not None
+            OpenLawLensWindow._new_reader_request(self)
+            self._case_load_generation += 1
+            if searchable:
+                self._find_buffer = object()
         if displayed is not None:
             self._last_case_payload = replace(displayed, generation=self._case_load_generation)
             OpenLawLensWindow._publish_reader_authority(self, self._last_case_payload)
@@ -8020,6 +8176,7 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
         )
         return False
 
+    @reader_continuation
     def _refresh_after_scholar_import(self, imported: Any) -> None:
         self._update_browser_recovery_stage("Refreshing reader", None)
         if not getattr(imported, "eligible", True):
@@ -8439,13 +8596,12 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
 
     def _prepare_imported_case_render(self, cluster: dict[str, Any], display: DisplayText,
                                       opinion: dict[str, Any], generation: int) -> None:
-        payload = build_case_reader_payload(
+        self._stage_case(
             cluster, [display], generation=generation, cache_generation=-1,
             displayed_opinion_ids=(str(opinion.get('id') or ''),), opinion_source='Library',
             source_url=str(opinion.get('source_url') or ''),
             source_provider=displayed_case_source_provider(cluster, [opinion]),
         )
-        GLib.idle_add(self._start_reader_payload_render, payload)
 
     def _on_lookup_clicked(self, _widget: Gtk.Widget) -> None:
         entry_text = self.citation_entry.get_text().strip()
@@ -8551,6 +8707,7 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
             message = f'Unable to open {case_number}: {exc}'
             GLib.idle_add(lambda: self._apply_error(message) if current() else False)
 
+    @reader_continuation
     def _finish_case_number_direct_slip_lookup(
         self,
         cluster: dict[str, Any],
@@ -8563,20 +8720,14 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
         if generation != self._case_load_generation or cache_generation != self._research_cache_generation:
             return False
         generation = self._begin_case_load(cluster)
-        payload = build_case_reader_payload(
-            cluster,
-            [display],
-            generation=generation,
-            cache_generation=cache_generation,
-            opinion_ids=(),
-            opinion_source="California Courts",
-            source_provider=SOURCE_PROVIDER_CALIFORNIA_COURTS,
-            pagination_mode=READER_PAGINATION_SLIP,
-            slip_source_url=source_url,
-            slip_case_number=case_number,
-        )
-        return self._start_reader_payload_render(payload)
+        self._update_thread(target=lambda: self._stage_case(
+            cluster, [display], generation=generation, cache_generation=cache_generation,
+            opinion_source='California Courts', source_provider=SOURCE_PROVIDER_CALIFORNIA_COURTS,
+            pagination_mode=READER_PAGINATION_SLIP, slip_source_url=source_url, slip_case_number=case_number,
+        ), daemon=True).start()
+        return False
 
+    @reader_continuation
     def _finish_case_number_cluster_lookup(
         self,
         cluster: dict[str, Any],
@@ -8645,6 +8796,7 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
         self._hide_case_completion()
         self._open_statute_in_reader(statute)
 
+    @reader_continuation
     def _apply_statute_lookup_result(
         self,
         statute: dict[str, Any],
@@ -8796,6 +8948,7 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
         def apply_batch() -> bool:
             if generation != self._case_load_generation:
                 return False
+            deadline = time.monotonic() + .004
             for _ in range(READER_RENDER_TAG_CHUNK_SIZE):
                 style = next(styles, None)
                 if style is None:
@@ -8809,6 +8962,8 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
                     self._reader_saved_authority_links[tag] = style.target
                 self.reader_buffer.apply_tag(tag, self.reader_buffer.get_iter_at_offset(style.start),
                                              self.reader_buffer.get_iter_at_offset(style.end))
+                if time.monotonic() >= deadline:
+                    break
             return True
 
         GLib.idle_add(apply_batch)
@@ -8925,6 +9080,7 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
             raise ValueError('the local source has changed since this answer was saved')
         return view
 
+    @reader_continuation
     def _apply_rule_lookup_result(
         self,
         rule: dict[str, Any],
@@ -8981,7 +9137,8 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
         self._case_load_generation += 1
         generation = self._case_load_generation
         self._start_background_worker(
-            lambda: self._lookup_worker_result(citation, link, cache_generation, populate_research_cache),
+            lambda: self._lookup_worker_result(citation, link, cache_generation, populate_research_cache,
+                                               reader_generation=generation),
             on_success=lambda payload: self._finish_lookup_worker_result(payload)
             if generation == self._case_load_generation else False,
             on_error=lambda exc: self._apply_error(str(exc))
@@ -9037,6 +9194,7 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
         link: CitedCaseLink | None = None,
         cache_generation: int = 0,
         populate_research_cache: bool = True,
+        *, reader_generation: int | None = None,
     ) -> tuple[Any, ...]:
         identity = None
         try:
@@ -9058,7 +9216,13 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
             matching = [c for c in raw_clusters if identity is None or case_identity_agrees(identity, c)]
             if raw_clusters and not matching:
                 return ("error", "The supplied case identity conflicts with the lookup results.")
-            preferred_clusters = self.client.preferred_lookup_clusters(matching)
+            if reader_generation is None:
+                preferred_clusters = self.client.preferred_lookup_clusters(matching)
+            else:
+                preferred_clusters = self.client.preferred_lookup_clusters(
+                    matching, extract=lambda raw: self._reader_processes.run(
+                        Extraction.select(raw), lambda: reader_generation == self._case_load_generation),
+                )
             shown_clusters = self._lookup_clusters_for_display(preferred_clusters, link)
             if link is not None and shown_clusters:
                 shown_clusters = shown_clusters[:1]
@@ -9083,6 +9247,7 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
         except ValueError as exc:
             return ("error", str(exc))
 
+    @reader_continuation
     def _finish_lookup_worker_result(self, payload: tuple[Any, ...]) -> bool:
         kind = str(payload[0] if payload else "")
         if kind == "success":
@@ -9664,6 +9829,7 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
         self._set_sidebar_clusters(self.client.cached_clusters())
         self._set_status(f"Removed {title} from Research Cache. Library preserved.")
 
+    @reader_continuation
     def _apply_lookup_result(
         self,
         _result: list[dict[str, Any]],
@@ -9680,6 +9846,7 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
             return False
         select_cluster_id = cluster_id_from_cluster(clusters[0]) if clusters else ""
         if not populate_research_cache and not clusters:
+            OpenLawLensWindow._new_reader_request(self)
             self._pending_auto_scholar_cluster_id = ""
             self._pending_auto_scholar_query = ""
             self._set_reader_header("")
@@ -9747,11 +9914,13 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
                     cache_generation=cache_generation,
                 )
             else:
+                OpenLawLensWindow._new_reader_request(self)
                 self._set_reader_busy(False)
                 self.reader_buffer.set_text(status)
         return False
 
     def _apply_error(self, message: str) -> bool:
+        OpenLawLensWindow._new_reader_request(self)
         OpenLawLensWindow._publish_reader_authority(self, None)
         self._set_reader_busy(False)
         self._reader_text = ''
@@ -9905,7 +10074,7 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
         self._set_status(f"Loaded {citation_text or header} from Research Cache.")
 
     def _finish_enactment(self, kind: str, data: dict[str, Any]) -> None:
-        view = build_enactment_authority(kind, data)
+        view = build_enactment_authority(kind, data, rendered=getattr(self, '_reader_text', None))
         OpenLawLensWindow._publish_reader_authority(self, view)
         if hasattr(self, '_history') and str(data.get('text') or '').strip():
             identity = str(data.get(f'{kind}_id') or data.get('citation') or '').strip()
@@ -9986,10 +10155,24 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
         force_slip_opinion: bool = False,
     ) -> None:
         cluster_id = cluster_id_from_cluster(cluster)
+        request = getattr(self, '_reader_request', None)
+
+        def current():
+            return generation == self._case_load_generation and request is getattr(self, '_reader_request', None)
+
+        if not current():
+            return
+
+        def extract(raw: dict[str, Any]) -> DisplayText:
+            try:
+                return self._reader_processes.run(Extraction.select(raw), current)
+            except (CancelledError, TimeoutError):
+                raise
+            except Exception as exc:
+                raise ValueError('Unable to extract opinion text.') from exc
 
         def cache_slip(slip: SlipOpinionResult) -> None:
-            if (generation == self._case_load_generation
-                    and cache_generation == self._research_cache_generation):
+            if current() and cache_generation == self._research_cache_generation:
                 OpenLawLensWindow._cache_slip_opinion(self, cluster, slip)
 
         try:
@@ -10014,19 +10197,12 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
                 if slip is not None:
                     cache_slip(slip)
                     GLib.idle_add(show_progress, "Rendering slip opinion...")
-                    payload = build_case_reader_payload(
-                        cluster,
-                        [slip.display],
-                        generation=generation,
-                        cache_generation=cache_generation,
-                        opinion_ids=(),
-                        opinion_source="California Courts",
-                        source_provider=SOURCE_PROVIDER_CALIFORNIA_COURTS,
-                        pagination_mode=READER_PAGINATION_SLIP,
-                        slip_source_url=slip.source_url,
+                    self._stage_case(
+                        cluster, [slip.display], generation=generation, cache_generation=cache_generation,
+                        opinion_source='California Courts', source_provider=SOURCE_PROVIDER_CALIFORNIA_COURTS,
+                        pagination_mode=READER_PAGINATION_SLIP, slip_source_url=slip.source_url,
                         slip_case_number=slip.case_number,
                     )
-                    GLib.idle_add(self._start_reader_payload_render, payload)
                     return
 
             # CourtListener opinions are always checked before any cached or
@@ -10036,19 +10212,24 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
                 cluster,
                 populate_research_cache=False,
             )
+            if not current():
+                return
             opinion_source = self.client.last_opinion_source
-            reader_opinions = self.client.reader_opinions(opinions)
+            pairs = self.client.reader_opinion_displays(opinions, extract=extract)
+            if not current():
+                return
+            reader_opinions = [opinion for opinion, _ in pairs]
             opinion_ids = tuple(
                 str(opinion.get("id") or "").strip()
                 for opinion in opinions
                 if str(opinion.get("id") or "").strip()
             )
-            displays = [self.client.opinion_display(opinion) for opinion in reader_opinions]
+            displays = [display for _, display in pairs]
             quality = official_pagination_quality(cluster, displays)
             if not quality.eligible:
                 cached_slip = OpenLawLensWindow._cached_slip_opinion_for_cluster(self, cluster)
                 if cached_slip is not None:
-                    payload = build_case_reader_payload(
+                    self._stage_case(
                         cluster,
                         [cached_slip.display],
                         generation=generation,
@@ -10060,7 +10241,6 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
                         slip_source_url=cached_slip.source_url,
                         slip_case_number=cached_slip.case_number,
                     )
-                    GLib.idle_add(self._start_reader_payload_render, payload)
                     return
                 try:
                     slip = self.client.fetch_cluster_slip_opinion(
@@ -10073,7 +10253,7 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
                     slip = None
                 if slip is not None:
                     cache_slip(slip)
-                    payload = build_case_reader_payload(
+                    self._stage_case(
                         cluster,
                         [slip.display],
                         generation=generation,
@@ -10085,11 +10265,11 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
                         slip_source_url=slip.source_url,
                         slip_case_number=slip.case_number,
                     )
-                    GLib.idle_add(self._start_reader_payload_render, payload)
                     return
-            payload = build_case_reader_payload(
+            self._stage_case(
                 cluster,
                 displays,
+                quality=quality,
                 generation=generation,
                 cache_generation=cache_generation,
                 opinion_ids=opinion_ids,
@@ -10108,9 +10288,11 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
                     "",
                 ),
             )
-            GLib.idle_add(self._start_reader_payload_render, payload)
-        except (CourtListenerError, ValueError, OSError) as exc:
-            GLib.idle_add(self._apply_case_error, cluster_id, str(exc), generation)
+        except CancelledError:
+            return
+        except (CourtListenerError, ValueError, OSError, sqlite3.Error) as exc:
+            if current():
+                GLib.idle_add(self._apply_case_error, cluster_id, str(exc), generation)
 
     def _apply_case_error(self, cluster_id: str, message: str, generation: int = 0) -> bool:
         if generation and not self._case_load_is_current(generation, cluster_id):
@@ -12591,6 +12773,7 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
             handled_exceptions=(CourtListenerError,),
         )
 
+    @reader_continuation
     def _finish_search_result_open(
         self,
         cluster: dict[str, Any],
@@ -12606,6 +12789,7 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
         )
         self._refresh_case_suggestion_index_async(force=True)
         if self.case_list.get_selected_row() is None:
+            OpenLawLensWindow._new_reader_request(self)
             self._set_reader_busy(False)
             self._set_status(f"Cached {title}, but could not select the case.")
         else:

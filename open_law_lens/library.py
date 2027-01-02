@@ -1601,7 +1601,10 @@ class CaseLibrary:
         data = _json_loads(str(row["opinion_json"]))
         return data if isinstance(data, dict) else None
 
-    def read_opinion_display(self, opinion_id: str) -> DisplayText | None:
+    def read_opinion_display(
+        self, opinion_id: str, *,
+        extract: Callable[[dict[str, Any]], DisplayText] = opinion_display_text,
+    ) -> DisplayText | None:
         with self.connection() as conn:
             row = conn.execute(
                 "SELECT opinion_json, display_text, source_field FROM opinions WHERE opinion_id = ?",
@@ -1623,7 +1626,7 @@ class CaseLibrary:
         except json.JSONDecodeError:
             opinion = None
         if isinstance(opinion, dict):
-            display = opinion_display_text(opinion)
+            display = extract(opinion)
             if display.text:
                 return display
         return _normalize_opinion_display(
