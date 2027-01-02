@@ -56,7 +56,9 @@ async function launchWindow(port, marker) {
     if (tab && tab.status === 'complete') {
       if (!tab.active || tab.hidden || tab.pinned || tab.incognito) throw Error();
       const ref = {window: tab.windowId, tab: tab.id, url};
-      if (!await unchangedLaunch(ref)) throw Error();
+      const win = await browser.windows.get(ref.window, {populate: true});
+      if (!validLaunch(win, ref)) throw Error();
+      ref.tabs = win.tabs.map(t => t.id);
       return ref;
     }
     await delay(100);
@@ -64,12 +66,23 @@ async function launchWindow(port, marker) {
   throw Error();
 }
 
-async function unchangedLaunch(ref) {
+function validLaunch(win, ref) {
+  const tab = win.tabs.find(t => t.id === ref.tab);
+  return win.type === 'normal' && !win.incognito && tab &&
+    tab.url === ref.url && tab.status === 'complete' && tab.active &&
+    !tab.hidden && !tab.pinned && !tab.incognito;
+}
+
+async function dismissLaunch(ref) {
   const win = await browser.windows.get(ref.window, {populate: true});
-  const [tab] = win.tabs;
-  return win.type === 'normal' && !win.incognito && win.tabs.length === 1 &&
-    tab.id === ref.tab && tab.url === ref.url && tab.status === 'complete' &&
-    tab.active && !tab.hidden && !tab.pinned && !tab.incognito;
+  if (!validLaunch(win, ref) || win.tabs.length !== ref.tabs.length ||
+      win.tabs.some((t, i) => t.id !== ref.tabs[i])) return;
+  // Zen may restore personal tabs alongside the marker. Never close a whole
+  // window. Wayland can leave the minimize promise pending until restore.
+  if (win.tabs.length > 1 && win.state !== 'minimized') {
+    browser.windows.update(ref.window, {state: 'minimized'}).catch(() => {});
+  }
+  await browser.tabs.remove(ref.tab);
 }
 
 async function ensureWindow(port, marker) {
@@ -92,8 +105,8 @@ async function ensureWindow(port, marker) {
       owned = {window: win.id, tab: win.tabs[0].id, url: home, home};
       if (!await stillOurs(owned)) { owned = null; throw Error(); }
       // Recheck after popup startup: a user may have opened another tab.
-      if (launch && launch.window !== win.id && await unchangedLaunch(launch).catch(() => false)) {
-        await browser.windows.remove(launch.window).catch(() => {});
+      if (launch && launch.window !== win.id) {
+        await dismissLaunch(launch).catch(() => {});
       }
       if (win.state !== 'minimized') {
         browser.windows.update(win.id, {state: 'minimized'}).catch(() => {});

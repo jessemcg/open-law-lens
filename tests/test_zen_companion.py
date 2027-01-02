@@ -44,7 +44,7 @@ class BridgeTests(unittest.TestCase):
     def test_launch_only_zen_when_stopped(self):
         with patch.object(shutil, 'which', return_value='/usr/bin/flatpak'), \
                 patch.object(subprocess, 'run') as ps, patch.object(subprocess, 'Popen') as launch:
-            ps.return_value.stdout = 'app.zen_browser.zen\n'
+            ps.return_value.stdout = 'app.zen_browser.zen   \n'
             with bridge._Server(0, b'synthetic') as server:
                 bridge._launch_if_stopped(server)
                 launch.assert_not_called()
@@ -53,7 +53,7 @@ class BridgeTests(unittest.TestCase):
                 bridge._launch_if_stopped(server)
                 self.assertRegex(server.launch_marker, '^[0-9a-f]{48}$')
                 self.assertEqual(launch.call_args.args[0], [
-                    'flatpak', 'run', 'app.zen_browser.zen', '--new-window',
+                    'flatpak', 'run', 'app.zen_browser.zen', '--blank-window',
                     f'http://127.0.0.1:{server.server_port}/start#{server.launch_marker}',
                 ])
 

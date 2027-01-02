@@ -10,7 +10,7 @@ const key = readFileSync(0, 'utf8');
 const source = readFileSync(new URL('../open_law_lens/zen/background.js', import.meta.url), 'utf8');
 const windows = new Map();
 const parked = 'moz-extension://abcdef/parked.html';
-const events = [];
+const events = [], minimizedWindows = [];
 let acknowledged = false;
 let onCreate = () => {};
 const runtime = {getURL: () => parked, onInstalled: {addListener() {}}};
@@ -40,13 +40,13 @@ const browser = {
       return {type: 'normal', tabs: await browser.tabs.query({windowId: id})};
     },
     async remove(id) {
-      assert.equal(id, 3);
-      assert.equal(windows.get(id).url, start);
-      assert([...windows.values()].some(t => t.id !== id && t.url.startsWith(parked + '#')));
-      windows.delete(id);
+      assert.fail(`must not remove entire window ${id}`);
     },
     async update(id, change) {
-      if (change.state === 'minimized') return new Promise(() => {}); // Zen/Wayland
+      if (change.state === 'minimized') {
+        minimizedWindows.push(id);
+        return new Promise(() => {}); // Zen/Wayland
+      }
       events.push([id, change]);
     },
   },
@@ -133,6 +133,7 @@ windows.set(4, {...tab, id: 4, windowId: 4});
 await assert.rejects(identify());
 windows.delete(4);
 for (const change of [
+  () => { tab.active = false; },
   () => { tab.url = 'https://example.invalid/personal'; },
   () => windows.set(4, {...tab, id: 4, url: 'https://example.invalid/other'}),
 ]) {
@@ -145,7 +146,23 @@ for (const change of [
   assert(!tab.url.startsWith(parked));
   windows.delete(4);
   tab.url = start;
+  tab.active = true;
 }
+assert.deepEqual(minimizedWindows, []);
+// Realistic cold start: restored tabs precede the active marker.
+windows.delete(3);
+const restored = [4, 5, 6].map(id => ({id, windowId: 3, url: 'https://example.invalid/' + id}));
+for (const t of restored) windows.set(t.id, {...t});
+windows.set(3, tab);
+onCreate = () => {};
+const shared = await context.ensureWindow(37843, marker);
+assert.equal(windows.get(shared.tab).url, shared.home);
+assert.deepEqual(minimizedWindows, [3]);
+assert(!windows.has(3));
+assert.deepEqual(await browser.tabs.query({windowId: 3}), restored);
+await context.retire();
+for (const t of restored) windows.delete(t.id);
+windows.set(3, tab);
 onCreate = () => { throw Error('popup unavailable'); };
 await assert.rejects(context.ensureWindow(37843, marker));
 assert.equal(windows.get(3).url, start);

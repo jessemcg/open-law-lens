@@ -1,7 +1,7 @@
 {
   "manifest_version": 2,
   "name": "Open Law Lens Companion for Zen",
-  "version": "1.0.5",
+  "version": "1.0.6",
   "description": "Retrieve public authorities in a dedicated Zen research window for Open Law Lens.",
   "browser_specific_settings": {"gecko": {
     "id": "zen-companion@open-law-lens.invalid",

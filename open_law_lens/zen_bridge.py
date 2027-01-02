@@ -202,10 +202,12 @@ def _launch_if_stopped(server: _Server) -> None:
     try:
         ps = subprocess.run(['flatpak', 'ps', '--columns=application'], timeout=2,
                             capture_output=True, text=True, check=True)
-        if ZEN_APP not in ps.stdout.splitlines():
+        if ZEN_APP not in ps.stdout.split():
             marker = secrets.token_hex(24)
             url = f'http://127.0.0.1:{server.server_port}/start#{marker}'
-            subprocess.Popen(['flatpak', 'run', ZEN_APP, '--new-window', url],
+            # Zen's blank window is unsynced: keep the disposable marker
+            # separate from the user's restored workspace and pinned tabs.
+            subprocess.Popen(['flatpak', 'run', ZEN_APP, '--blank-window', url],
                              start_new_session=True, stdin=subprocess.DEVNULL,
                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             server.launch_marker = marker
