@@ -395,7 +395,7 @@ def import_scholar_text(
 ) -> ScholarClipboardImport:
     """Validate and persist a copied Scholar opinion through the shared service.
 
-    This is the single persistence path for default-browser Scholar recovery.
+    This is the shared persistence path for Zen Companion and manual Scholar imports.
     It supports either an exact expected official citation, or an identity-only
     recent-slip query (empty ``citation`` plus an existing CourtListener
     cluster) whose citation is derived from the copied text and corroborated by
@@ -408,6 +408,7 @@ def import_scholar_text(
     any validation failure it raises without mutating the Library or Research
     Cache.
     """
+    from .zen_recovery import CompanionText
     if not clipboard_text or not clipboard_text.strip():
         raise ScholarBrowserError("Clipboard content was empty.")
 
@@ -469,7 +470,7 @@ def import_scholar_text(
         source_url=clean_url,
         existing_cluster=existing_cluster,
         source_provider=SOURCE_PROVIDER_GOOGLE_SCHOLAR,
-        retrieval_mode="browser_clipboard",
+        retrieval_mode="zen_companion" if isinstance(clipboard_text, CompanionText) else "browser_clipboard",
     )
 
     resolved_name = (

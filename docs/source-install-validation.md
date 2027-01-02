@@ -1,5 +1,9 @@
 # Public source installer validation
 
+## Zen Companion distribution
+
+The installer now ships [Zen Companion](zen-companion.md) in the Git checkout independently of Pi. The GitHub XPI matched a reproducible build and installed in an isolated local Zen 1.28b Flatpak profile with unsigned add-ons explicitly allowed. Its options tab opened and the add-on stayed active after restart. Installer and repair checks used a synthetic local Git origin with disposable paths, not a fresh OS or live sudo installation. Earlier Computer Use and desktop setup results below are historical only.
+
 ## General Pi package ownership — 2026-11-22
 
 On the Home GNOME Wayland desktop, normal Lens discovery and the passive

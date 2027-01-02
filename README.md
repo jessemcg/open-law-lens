@@ -27,12 +27,11 @@ Installs the latest `main` code into `~/OpenLawLens` and asks before installing
 missing dependencies. Settings and research use per-user XDG storage, outside the
 editable checkout. Open Law Lens installs fully without Pi or an AI account.
 
-After Pi setup, the installer offers Google Scholar recovery using Pi’s shared
-Linux Computer Use package. Lens never installs or selects a second binary.
-On GNOME Wayland, recovery also requires accessibility and the active **Linux
-Computer Use Window Control** Shell extension; setup may require signing out
-and back in. Skip the offer to use Lens without automated browser recovery.
-See the [browser recovery checklist](docs/source-install.md#standalone-computer-use).
+### Optional: Zen Companion
+
+For automatic Google Scholar and LegInfo recovery, follow the [Zen setup guide](docs/zen-companion.md). The installer includes `~/OpenLawLens/extensions/open-law-lens-zen.xpi`, also available as a [direct download](https://github.com/jessemcg/open-law-lens/raw/refs/heads/main/extensions/open-law-lens-zen.xpi). No Pi or desktop-control tools are required.
+
+**The add-on is unsigned.** Allowing unsigned add-ons affects the entire Zen profile. Consider a dedicated research profile. CourtListener, saved opinions, direct statute lookup and manual imports work without the add-on.
 
 [Installation options, troubleshooting, and removal](docs/source-install.md)
 

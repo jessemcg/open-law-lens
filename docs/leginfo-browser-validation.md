@@ -1,4 +1,6 @@
-# LegInfo default-browser recovery (2026-10-06, Home)
+# Historical LegInfo default-browser recovery (2026-10-06, Home)
+
+This backend is retired. For the current implementation, see [Zen Companion](zen-companion.md).
 
 ## Cause and contract
 

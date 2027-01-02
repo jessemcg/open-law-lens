@@ -17,7 +17,7 @@ def build_scholar_search_url(query: str) -> str:
     """Return the case-law scoped Scholar search URL for *query*.
 
     This is a pure URL builder. It never performs direct HTTP: direct HTTP
-    Scholar searching was removed in favor of the confined default-browser
+    Scholar searching was removed in favor of the confined Zen Companion
     recovery path.
     """
     clean = re.sub(r"\s+", " ", query or "").strip()

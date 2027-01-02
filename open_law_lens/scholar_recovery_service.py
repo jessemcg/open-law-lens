@@ -6,8 +6,7 @@ This module owns the full high-level flow:
       already-fetched metadata: a California appellate case number from
       trusted fields or URL-like raw opinion metadata is preferred over the
       filing year)
-      -> deterministic browser recovery (browser_recovery)
-      -> regular clipboard read (scholar_browser)
+      -> authenticated Zen Companion DOM recovery (zen_recovery)
       -> existing Scholar cleanup + identity validation + pagination validation
       -> existing OfficialImport persistence
       -> re-extraction from the durable Library
@@ -25,8 +24,7 @@ Privacy invariants:
 * A copied opinion that fails validation is reported as validation-rejected and
   the CourtListener/slip baseline is preserved untouched.
 * The cross-process recovery lock is held from before the browser job through
-  clipboard capture, validation, and persistence, so a concurrent recovery can
-  never replace the clipboard mid-flight.
+  validation, persistence and readback.
 """
 
 from __future__ import annotations
@@ -56,9 +54,9 @@ from .browser_recovery import (
     ScholarRecoveryRequest,
     normalize_recovery_query,
     request_from_query,
-    run_scholar_recovery,
     validated_filing_year,
 )
+from .zen_recovery import scholar as run_scholar_recovery
 from .citation_model import bare_official_citation
 from .client import CourtListenerError
 from .recovery_attempts import RecoveryAttempts, RecoveryStatus, recovery_aliases
@@ -66,7 +64,6 @@ from .scholar_browser import (
     ScholarBrowserError,
     ScholarClipboardImport,
     import_scholar_text,
-    read_regular_clipboard,
 )
 from .slip_opinions import case_number_from_cluster, case_number_from_url_values
 
@@ -92,7 +89,7 @@ REASON_REEXTRACT_FAILED = "reextract_failed"
 SERVICE_STAGE_IDENTITY = "identity"
 SERVICE_STAGE_LOCK = "lock"
 SERVICE_STAGE_BROWSER = "browser_recovery"
-SERVICE_STAGE_CLIPBOARD = "clipboard"
+SERVICE_STAGE_DOCUMENT = "document"
 SERVICE_STAGE_VALIDATION = "validation"
 SERVICE_STAGE_PERSISTENCE = "persistence"
 SERVICE_STAGE_REEXTRACTION = "reextraction"
@@ -370,10 +367,7 @@ def recover_official_copy(
         filing_year=filing_year,
         docket_number=docket_number,
     )
-    # Hold the cross-process recovery lock through clipboard capture,
-    # validation, and persistence so another recovery cannot replace the
-    # clipboard between the browser job and the service read. The browser job
-    # reuses the already-held lock instead of double-acquiring.
+    # Serialize the shared popup through validation, persistence and readback.
     try:
         lock = RecoveryLock()
         acquired = lock.acquire()
@@ -421,7 +415,6 @@ def recover_official_copy(
                     progress=progress,
                     cancelled=cancelled,
                     started_at=started_at,
-                    lock=lock,
                 )
             except Exception:
                 if attempts is None:
@@ -458,7 +451,7 @@ def _record_only_result(request: ScholarRecoveryRequest, status: RecoveryStatus)
         "unexpected_recovery_abort": "An operational error interrupted Scholar recovery.",
         "run_recovery_stopped": "An earlier recovery stopped browser work for this research session.",
         "attempt_record_unavailable": "The private attempt record is unavailable; no browser was opened.",
-        REASON_LOCK_UNAVAILABLE: "The desktop recovery lock could not be opened; no browser was opened.",
+        REASON_LOCK_UNAVAILABLE: "The recovery lock could not be opened; no browser was opened.",
         "attempt_limit": "The research session reached its recovery attempt limit.",
     }.get(status.reason_code, "Scholar recovery was already checked for this case in this session.")
     recovery = ScholarRecoveryOutcome(1, "failed", request.query, "", reason,
@@ -479,14 +472,9 @@ def _recover_locked(
     progress: ProgressCallback | None,
     cancelled: CancelCallback | None,
     started_at: float,
-    lock: RecoveryLock,
 ) -> ScholarRecoveryServiceResult:
-    recovery = run_scholar_recovery(
-        request,
-        timeout=timeout,
-        progress=progress,
-        cancelled=cancelled,
-        lock=lock,
+    recovery, document = run_scholar_recovery(
+        request, timeout=timeout, progress=progress, cancelled=cancelled,
     )
 
     if recovery.outcome == "busy" or recovery.reason_code == REASON_BUSY:
@@ -532,20 +520,18 @@ def _recover_locked(
                         "Scholar recovery was cancelled before the copied "
                         "opinion was saved."
                     ),
-                    stage=SERVICE_STAGE_CLIPBOARD,
+                    stage=SERVICE_STAGE_DOCUMENT,
                     reason_code=REASON_CANCELLED,
                 )
         except Exception:
             pass
 
-    try:
-        clipboard_text = read_regular_clipboard()
-    except ScholarBrowserError as exc:
+    if not document:
         return ScholarRecoveryServiceResult(
             outcome=OUTCOME_FAILED,
             recovery=recovery,
-            reason="Could not read the copied Scholar opinion: " + str(exc),
-            stage=SERVICE_STAGE_CLIPBOARD,
+            reason="Zen Companion returned no opinion.",
+            stage=SERVICE_STAGE_DOCUMENT,
             reason_code=REASON_COPY_FAILED,
         )
 
@@ -560,7 +546,7 @@ def _recover_locked(
             client,
             citation=citation,
             source_url=recovery.source_url,
-            clipboard_text=clipboard_text,
+            clipboard_text=document,
             case_name=case_name,
             existing_cluster=existing_cluster,
             # The copied opinion's derived citation must equal the official
@@ -654,7 +640,7 @@ _PRESENTATIONS: dict[str, tuple[str, str]] = {
     ),
     OUTCOME_FAILED: (
         "Scholar Recovery Failed",
-        "Default-browser Scholar recovery stopped because of a load, "
+        "Zen Companion recovery stopped because of a load, "
         "inspection, copy, storage, or unexpected problem. The current "
         "baseline is retained.",
     ),
@@ -674,7 +660,7 @@ _PRESENTATIONS: dict[str, tuple[str, str]] = {
 }
 _DEFAULT_PRESENTATION = (
     "Scholar Recovery Failed",
-    "Default-browser Scholar recovery stopped without an official reporter "
+    "Zen Companion recovery stopped without an official reporter "
     "copy. The current baseline is retained.",
 )
 

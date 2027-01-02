@@ -62,7 +62,6 @@ class InstallerSandbox(unittest.TestCase):
         self.enterContext(patch.object(m, 'verify_environment', side_effect=lambda paths, *_: {} if paths['environment'].exists() else (_ for _ in ()).throw(m.MaintenanceError('not provisioned'))))
         self.enterContext(patch.object(m, 'discover_pi', return_value=[]))
         self.enterContext(patch.object(m, 'continue_pi_install', return_value=False))
-        self.enterContext(patch.object(m, 'browser_setup_helper', return_value=subprocess.CompletedProcess([], 1)))
         self.calls = []
         original = m.execute
         def execute(command, **kwargs):

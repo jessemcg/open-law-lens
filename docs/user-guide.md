@@ -65,8 +65,7 @@ means `~/.config/open-law-lens/config.json`.
   mode retains historical checkout `library/` and `cache/` locations.
 - Bounded subsequent-treatment agent workflow using Open Law Lens CLI citation-graph
   leads, two exact CourtListener searches, and one-attempt official-copy recovery.
-- CourtListener-first baseline with a single confined default-browser Google
-  Scholar recovery for official reporter text and pagination gaps.
+- CourtListener-first baseline with a single optional Google Scholar recovery via Zen Companion for official reporter text and pagination gaps.
 - Reader links for cited cases, statutes, and rules.
 - To rename a saved Research Cache, open **Open Research Set**, click the pencil
   beside the set, edit its name, and choose **Rename**. You don’t need to load
@@ -90,7 +89,7 @@ for native dependencies and private storage. Public installation completes befor
 optional Pi is offered. No model/account is required
 for core reading. Run `/login` in Pi separately and select available models in
 Open Law Lens Settings; public installations do not use checkout model defaults.
-Browser recovery uses the native executable from Pi’s general Linux Computer Use package directly, without starting a model. See [browser setup and diagnostics](source-install.md#standalone-computer-use).
+[Zen Companion](zen-companion.md) is the only automated browser backend. It is optional and independent of Pi. Without pairing, automatic recovery reports unavailable; manual Scholar import and ordinary lookups remain available.
 
 ## Run the App
 
@@ -219,19 +218,7 @@ alone before authority caching. Failures retain nonzero CLI exit and `ok: false`
 Previously cached bad authorities are not deleted or migrated; handle those
 manually rather than assuming this update repairs existing saved research.
 
-When LegInfo blocks direct retrieval with HTTP 403 or its browser-verification
-page, statute lookup makes one bounded attempt in the **current default HTTPS
-browser**, resolved through the same Gio launcher as Scholar recovery. It opens
-only the requested official section, verifies the exact browser window, selected
-document, code and section, and copies and validates the substantive text before
-Research Cache insertion. No model, alternate source, browser executable/profile,
-or durable case-library import is involved. This temporarily uses the browser and
-regular clipboard. Scholar and statute recovery share a nonblocking desktop lock.
-Human-verification controls are left untouched; complete a displayed challenge
-and retry if instructed. Missing desktop support, changed tabs, incomplete copies,
-and mismatched statutes fail with an explanation and no authority-cache write.
-Other HTTP/network errors do not trigger browser retries. Restart the GUI to load
-the update. See [LegInfo browser acceptance](leginfo-browser-validation.md).
+When LegInfo returns HTTP 403 or a verification page, a paired [Zen Companion](zen-companion.md) can retrieve the requested official section once. The URL, title, code, section, substantive body and enactment end note must agree before caching. No clipboard, model, alternate source or durable case import is involved. A human verification challenge stops retrieval. Other HTTP/network errors do not trigger browser retries. Missing pairing, mismatches and incomplete sections leave the cache untouched.
 
 Uncited `--cluster-id` extraction reconciles against the durable Library before
 any fallback. When the requested CourtListener cluster is unpaginated, Open Law
@@ -355,7 +342,7 @@ received the action; the app reports delivery acceptance or failure.
 
 ### Quiet startup and task-time guidance
 
-Launch opens only the main app, even without settings, CourtListener credentials,
+By default, launch opens only the main app. Enabling Zen Companion also preloads its minimized research popup. Lens runs without settings, CourtListener credentials,
 Pi or model authorization. Saved material and local exact-phrase search do not
 need Agent setup. There is no setup wizard or diagnostics item in the app menu.
 
@@ -496,7 +483,7 @@ remain closed-corpus, and statutes and rules do not gain Scholar recovery.
 All research-capable modes also follow the skill's bounded execution contract:
 180-second bash tool deadlines, sequential 120-second recovery with progress,
 complete JSON stdout and separate stderr, preserved baselines, and one attempt
-per authority across identity aliases. An unexplained abort or desktop-readiness
+per authority across identity aliases. An unexplained abort or Companion readiness
 failure suspends further Scholar attempts for that run; agents report observed
 failures rather than inventing a no-display explanation. Phrase-based `--find`
 queries require match accounting and source review, not semantic paraphrases or
@@ -543,8 +530,8 @@ The wrapper uses the absolute `OPEN_LAW_LENS_CLI_BIN` entry point supplied by
 the app from its own Python environment. It fails before model work if that
 executable is unavailable; embedded commands never run uv, provision dependencies,
 or require a sibling environment helper. The maintained outer desktop launcher
-still validates the runtime through UvEnvironments. Computer Use is optional
-for recovery; its absence does not block baseline research.
+still validates the runtime through UvEnvironments. Zen Companion is optional;
+its absence does not block baseline research.
 
 Pi remains in a private disposable workspace rather than using the source tree
 as its working directory. Agent-facing commands use the canonical prefix
@@ -941,7 +928,7 @@ order is:
 
 1. Durable Library and CourtListener.
 2. The California Courts slip-opinion display fallback when applicable.
-3. One deterministic default-browser Google Scholar recovery.
+3. One deterministic Google Scholar recovery through a paired Zen Companion.
 4. Stop: the best CourtListener or slip text, with an explicit pagination
    warning, if no qualifying reporter copy is found.
 
@@ -950,7 +937,7 @@ and local storage failures. JSON reports `official_pagination` and
 `pagination_marker_count`; usable unpaginated text may still return `ok: true`
 with warnings. Native Tavily discovery and direct-HTTP Scholar search were
 removed; the only non-baseline official-copy path is the deterministic
-default-browser Scholar recovery described below.
+Zen Companion recovery described below.
 
 Before any recovery is attempted, an unpaginated CourtListener cluster is
 reconciled against the durable Library: one unambiguous, officially paginated
@@ -970,16 +957,7 @@ between existing records: it never merges, reparents, or rewrites stored
 cluster IDs, and a future successful recovery for a genuinely unmatched case
 still persists under that CourtListener identity.
 
-A saved Scholar opinion records `source_provider: "google_scholar"` and
-`retrieval_mode: "browser_clipboard"`, preserves its original `source_url`, and
-becomes the preferred combined opinion of its CourtListener cluster when one
-exists. The Python app—not the model—reads the regular clipboard and persists
-through the shared validation/persistence service, which requires substantial
-opinion text, a valid Scholar case URL, an official reporter citation
-(California or `U.S.`), matching case identity, and qualifying reporter
-markers. A mismatch,
-snippet, stale clipboard, or missing markers performs no Library or Research
-Cache write. No opinion or clipboard text is logged.
+A saved automated Scholar opinion records `source_provider: "google_scholar"` and `retrieval_mode: "zen_companion"`, preserves its original `source_url`, and becomes the preferred combined opinion of its CourtListener cluster when one exists. The shared import service requires substantial opinion text, a valid Scholar case URL, an official California or U.S. reporter citation, matching identity and qualifying page markers. Mismatches and snippets are not saved.
 
 Validated external opinions receive conservative reader formatting: extracted
 blocks are separated as paragraphs and recognized opinion headings are bold.
@@ -989,27 +967,15 @@ source from the preserved URL—for example,
 site merely as “External web.” Unknown qualifying sites are identified by their
 hostname.
 
-## Default-Browser Google Scholar Recovery
+## Google Scholar recovery
 
-When a published California case still lacks qualifying official reporter
-pagination after the deterministic cascade above, Open Law Lens can recover the
-opinion through Google Scholar in the **current default HTTPS browser** using a
-single deterministic, model-free sequence. This path never hardcodes Firefox,
-Chrome, an app ID, an executable, or a profile: it resolves the default handler
-through Gio at runtime and drives Linux Computer Use directly through a bounded
-first-party MCP client (no Pi/model process and no `pi-mcp-adapter`).
-
-Browser launch uses a bounded Gio helper with detached stdin/stdout/stderr, so
-a cold-started browser cannot hold a piped CLI's JSON or stderr open after the
-command finishes. Default HTTPS-handler selection is unchanged. When no
-CourtListener cluster exists, the resolver preserves a supplied case name but
-never treats a bare reporter citation as the expected Scholar case title.
+For published cases missing reporter pagination, [Zen Companion](zen-companion.md) can retrieve one corroborated opinion without a model, keyboard, clipboard, or desktop automation. Only public authority identifiers should be used. When no CourtListener cluster exists, Lens preserves a supplied case name but never treats a bare reporter citation as a title.
 
 Manual CLI calls are baseline-only unless you opt in with `--recover-official`.
 `--baseline-only` explicitly turns recovery off, including in research sessions;
 it cannot be combined with `--recover-official`. Research and recovery-enabled
 JSON (including `--find` and export metadata) report `official_recovery`: whether
-this call attempted recovery, its outcome, stage, and reason code. A busy desktop
+this call attempted recovery, its outcome, stage, and reason code. A busy recovery
 lock defers an attempt; it does not count as an attempt. Actual attempts are not
 replayed under another spelling or in a follow-up. A later reader import is still
 available from the Library. Zero phrase matches does not mean the opinion was
@@ -1037,40 +1003,12 @@ clipboard (preferring `wl-paste`, falling back to `xclip`/`xsel`, capped at
 exact official-citation match and qualifying official pagination, and persists
 with `source_provider: google_scholar` and `retrieval_mode: browser_clipboard`.
 
-The deterministic sequence scopes the exact target frame and selected tab,
-classifies the selected document contextually, matches exactly one corroborated
-result, opens it with an exact semantic action, and uses targeted `Ctrl+A`/`Ctrl+C` on
-the exact numeric `window_id`. The bounded MCP client can check readiness, list
-windows, inspect the exact window and return focus to the originating window.
-It reads all continuation pages of the same snapshot within fixed limits before
-choosing a result. It does not follow spill-file paths; a stale, truncated or
-incomplete tree fails as an inspection problem. Screenshots, pointer clicks,
-typing, scrolling, dragging, setup operations, and other keys are denied.
-
-### Contextual barrier classification
-
-Barrier detection never scans the whole document for bare trigger words.
-Instead, a pure classifier (`classify_page`) inspects only the selected
-document's own structure and returns one of `search_results`, `opinion`,
-`challenge`, `no_results`, `missing_page`, or `unknown` with a stable reason
-code. A challenge (CAPTCHA, robot check, unusual-traffic check, required
-sign-in, consent interstitial) is recognized only through bounded, coherent
-evidence — a challenge-specific page title, heading, short notice, or visible
-modal containing a complete challenge phrase, paired with a required control
-(a checkbox or challenge-labeled button) in the same verified frame. Ordinary
-opinion prose, quotations, footnotes, headings like `CONSENT`, search-result
-snippets, and the optional signed-out `Sign in` link can therefore never block
-a recovery, even when they contain trigger words such as `consent` or `sign
-in`. A genuine challenge overlay takes precedence and is always left visible
-and untouched. An incomplete or unrecognized tree keeps polling within the
-deadline and then reports a load/inspection failure — never a claim that no
-official copy exists.
+The extension reads rendered results in its own popup. It checks the URL and tab before returning the document. Verification barriers stop navigation and release the window for review. Missing or unrecognized markup is an inspection failure, not proof that an opinion is unavailable.
 
 ### Truthful outcomes
 
 Recovery outcomes carry the failed `stage` and a stable `reason_code`
-(for example `challenge_captcha`, `challenge_traffic`, `challenge_login`,
-`challenge_consent`, `no_matching_result`, `ambiguous_results`,
+(for example `challenge_review`, `unexpected_redirect`, `companion_disabled`, `companion_unavailable`, `no_matching_result`, `ambiguous_results`,
 `identity_mismatch`, `inspection_incomplete`, `page_load_timeout`,
 `copy_failed`, `validation_rejected`, `persistence_failed`,
 `reextract_failed`, `cancelled`, `busy`) through the recovery result, service
@@ -1082,11 +1020,7 @@ candidate was copied but failed validation), **Scholar Recovery Failed**
 Scholar Copy Found** (the bounded search genuinely found no qualifying
 match — not a claim of global nonexistence), and concise cancellation/busy
 status without a false not-found warning. **Scholar Browser Recovery Unavailable**
-identifies desktop prerequisites (such as GNOME exact-window focus, accessibility,
-keyboard, browser, clipboard reader or runtime); it does not suggest reinstalling
-an extension for later page, validation or storage failures. If the desktop check
-fails, recovery opens no browser, sends no keys, and imports nothing. The baseline
-reader remains offered whenever it is available.
+identifies an unpaired or unreachable Companion. The current copy remains available.
 
 Recovery queries carry an explicit identity. When the official citation is
 known, the Scholar search and the opened-opinion corroboration use that exact
@@ -1113,11 +1047,7 @@ opened despite a missing/different metadata year. It must then confirm the exact
 docket in the opened front matter before copying; a year match cannot substitute.
 Conflicting metadata dockets and ambiguous candidates still stop recovery.
 
-Result parsing uses only the first primary metadata text node, excluding title
-link descendants and subsequent snippets even without a leading ellipsis.
-Opened front matter is traversed in document reading order, not Firefox's
-breadth-first snapshot order, so nested caption/docket links are inspected before
-the body within the existing 48-node/600-character bounds. The opened opinion is then
+Result parsing uses only each result’s title and reporter metadata, excluding snippets. The opened opinion’s title and first 48 lines (up to 600 characters of front matter) are
 revalidated against the same identity from bounded front-matter text — exact
 normalized title, the official citation selected from the result metadata,
 and the docket when the identity carries one, otherwise the filing year — and
@@ -1128,27 +1058,7 @@ existing import validator remains the final gate; missing identity,
 ambiguity, mismatch, or failed validation performs no Library or Research
 Cache write.
 
-Use `open-law-lens setup-browser-recovery --check` for read-only local readiness;
-add `--json` for a shareable redacted report. On GNOME Wayland, run
-`open-law-lens setup-browser-recovery` in the desktop session and consent if
-needed. On GNOME Wayland the **Linux Computer Use Window Control** Shell extension
-must be active; signing out and back in may be needed after installation. A later
-copy may still need separate portal consent. See the
-[browser recovery checklist](source-install.md#standalone-computer-use).
-
-Recovery opens a **visible** default-browser window and leaves the browser open
-on the imported opinion for transparency. If a CAPTCHA or robot check appears,
-the command reports `blocked` and leaves the challenge visible rather than
-attempting to solve it. A copied but invalid opinion is rejected without
-touching the Library or Research Cache, and the CourtListener/slip baseline
-remains available. The cross-process recovery lock is held from before the
-browser job through clipboard capture, validation, and persistence, so a
-concurrent recovery can never replace the clipboard mid-flight; around the
-copy, the selected document and Scholar case URL are revalidated and the copy
-target is confirmed to be document content rather than an editable
-address/search field, failing safely otherwise. The clipboard read itself is
-time- and size-bounded: a stalled reader is terminated at the deadline instead
-of blocking forever. Cancellation is honored before persistence, and a
+Use `open-law-lens zen-companion check` with Zen running to check the authenticated connection. The shared recovery lock spans retrieval through validation, persistence and readback. Cancellation is honored before persistence. A
 post-persistence Library readback failure reports that the copy was saved but
 could not be re-verified — never not-found, and never a second search. External research writes to an isolated disposable cache —
 under the private runtime workspace — so the next normal Open Law Lens launch

@@ -250,10 +250,12 @@ def fetch_leginfo_statute(citation: StatuteCitation, *, timeout: float = 30.0) -
         raise LegInfoError("LegInfo request timed out.") from exc
     if re.search(r'<title\b[^>]*>\s*Just a moment(?:\.{3}|…)\s*</title>', raw_html, re.I):
         browser_reason = "LegInfo requires browser verification."
+    mode = "direct_http"
     if browser_reason:
         from .leginfo_browser import recover_leginfo_text
         try:
             text = recover_leginfo_text(citation)
+            mode = "zen_companion"
         except LegInfoError as exc:
             raise LegInfoError(f"{browser_reason} {exc}") from exc
         raw_html = ""  # Plain browser text is never represented as original HTML.
@@ -270,7 +272,7 @@ def fetch_leginfo_statute(citation: StatuteCitation, *, timeout: float = 30.0) -
         "title": statute_title(citation),
         "source_url": url,
         "source_html": raw_html,
-        "retrieval_mode": "browser_clipboard" if browser_reason else "direct_http",
+        "retrieval_mode": mode,
         "text": text,
     }
 

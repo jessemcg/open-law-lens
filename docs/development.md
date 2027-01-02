@@ -55,16 +55,11 @@ linked from [user-guide.md](user-guide.md).
   checks.
 - `open_law_lens/official_import.py`: shared external-opinion persistence
   service that preserves CourtListener cluster identity.
-- `open_law_lens/computer_use_mcp.py`: bounded first-party stdio MCP client for
-  the `computer-use-linux` MCP server; exposes only `doctor`, `list_windows`,
-  `get_app_state`, `perform_action`, and `press_key`.
-- `open_law_lens/browser_recovery.py`: deterministic default-browser Google
-  Scholar recovery state machine (model-free, drives Computer Use directly,
-  scopes the exact frame/tab, classifies the selected page contextually so
-  challenge evidence is always paired and opinion prose never blocks, matches
-  one corroborated result, copies with targeted `Ctrl+A`/`Ctrl+C`).
+- `open_law_lens/zen_bridge.py`: authenticated local transport, pairing and reproducible XPI build. Keep `extensions/open-law-lens-zen.xpi` byte-identical to a fresh build (see [Zen Companion](zen-companion.md)).
+- `open_law_lens/zen/`: extension source, popup ownership and DOM extraction.
+- `open_law_lens/zen_recovery.py` and `browser_recovery.py`: bounded page verification, deterministic identity matching and cross-process lock.
 - `open_law_lens/scholar_recovery_service.py`: recovery-and-import service
-  (recovery -> clipboard read -> validation -> persistence -> re-extraction)
+  (DOM retrieval -> validation -> persistence -> re-extraction)
   holding the cross-process recovery lock across the whole handoff and
   reporting typed stage/reason-code outcomes, used by the CLI, GTK app, and
   embedded legal-researcher sessions.
@@ -74,7 +69,7 @@ linked from [user-guide.md](user-guide.md).
   unrelated extensions disabled with `--no-extensions`; all five profiles
   load only the passive sibling metrics observer (when enabled) and app-owned
   follow-up bridge. Tools are exactly `read,bash,grep,find,ls`; application-owned
-  Scholar recovery runs independently through the standalone native MCP server.
+  Scholar recovery runs independently through the paired Zen Companion.
 - `.pi/extensions/open-law-lens-followup-bridge.ts`: the explicitly staged,
   non-model-facing live follow-up bridge; registers no tools.
 - `.pi/settings.json`: maintained-only fallback; public mode ignores it.

@@ -140,22 +140,11 @@ def report(*, agent_check: bool = False, connectivity: bool = False) -> dict:
     ])
     capability("pdf_extraction", [binary("pdftotext")])
     capability("prior_brief_indexing", [binary("pandoc")])
-    from .computer_use_mcp import resolve_computer_use_command, ComputerUseMCPError
-    try:
-        computer_use_available = bool(resolve_computer_use_command())
-    except ComputerUseMCPError:
-        computer_use_available = False
-    browser_available = False
-    try:
-        from gi.repository import Gio
-        browser_available = Gio.AppInfo.get_default_for_uri_scheme("https") is not None
-    except (ImportError, ValueError):
-        pass
+    from .zen_bridge import enabled as companion_enabled
     capability("browser_recovery", [
-        ("Computer Use", "ready" if computer_use_available else "missing", "Uses only the general Pi Linux Computer Use package. Run setup-browser-recovery --check --json for its source, version and readiness."),
-        ("Default HTTPS browser", "ready" if browser_available else "missing", "Configure a default browser with accessible document content; no browser was opened."),
-        ("Desktop readiness and exact targeting", "not_checked", "Run open-law-lens setup-browser-recovery --check for redacted local readiness. No desktop probes, permission changes or browser actions were attempted."),
-        ("Regular clipboard", "ready" if any(shutil.which(tool) for tool in ("wl-paste", "xclip", "xsel")) else "missing", "Requires a clipboard reader supported by this desktop."),
+        ("Zen Companion", "not_checked", "Enabled locally. Run open-law-lens zen-companion check with Zen open."),
+    ] if companion_enabled() else [
+        ("Zen Companion", "missing", "Optional. See docs/zen-companion.md and run open-law-lens zen-companion prepare."),
     ])
     capability("selection_lookup", [
         ("Selection/clipboard reader", "ready" if any(shutil.which(tool) for tool in ("wl-paste", "xclip", "xsel")) else "missing", "Install wl-clipboard (Wayland) or xclip/xsel (X11). Availability does not prove compositor access."),

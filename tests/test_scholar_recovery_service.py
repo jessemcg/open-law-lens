@@ -54,10 +54,7 @@ class ServiceTests(unittest.TestCase):
         authority = AuthorityResult(True, "case", "11 Cal.5th 614", text="imported text")
         with mock.patch(
             "open_law_lens.scholar_recovery_service.run_scholar_recovery",
-            return_value=copied_outcome(),
-        ), mock.patch(
-            "open_law_lens.scholar_recovery_service.read_regular_clipboard",
-            return_value="fake opinion text",
+            return_value=(copied_outcome(), "fake opinion text"),
         ), mock.patch(
             "open_law_lens.scholar_recovery_service.import_scholar_text",
             return_value=imported_result(),
@@ -86,7 +83,7 @@ class ServiceTests(unittest.TestCase):
         client = self._client()
         with mock.patch(
             "open_law_lens.scholar_recovery_service.run_scholar_recovery",
-            return_value=ScholarRecoveryOutcome(1, "not_found", "q", "", "no match"),
+            return_value=(ScholarRecoveryOutcome(1, "not_found", "q", "", "no match"), None),
         ):
             result = recover_official_copy(client, query="q", citation="q")
         self.assertEqual(result.outcome, OUTCOME_NOT_FOUND)
@@ -97,7 +94,7 @@ class ServiceTests(unittest.TestCase):
         client = self._client()
         with mock.patch(
             "open_law_lens.scholar_recovery_service.run_scholar_recovery",
-            return_value=ScholarRecoveryOutcome(1, "blocked", "q", "", "captcha"),
+            return_value=(ScholarRecoveryOutcome(1, "blocked", "q", "", "captcha"), None),
         ), mock.patch(
             "open_law_lens.scholar_recovery_service.import_scholar_text"
         ) as importer:
@@ -109,7 +106,7 @@ class ServiceTests(unittest.TestCase):
         client = self._client()
         with mock.patch(
             "open_law_lens.scholar_recovery_service.run_scholar_recovery",
-            return_value=ScholarRecoveryOutcome(1, "failed", "q", "", "boom"),
+            return_value=(ScholarRecoveryOutcome(1, "failed", "q", "", "boom"), None),
         ):
             self.assertEqual(
                 recover_official_copy(client, query="q", citation="q").outcome,
@@ -117,7 +114,7 @@ class ServiceTests(unittest.TestCase):
             )
         with mock.patch(
             "open_law_lens.scholar_recovery_service.run_scholar_recovery",
-            return_value=ScholarRecoveryOutcome(1, "busy", "q", "", "busy elsewhere"),
+            return_value=(ScholarRecoveryOutcome(1, "busy", "q", "", "busy elsewhere"), None),
         ):
             self.assertEqual(
                 recover_official_copy(client, query="q", citation="q").outcome,
@@ -153,30 +150,22 @@ class ServiceTests(unittest.TestCase):
         self.assertEqual(result.outcome, OUTCOME_NOT_FOUND)
         run_recovery.assert_not_called()
 
-    def test_missing_or_incompatible_runtime_is_a_redacted_desktop_failure(self) -> None:
-        from open_law_lens.computer_use_mcp import ComputerUseMCPError
-
-        for source, code in [('missing', 'runtime_missing'), ('override', 'runtime_incompatible')]:
-            with self.subTest(source=source), mock.patch('open_law_lens.browser_recovery.computer_use_source', return_value=source), \
-                 mock.patch('open_law_lens.browser_recovery.ComputerUseMCPClient', side_effect=ComputerUseMCPError('PRIVATE_RAW_LOCATION')), \
-                 mock.patch('open_law_lens.browser_recovery.launch_scholar_url') as launch, \
-                 mock.patch('open_law_lens.scholar_recovery_service.read_regular_clipboard') as clipboard, \
-                 mock.patch('open_law_lens.scholar_recovery_service.import_scholar_text') as importer:
-                progress = mock.Mock()
-                result = recover_official_copy(self._client(), query='11 Cal.5th 614', citation='11 Cal.5th 614', progress=progress)
-                self.assertEqual((result.stage, result.reason_code), ('desktop', code))
-                self.assertEqual(progress.call_args_list[0].args[0], 'Checking desktop')
-                self.assertNotIn('PRIVATE_RAW_LOCATION', repr(result.to_json()))
-                launch.assert_not_called(); clipboard.assert_not_called(); importer.assert_not_called()
+    def test_unpaired_does_not_open_or_import(self) -> None:
+        with (mock.patch('open_law_lens.zen_bridge.enabled', return_value=False),
+              mock.patch('open_law_lens.zen_bridge.Session') as session,
+              mock.patch('open_law_lens.scholar_recovery_service.import_scholar_text') as importer):
+            result = recover_official_copy(self._client(), query='11 Cal.5th 614', citation='11 Cal.5th 614')
+            self.assertEqual(result.reason_code, 'companion_disabled')
+            self.assertIn('Zen Companion', result.reason)
+            self.assertFalse(result.attempted)
+            session.assert_not_called()
+            importer.assert_not_called()
 
     def test_validation_rejection_preserves_baseline(self) -> None:
         client = self._client()
         with mock.patch(
             "open_law_lens.scholar_recovery_service.run_scholar_recovery",
-            return_value=copied_outcome(),
-        ), mock.patch(
-            "open_law_lens.scholar_recovery_service.read_regular_clipboard",
-            return_value="fake opinion text",
+            return_value=(copied_outcome(), "fake opinion text"),
         ), mock.patch(
             "open_law_lens.scholar_recovery_service.import_scholar_text",
             side_effect=ScholarBrowserError("Clipboard text has no qualifying official reporter pagination."),
@@ -193,10 +182,7 @@ class ServiceTests(unittest.TestCase):
         long_secret = "TOPSECRET OPINION BODY " * 200
         with mock.patch(
             "open_law_lens.scholar_recovery_service.run_scholar_recovery",
-            return_value=copied_outcome(),
-        ), mock.patch(
-            "open_law_lens.scholar_recovery_service.read_regular_clipboard",
-            return_value=long_secret,
+            return_value=(copied_outcome(), long_secret),
         ), mock.patch(
             "open_law_lens.scholar_recovery_service.import_scholar_text",
             side_effect=ScholarBrowserError("Clipboard content was empty after cleanup."),
@@ -212,10 +198,7 @@ class ServiceTests(unittest.TestCase):
         client = self._client()
         with mock.patch(
             "open_law_lens.scholar_recovery_service.run_scholar_recovery",
-            return_value=copied_outcome(),
-        ), mock.patch(
-            "open_law_lens.scholar_recovery_service.read_regular_clipboard",
-            return_value="fake opinion text",
+            return_value=(copied_outcome(), "fake opinion text"),
         ), mock.patch(
             "open_law_lens.scholar_recovery_service.import_scholar_text",
             side_effect=ScholarBrowserError("Clipboard case name does not match the requested case."),
@@ -233,10 +216,7 @@ class ServiceTests(unittest.TestCase):
         long_secret = "TOPSECRET OPINION BODY " * 200
         with mock.patch(
             "open_law_lens.scholar_recovery_service.run_scholar_recovery",
-            return_value=copied_outcome(),
-        ), mock.patch(
-            "open_law_lens.scholar_recovery_service.read_regular_clipboard",
-            return_value=long_secret,
+            return_value=(copied_outcome(), long_secret),
         ), mock.patch(
             "open_law_lens.scholar_recovery_service.import_scholar_text",
             side_effect=RuntimeError("library write failed"),
@@ -250,14 +230,11 @@ class ServiceTests(unittest.TestCase):
         self.assertIn("could not be saved to the Library", result.reason)
         self.assertNotIn("TOPSECRET", result.reason)
 
-    def test_clipboard_read_failure_reports_copy_failed(self) -> None:
+    def test_empty_document_reports_copy_failed(self) -> None:
         client = self._client()
         with mock.patch(
             "open_law_lens.scholar_recovery_service.run_scholar_recovery",
-            return_value=copied_outcome(),
-        ), mock.patch(
-            "open_law_lens.scholar_recovery_service.read_regular_clipboard",
-            side_effect=ScholarBrowserError("No text was available from the regular clipboard."),
+            return_value=(copied_outcome(), None),
         ), mock.patch(
             "open_law_lens.scholar_recovery_service.import_scholar_text"
         ) as importer:
@@ -266,7 +243,7 @@ class ServiceTests(unittest.TestCase):
             )
         self.assertEqual(result.outcome, OUTCOME_FAILED)
         self.assertEqual(result.reason_code, "copy_failed")
-        self.assertEqual(result.stage, "clipboard")
+        self.assertEqual(result.stage, "document")
         importer.assert_not_called()
 
     def test_cancelled_before_persistence_never_imports(self) -> None:
@@ -274,10 +251,7 @@ class ServiceTests(unittest.TestCase):
         cancelled = mock.Mock(return_value=True)
         with mock.patch(
             "open_law_lens.scholar_recovery_service.run_scholar_recovery",
-            return_value=copied_outcome(),
-        ), mock.patch(
-            "open_law_lens.scholar_recovery_service.read_regular_clipboard",
-            return_value="fake opinion text",
+            return_value=(copied_outcome(), "fake opinion text"),
         ), mock.patch(
             "open_law_lens.scholar_recovery_service.import_scholar_text"
         ) as importer:
@@ -299,7 +273,7 @@ class ServiceTests(unittest.TestCase):
         )
         with mock.patch(
             "open_law_lens.scholar_recovery_service.run_scholar_recovery",
-            return_value=recovery,
+            return_value=(recovery, None),
         ), mock.patch(
             "open_law_lens.scholar_recovery_service.import_scholar_text"
         ) as importer:
@@ -317,22 +291,16 @@ class ServiceTests(unittest.TestCase):
         )
         with mock.patch(
             "open_law_lens.scholar_recovery_service.run_scholar_recovery",
-            return_value=recovery,
+            return_value=(recovery, None),
         ):
             result = recover_official_copy(client, query="q", citation="q")
         self.assertEqual(result.outcome, OUTCOME_BUSY)
         self.assertEqual(result.reason_code, "busy")
 
     def test_lock_held_across_recovery_and_persistence(self) -> None:
-        """The service holds one lock through the browser job and persistence.
-
-        The browser job must reuse the service's lock (never double-acquire),
-        and the lock must still be held when the clipboard is read so another
-        recovery cannot replace the clipboard between copy and read.
-        """
+        """Keep the recovery lock held across the Zen call and persistence."""
         client = self._client()
         seen_locks: list[object] = []
-        lock_during_recovery: list[object] = []
 
         class _TrackingLock:
             def acquire(self) -> bool:
@@ -342,9 +310,9 @@ class ServiceTests(unittest.TestCase):
             def release(self) -> None:
                 seen_locks.append("release")
 
-        def _fake_run(request, *, lock=None, **kwargs):
-            lock_during_recovery.append(lock)
-            return copied_outcome()
+        def _fake_run(request, **kwargs):
+            self.assertEqual(seen_locks, ['acquire'])
+            return copied_outcome(), 'fake opinion text'
 
         real_lock = (
             "open_law_lens.scholar_recovery_service.RecoveryLock"
@@ -354,9 +322,6 @@ class ServiceTests(unittest.TestCase):
         ) as lock_factory, mock.patch(
             "open_law_lens.scholar_recovery_service.run_scholar_recovery",
             side_effect=_fake_run,
-        ), mock.patch(
-            "open_law_lens.scholar_recovery_service.read_regular_clipboard",
-            return_value="fake opinion text",
         ), mock.patch(
             "open_law_lens.scholar_recovery_service.import_scholar_text",
             return_value=imported_result(),
@@ -370,9 +335,6 @@ class ServiceTests(unittest.TestCase):
         self.assertTrue(result.ok)
         lock_factory.assert_called_once_with()
         self.assertEqual(seen_locks, ["acquire", "release"])
-        # The job reused the service's already-held lock.
-        self.assertEqual(len(lock_during_recovery), 1)
-        self.assertIs(lock_during_recovery[0], lock_factory.return_value)
 
     def test_service_reports_busy_when_lock_is_contented(self) -> None:
         client = self._client()
@@ -423,12 +385,8 @@ class ServiceTests(unittest.TestCase):
                 self.subTest(readback=readback),
                 mock.patch(
                     "open_law_lens.scholar_recovery_service.run_scholar_recovery",
-                    return_value=copied_outcome(),
+                    return_value=(copied_outcome(), "fake opinion text"),
                 ) as recover,
-                mock.patch(
-                    "open_law_lens.scholar_recovery_service.read_regular_clipboard",
-                    return_value="fake opinion text",
-                ),
                 mock.patch(
                     "open_law_lens.scholar_recovery_service.import_scholar_text",
                     return_value=imported,
@@ -461,7 +419,7 @@ class ServiceTests(unittest.TestCase):
         )
         with mock.patch(
             "open_law_lens.scholar_recovery_service.run_scholar_recovery",
-            return_value=recovery,
+            return_value=(recovery, None),
         ), mock.patch(
             "open_law_lens.scholar_recovery_service.import_scholar_text"
         ) as importer:
@@ -513,7 +471,7 @@ class DocketEnrichmentTests(unittest.TestCase):
     def _recover(self, client: Any, **kwargs: Any) -> Any:
         with mock.patch(
             "open_law_lens.scholar_recovery_service.run_scholar_recovery",
-            return_value=ScholarRecoveryOutcome(1, "not_found", "q", "", "no match"),
+            return_value=(ScholarRecoveryOutcome(1, "not_found", "q", "", "no match"), None),
         ) as run_recovery:
             result = recover_official_copy(client, citation="", **kwargs)
         return result, run_recovery
@@ -613,17 +571,14 @@ class DocketEnrichmentTests(unittest.TestCase):
         client = mock.Mock()
         with mock.patch(
             "open_law_lens.scholar_recovery_service.run_scholar_recovery",
-            return_value=ScholarRecoveryOutcome(
+            return_value=(ScholarRecoveryOutcome(
                 1,
                 "copied",
                 '"In re E.C." F084030',
                 "https://scholar.google.com/scholar_case?case=8509982",
                 "Copied.",
                 "85 Cal.App.5th 123",
-            ),
-        ), mock.patch(
-            "open_law_lens.scholar_recovery_service.read_regular_clipboard",
-            return_value="opinion text",
+            ), "opinion text"),
         ), mock.patch(
             "open_law_lens.scholar_recovery_service.import_scholar_text",
             return_value=imported_result(),
@@ -652,7 +607,7 @@ class CitationlessRequestTests(unittest.TestCase):
         client = mock.Mock()
         with mock.patch(
             "open_law_lens.scholar_recovery_service.run_scholar_recovery",
-            return_value=ScholarRecoveryOutcome(1, "not_found", "q", "", "no match"),
+            return_value=(ScholarRecoveryOutcome(1, "not_found", "q", "", "no match"), None),
         ) as run_recovery:
             result = recover_official_copy(client, **{"query": "q", **kwargs})
         return result, run_recovery
@@ -692,7 +647,7 @@ class CitationlessRequestTests(unittest.TestCase):
     def test_quoted_exact_name_plus_docket_query(self) -> None:
         with mock.patch(
             "open_law_lens.scholar_recovery_service.run_scholar_recovery",
-            return_value=ScholarRecoveryOutcome(1, "not_found", "", "", "no match"),
+            return_value=(ScholarRecoveryOutcome(1, "not_found", "", "", "no match"), None),
         ) as run_recovery:
             recover_official_copy(
                 mock.Mock(),
@@ -707,7 +662,7 @@ class CitationlessRequestTests(unittest.TestCase):
     def test_quoted_exact_name_plus_year_query_when_no_docket(self) -> None:
         with mock.patch(
             "open_law_lens.scholar_recovery_service.run_scholar_recovery",
-            return_value=ScholarRecoveryOutcome(1, "not_found", "", "", "no match"),
+            return_value=(ScholarRecoveryOutcome(1, "not_found", "", "", "no match"), None),
         ) as run_recovery:
             recover_official_copy(
                 mock.Mock(),
@@ -729,7 +684,7 @@ class CitationlessRequestTests(unittest.TestCase):
     def test_nested_cluster_docket_is_derived(self) -> None:
         with mock.patch(
             "open_law_lens.scholar_recovery_service.run_scholar_recovery",
-            return_value=ScholarRecoveryOutcome(1, "not_found", "", "", "no match"),
+            return_value=(ScholarRecoveryOutcome(1, "not_found", "", "", "no match"), None),
         ) as run_recovery:
             recover_official_copy(
                 mock.Mock(),
@@ -753,7 +708,7 @@ class CitationlessRequestTests(unittest.TestCase):
         }
         with mock.patch(
             "open_law_lens.scholar_recovery_service.run_scholar_recovery",
-            return_value=ScholarRecoveryOutcome(1, "not_found", "", "", "no match"),
+            return_value=(ScholarRecoveryOutcome(1, "not_found", "", "", "no match"), None),
         ) as run_recovery:
             recover_official_copy(
                 mock.Mock(),

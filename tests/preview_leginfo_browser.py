@@ -1,4 +1,4 @@
-"""Live default-browser acceptance with disposable GUI/cache/library state.
+"""Live Zen Companion acceptance with disposable GUI/cache/library state.
 
 Run with project-env run OpenLawLens python tests/preview_leginfo_browser.py.
 Retrieves GOV 815.6, verifies the displayed result and cache/library separation,

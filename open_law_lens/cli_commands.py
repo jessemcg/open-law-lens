@@ -81,7 +81,7 @@ CLI_COMMANDS: tuple[CliCommand, ...] = (
     CliCommand(
         name="recover-scholar",
         title="Recover Scholar Copy",
-        description="Perform one deterministic default-browser Google Scholar recovery, validation, and import for a California case and print a bounded JSON result.",
+        description="Use Zen Companion for one deterministic Google Scholar recovery, validation, and import for a California case and print a bounded JSON result.",
         example="open-law-lens recover-scholar \"11 Cal.5th 614\" --citation \"11 Cal.5th 614\" --case-name \"In re Caden C.\"",
     ),
     CliCommand(

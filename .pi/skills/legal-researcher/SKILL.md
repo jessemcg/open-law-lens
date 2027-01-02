@@ -119,18 +119,18 @@ No general web-search tool is available. Use the documented Open Law Lens comman
 
 ## Official-copy recovery contract
 
-`extract-case` supplies the Library/CourtListener/slip baseline text. It never performs direct HTTP Scholar search or native Tavily discovery. The only non-baseline source for an officially paginated reporter copy is a single deterministic default-browser Google Scholar attempt that is performed **by the Open Law Lens command itself**, never by the agent.
+`extract-case` supplies the Library/CourtListener/slip baseline text. It never performs direct HTTP Scholar search or native Tavily discovery. The only non-baseline source for an officially paginated reporter copy is a single deterministic Google Scholar attempt through a paired Zen Companion that is performed **by the Open Law Lens command itself**, never by the agent.
 
 Apply this source order and stop at the first point that resolves:
 
 1. **Library / CourtListener.** A saved or CourtListener opinion that already embeds qualifying `[*page]` reporter markers is the official copy.
 2. **California Courts slip opinion.** For a recent published California case, the slip opinion is the next best baseline; it is not an official reporter copy but is usable with a disclosed pagination limitation.
-3. **One automatic attempt on selection.** When no officially paginated copy is available, the same extraction command uses the current default browser to copy at most one corroborated Scholar opinion, validate and save it, and re-read the Library copy. Discovery results alone do not open a browser.
+3. **One automatic attempt on selection.** When no officially paginated copy is available, the same extraction command uses Zen Companion when enabled to retrieve at most one corroborated Scholar opinion, validate and save it, and re-read the Library copy. Discovery results alone do not open a browser.
 4. **Stop.** On no result, no qualifying reporter markers, a CAPTCHA, an inaccessible link, a validation rejection, or any command failure, stop and rely on the best baseline (slip opinion first, otherwise formatted CourtListener text) with an explicit pagination limitation. Do not proceed to any other service and do not attempt a second recovery.
 
 Never fall through to Tavily, direct HTTP Scholar, an alternate opinion site, or generic web search to obtain an official copy. Never use Computer Use, `mcp`, `mcpScript`, browser automation, or any desktop tool yourself to retrieve or copy an opinion. The recovery-enabled command already performs the single deterministic attempt and returns the validated final extraction; quote and cite that result directly.
 
-A CAPTCHA, robot check, or required sign-in stops the command with `blocked`. The browser is left visible; the app never interacts with the challenge. A missing action or an incomplete inspection is not evidence of a challenge or of no matching copy.
+A CAPTCHA, robot check, or required sign-in stops the command with `blocked`. Zen releases the research window for review; the app never interacts with the challenge. A missing action or an incomplete inspection is not evidence of a challenge or of no matching copy.
 
 A non-refresh cluster lookup may reconcile to a different durable Library `identifier` while preserving the requested ID in `resolved_input`. Trust its returned citation, source URL, text/passages, and `official_pagination`; do not refresh merely to force the requested ID or launch Scholar when pagination is already available. The final validated recovery payload supersedes incomplete baseline metadata.
 

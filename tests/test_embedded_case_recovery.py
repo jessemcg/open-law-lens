@@ -95,8 +95,8 @@ if Path(__import__('sys').argv[0]).name == 'open-law-lens':
     CourtListenerClient.fetch_cluster_slip_opinion = lambda *args, **kwargs: (_ for _ in ()).throw(RuntimeError('No slip'))
     CourtListenerClient.lookup_statute = lambda *args, **kwargs: {'text': 'Synthetic statute.'}
     CourtListenerClient.lookup_rule = lambda *args, **kwargs: {'text': 'Synthetic rule.'}
-    service.run_scholar_recovery = browser
-    service.read_regular_clipboard = lambda: cfg['text']
+    from open_law_lens.zen_recovery import CompanionText
+    service.run_scholar_recovery = lambda *a, **kw: (browser(*a, **kw), CompanionText(cfg['text']))
     if cfg['readback_failure']:
         service._re_extract_authority = lambda *args: None
 '''

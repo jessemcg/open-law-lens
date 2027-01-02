@@ -7834,11 +7834,11 @@ class OpenLawLensWindow(Adw.ApplicationWindow):
         return {
             "not_found": "Google Scholar recovery found no matching official reporter copy.",
             "blocked": "Google Scholar showed a verification challenge; recovery stopped without interacting with it.",
-            "failed": "Default-browser Scholar recovery could not run. The current baseline is retained.",
+            "failed": "Zen Companion recovery could not run. The current baseline is retained.",
             "rejected": "The copied Scholar opinion failed validation and was not saved.",
             "busy": "Another Scholar recovery is already running.",
             "cancelled": "The Scholar recovery was cancelled.",
-        }.get(outcome, "Default-browser Scholar recovery stopped without an official reporter copy.")
+        }.get(outcome, "Zen Companion stopped without an official reporter copy.")
 
     def _start_browser_recovery(
         self,
@@ -13048,6 +13048,7 @@ class OpenLawLensApp(Adw.Application):
         self._installed_bundled_icon_path = False
         self.connect("activate", self._on_activate)
         self.connect("command-line", self._on_command_line)
+        self.connect("startup", self._start_zen_companion)
         self.connect("shutdown", self._on_shutdown)
         self.add_main_option(
             "open-authority",
@@ -13081,6 +13082,11 @@ class OpenLawLensApp(Adw.Application):
         icons_path = self._resource_context.enter_context(resources.as_file(icons_ref))
         Gtk.IconTheme.get_for_display(display).add_search_path(str(icons_path))
         self._installed_bundled_icon_path = True
+
+    def _start_zen_companion(self, _app: Adw.Application) -> None:
+        from .zen_bridge import start_lease
+
+        self._resource_context.callback(start_lease().set)
 
     def _on_shutdown(self, _app: Adw.Application) -> None:
         self._resource_context.close()

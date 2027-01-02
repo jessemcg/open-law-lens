@@ -103,8 +103,8 @@ class StatuteIdentityTests(unittest.TestCase):
         self.enterContext(patch.dict(os.environ, {"XDG_RUNTIME_DIR": str(root)}))
         self.enterContext(patch.object(CourtListenerClient, "default", return_value=client))
         fetch = self.enterContext(patch("open_law_lens.statutes.urlopen"))
-        launch = self.enterContext(patch("open_law_lens.leginfo_browser.launch_default_https_url"))
-        browser = self.enterContext(patch("open_law_lens.leginfo_browser.ComputerUseMCPClient"))
+        self.enterContext(patch("open_law_lens.zen_bridge.enabled", return_value=True))
+        browser = self.enterContext(patch("open_law_lens.zen_bridge.Session"))
         url = ("https://leginfo.legislature.ca.gov/faces/codes_displaySection.xhtml"
                "?lawCode=CCP&sectionNum=527.6")
         args = ["extract-statute", "Code Civ. Proc., § 527.6, subd. (a)"]
@@ -128,7 +128,6 @@ class StatuteIdentityTests(unittest.TestCase):
         self.assertIn("browser recovery is busy", payload["error"])
         fetch.assert_called_once()
         self.assertEqual(fetch.call_args.args[0].full_url, url)
-        launch.assert_not_called()
         browser.assert_not_called()
         upsert.assert_not_called()
         self.assertEqual(client.cache.read_cached_statute("CCP:527.6")["text"], previous["text"])

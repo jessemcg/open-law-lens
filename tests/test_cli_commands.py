@@ -664,10 +664,9 @@ class RecoverOfficialTests(unittest.TestCase):
                 patch("open_law_lens.cli.CourtListenerClient.default"),
                 patch("open_law_lens.cli.recover_official_copy", wraps=recover_official_copy) as recover,
                 patch(f"{service_module}.RecoveryLock"),
-                patch(f"{service_module}.run_scholar_recovery", return_value=ScholarRecoveryOutcome(
+                patch(f"{service_module}.run_scholar_recovery", return_value=(ScholarRecoveryOutcome(
                     1, outcome, "82 Cal.App.5th 166", recovered.source_url, "", reason_code=code,
-                )) as browser,
-                patch(f"{service_module}.read_regular_clipboard", return_value="Synthetic copy."),
+                ), "Synthetic copy.")) as browser,
                 patch(f"{service_module}.import_scholar_text", return_value=ScholarClipboardImport(
                     "In re S.H.", "82 Cal.App.5th 166", recovered.identifier, "opinion-1", 11, True,
                 )) as importer,

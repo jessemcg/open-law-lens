@@ -977,75 +977,14 @@ def uninstall(args) -> int:
     return 0
 
 
-def browser_setup_offer() -> bool:
-    with open("/dev/tty", "r") as reader, open("/dev/tty", "w") as writer:
-        writer.write("Set up Google Scholar browser recovery? Type yes to continue, or press Enter to skip: ")
-        writer.flush()
-        return reader.readline().strip() == "yes"
-
-
-def browser_setup_helper(paths: dict, env: dict, code: str, *, capture: bool = True) -> subprocess.CompletedProcess:
-    return execute([str(paths["environment"] / "bin/python"), "-I", "-B", "-c", code],
-                   env=env, capture=capture, announce=False, check=False)
-
-
-def offer_browser_recovery(paths: dict, data: dict, save, env: dict) -> None:
-    assert data["phase"] == "complete"
-    command = shlex.join([str(paths["command"]), "setup-browser-recovery"])
-    say("INFO", f"Check browser recovery later: {command} --check. To change your opt-in, rerun install.sh --repair.")
-    # An installer fed by a pipe can still have a controlling tty.
-    try:
-        with open("/dev/tty", "r") as tty:
-            if not tty.isatty():
-                return
-    except OSError:
-        return
-    module = "from open_law_lens.browser_recovery_setup import "
-    probe = browser_setup_helper(paths, env, module + "local_gnome_wayland; raise SystemExit(not local_gnome_wayland())")
-    say("INFO", "Enable Google Scholar recovery using the general Pi package @avifen/computer-use-linux. "
-                "If missing, it will be installed globally for your Pi user, not privately for Lens. "
-                "Skipping disables automated recovery. Setup enables desktop accessibility and lets local software target windows. "
-                "GNOME Wayland recovery requires Linux Computer Use Window Control to be active. "
-                "A sign-out may be needed; Lens will not sign you out.")
-    outcomes = data.setdefault("optional_setup", {})
-    if not browser_setup_offer():
-        outcomes["browser_recovery"] = "skipped"; save()
-        return
-    pi = discover_pi(paths, env)
-    if not pi:
-        raise MaintenanceError("Install Pi before enabling Google Scholar recovery.")
-    outcomes["browser_recovery"] = "requested"; save()
-    present = browser_setup_helper(paths, env, "import os; from open_law_lens.computer_use_mcp import pi_computer_use_path; "
-                                   "raise SystemExit(not pi_computer_use_path(os.environ).is_file())")
-    if present.returncode:
-        execute([*pi, "install", "npm:@avifen/computer-use-linux"], env=env, cwd=paths["state"])
-    if probe.returncode:
-        say("INFO", f"Pi package selected. Check recovery in your local desktop session: {command} --check")
-        return
-    result = browser_setup_helper(paths, env, "import json; " + module + "check; print(json.dumps(check()))")
-    if result.returncode:
-        raise MaintenanceError("Browser recovery check could not run")
-    report = json.loads(result.stdout)
-    family = data["package_family"]
-    allowed = {"at-spi2-core", "xdg-desktop-portal", "xdg-desktop-portal-gnome", "wl-clipboard", "gnome-shell",
-               "libglib2.0-bin" if family == "apt" else "glib2"}
-    needed = report.get("missing_packages")
-    if needed:
-        if report["package_family"] != family or not isinstance(needed, list) or not set(needed) <= allowed:
-            raise MaintenanceError("Unrecognized browser recovery package list")
-        packages = Packages(family)
-        before = packages.snapshot()
-        names = sorted(set(needed) - before)
-        if names:
-            packages.preview(names)
-            approve("Install only the previewed missing browser recovery packages? sudo may ask separately.")
-            try:
-                execute(["sudo", "apt-get" if family == "apt" else "dnf", "install", *names])
-            finally:
-                data["introduced_packages"] = sorted(set(data.get("introduced_packages", [])) | (packages.snapshot() - before)); save()
-    setup = browser_setup_helper(paths, env, module + "setup, print_report; "
-                                 "r=setup(confirmed=True); print_report(r); raise SystemExit(r['status']!='ready')", capture=False)
-    outcomes["browser_recovery"] = "ready" if setup.returncode == 0 else "not_ready"; save()
+def explain_zen_companion(paths: dict) -> None:
+    source = paths["source"]
+    command = shlex.join([str(paths["command"]), "zen-companion"])
+    say("INFO", "Optional Scholar and LegInfo recovery uses Zen Companion, independently of Pi. "
+                "The local XPI is unsigned. Allowing unsigned extensions affects the entire Zen profile.")
+    say("INFO", f"Read first: {source / 'docs/zen-companion.md'}")
+    say("INFO", f"In Zen → about:addons → Install Add-on From File: {source / 'extensions/open-law-lens-zen.xpi'}")
+    say("INFO", f"Pair locally: {command} prepare; choose the private file in the add-on, then run {command} enable.")
 
 
 def continue_pi_install(label: str = "Pi") -> bool:
@@ -1139,7 +1078,7 @@ def install(args) -> int:
     say("CHECK", "2/8 Proposed changes (no Open Law Lens binary package, no sibling projects)")
     for name, path in paths.items():
         print(f"  {name}: {path}")
-    print("  Optional Scholar recovery uses the general Pi Linux Computer Use package; no Lens binary is installed.")
+    print("  Optional Scholar and LegInfo recovery uses the included unsigned Zen Companion. Pairing is manual.")
     pending_update(paths["state"])
     if args.dry_run:
         if receipt.exists():
@@ -1265,7 +1204,6 @@ def install(args) -> int:
             verify_environment(paths, data["installation_id"])
             execute(["/bin/sh", "-n", str(paths["command"])], env=env, capture=True)
             execute([str(paths["environment"] / "bin/open-law-lens"), "--help"], env=env, capture=True)
-            data.setdefault("optional_setup", {}).setdefault("browser_recovery", "skipped")
             stage("complete")
             say("OK", INSTALL_SUCCESS)
         except (Exception, KeyboardInterrupt):
@@ -1275,12 +1213,11 @@ def install(args) -> int:
             raise
         # Open Law Lens is already complete. Optional third-party work must never change
         # that result or require resuming the Open Law Lens install.
+        explain_zen_companion(paths)
         try:
             offer_pi_install(paths, data, save, env)
-            if data.get("optional_setup", {}).get("pi") in {"installed", "existing"}:
-                offer_browser_recovery(paths, data, save, env)
         except (Exception, KeyboardInterrupt) as exc:
-            say("WARN", f"Optional Pi/browser recovery setup stopped: {exc}. Open Law Lens remains installed.")
+            say("WARN", f"Optional Pi setup stopped: {exc}. Open Law Lens remains installed.")
     return 0
 
 
